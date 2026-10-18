@@ -22,6 +22,9 @@ import time
 import socket
 import threading
 import io
+import struct
+import select
+import fcntl
 import collections
 from pathlib import Path
 
@@ -41,17 +44,18 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QSizePolicy, QMenu,
     QGraphicsOpacityEffect, QTabWidget, QSlider, QStyledItemDelegate,
     QSystemTrayIcon, QButtonGroup, QRadioButton,
-    QListWidget, QAbstractItemView, QSizeGrip
+    QListWidget, QAbstractItemView, QSizeGrip, QPlainTextEdit
 )
 from PyQt6.QtCore import (
     Qt, QThread, pyqtSignal, QTimer, QPoint, QEvent, QMimeData, QRect, QRectF, QSize, QObject,
-    QPropertyAnimation, QEasingCurve
+    QPropertyAnimation, QVariantAnimation, QEasingCurve, QUrl
 )
 from PyQt6.QtGui import (
     QImage,
     QPixmap, QFont, QFontMetrics, QColor, QPainter, QPainterPath,
     QBrush, QPen, QPalette, QIcon, QAction,
-    QCursor, QMouseEvent, QDrag, QLinearGradient
+    QCursor, QMouseEvent, QDrag, QLinearGradient, QDesktopServices,
+    QIntValidator
 )
 from PyQt6.QtWidgets import QStyle, QProxyStyle
 try:
@@ -115,7 +119,7 @@ sys.excepthook = _safe_excepthook
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_NAME = "NAGO"
 VERSION  = "1.0.1"
-BUILD    = "21-07-2026 22:35"
+BUILD    = "09-10-2026 23:00"
 
 # Quit-path refcount pin: _run_app() parks (app, win) here so QApplication is
 # never deallocated (SIP 13.11 + Py3.14 SEGVs during that dealloc). See the
@@ -169,10 +173,426 @@ LUDUSAVI_MANUAL_BACKUPS = LUDUSAVI_BACKUPS                 # manual: same root, 
 LUDUSAVI_AUTO_BACKUPS   = LUDUSAVI_BACKUPS / "_auto"       # auto: _auto/ prefix sorts to top
 NAGO_MANUAL_BACKUPS     = NAGO_SAVE_BACKUPS / "manual"     # raw-copy fallback when ludusavi finds nothing
 
+# ── comet — GOG Galaxy Communication Service (multiplayer / achievements) ─────
+# https://github.com/imLinguin/comet — a Rust reimplementation of the Galaxy
+# Communication Service. GOG games built on the Galaxy SDK talk to it over
+# 127.0.0.1:9977; without it, multiplayer titles fall back to LAN-only.
+#
+# Fully self-contained inside NAGO's tools dir, same as ludusavi. comet has no
+# --config flag, so the only lever is its two XDG reads (verified against
+# comet src/paths.rs — these are the ONLY env vars the binary reads for paths):
+#   XDG_DATA_HOME   -> <root>/comet/{gameplay,redist,workarounds}
+#   XDG_CONFIG_HOME -> <root>/comet/config.toml
+# Both are set in comet's spawn environment so nothing lands in ~/.config or
+# ~/.local/share. comet appends its own "comet" segment to whatever root it is
+# given, hence the doubled path element under xdg/ — that is comet's join, not
+# a NAGO bug, and working around it would need symlinks.
+COMET_HOME        = TOOLS_HOME / "comet"
+COMET_BIN         = COMET_HOME / "comet"          # renamed from the release asset
+COMET_CREDS       = COMET_HOME / "credentials.json"   # chmod 0600, see _gog_write_creds
+COMET_XDG_DATA    = COMET_HOME / "xdg" / "data"
+COMET_XDG_CONFIG  = COMET_HOME / "xdg" / "config"
+COMET_PORT        = 9977   # hardcoded in comet main.rs; bind failure is fatal there
+COMET_IDLE_WAIT   = 15     # seconds comet waits with no clients before --quit fires
+
+# ── GOG OAuth ────────────────────────────────────────────────────────────────
+# GOG has no public API programme. These are GOG Galaxy's own OAuth client
+# credentials, published in plaintext in every open-source GOG client
+# (verified against Heroic-Games-Launcher/heroic-gogdl gogdl/auth.py and
+# sharkwouter/minigalaxy minigalaxy/api.py — both use the same pair, and both
+# support exactly two grant types: authorization_code and refresh_token).
+# There is no password grant; the login page must be opened in a browser.
+GOG_CLIENT_ID     = "46899977096215655"
+GOG_CLIENT_SECRET = "9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9"
+GOG_TOKEN_URL     = "https://auth.gog.com/token"
+# redirect_uri is registered against Galaxy's OAuth client and cannot be changed,
+# which is why a loopback listener is impossible and the code must be pasted.
+GOG_REDIRECT_URI  = "https://embed.gog.com/on_login_success?origin=client"
+# Literal rather than urlencode()d at import time so it stays byte-identical to
+# the URL documented in comet's README.
+GOG_LOGIN_URL = (
+    "https://login.gog.com/auth?client_id=" + GOG_CLIENT_ID +
+    "&layout=galaxy"
+    "&redirect_uri=https%3A%2F%2Fembed.gog.com%2Fon_login_success%3Forigin%3Dclient"
+    "&response_type=code"
+)
+# Authorization codes observed at 192 chars, charset [A-Za-z0-9_-]. Matches both
+# a full pasted redirect URL and a bare code.
+GOG_CODE_RE = re.compile(r"(?:code=)?([A-Za-z0-9_-]{20,})")
+# Strict form used ONLY by the clipboard watcher. GOG_CODE_RE above is
+# deliberately loose so a hand-paste of a bare code works; the watcher must be
+# the opposite — it sees everything the user copies, so it only reacts to an
+# unmistakable GOG redirect URL and ignores every other clipboard change.
+GOG_REDIRECT_RE = re.compile(
+    r"https://embed\.gog\.com/on_login_success\?[^\s]*\bcode=([A-Za-z0-9_-]{20,})")
+
+
+class GOGAuthError(Exception):
+    """Raised for any failure in the GOG token exchange. Message is user-facing."""
+    pass
+
+
+def gog_extract_code(text: str):
+    """Pull the authorization code out of a pasted redirect URL, or accept a
+    bare code. Returns None when nothing plausible is found."""
+    if not text:
+        return None
+    m = GOG_CODE_RE.search(text.strip())
+    return m.group(1) if m else None
+
+
+def _gog_write_creds(data: dict) -> dict:
+    """Stamp, persist and lock down a token response.
+
+    loginTime + expires_in is what gog_tokens() uses to decide on refresh, and
+    mirrors what gogdl writes, so a NAGO-written file stays readable by other
+    tooling that expects Heroic's shape.
+    """
+    data["loginTime"] = time.time()
+    COMET_CREDS.parent.mkdir(parents=True, exist_ok=True)
+    COMET_CREDS.write_text(json.dumps(data))
+    try:
+        COMET_CREDS.chmod(0o600)
+    except OSError:
+        pass   # non-POSIX fs; the token is still written
+    return data
+
+
+def _gog_token_request(**params) -> dict:
+    """One call to GOG's token endpoint. Raises GOGAuthError on any failure."""
+    params.setdefault("client_id", GOG_CLIENT_ID)
+    params.setdefault("client_secret", GOG_CLIENT_SECRET)
+    try:
+        resp = _requests().get(GOG_TOKEN_URL, params=params, timeout=15)
+    except Exception as e:
+        raise GOGAuthError(f"Could not reach GOG ({type(e).__name__}).")
+    if resp.status_code == 400:
+        # GOG returns 400 for an expired/reused code and for a dead refresh token.
+        raise GOGAuthError("GOG rejected the request — the code or session has expired.")
+    if not resp.ok:
+        raise GOGAuthError(f"GOG returned HTTP {resp.status_code}.")
+    try:
+        data = resp.json()
+    except ValueError:
+        raise GOGAuthError("GOG returned a malformed response.")
+    if "refresh_token" not in data:
+        raise GOGAuthError("GOG's response contained no refresh token.")
+    return _gog_write_creds(data)
+
+
+def gog_login(code: str) -> dict:
+    """Exchange a one-time authorization code for tokens and persist them."""
+    return _gog_token_request(
+        grant_type="authorization_code",
+        code=code,
+        redirect_uri=GOG_REDIRECT_URI,
+    )
+
+
+def gog_tokens():
+    """Current GOG credentials, refreshed if stale. None when not logged in.
+
+    comet reads the Galaxy entry read-only — it uses the refresh token as a
+    minting key for per-game tokens and never rotates the Galaxy one (verified
+    in comet src/main.rs + api/handlers/communication_service.rs) — so NAGO's
+    stored copy cannot be invalidated behind its back.
+
+    The access token is NOT dead weight: comet hands it to the notification
+    pusher websocket (main.rs:312), which carries friend status and game
+    invites. A stale one silently costs invites, hence the refresh.
+
+    Note the refresh deliberately omits without_new_session=1. gogdl only sends
+    that when minting a game-scoped token, never for the Galaxy client itself.
+    """
+    if not COMET_CREDS.exists():
+        return None
+    try:
+        data = json.loads(COMET_CREDS.read_text())
+    except (OSError, ValueError):
+        return None
+    if "refresh_token" not in data:
+        return None
+    # 60s of slack so a token can't expire between this check and comet's use.
+    if time.time() >= data.get("loginTime", 0) + data.get("expires_in", 3600) - 60:
+        data = _gog_token_request(
+            grant_type="refresh_token",
+            refresh_token=data["refresh_token"],
+        )
+    return data
+
+
+def gog_is_logged_in() -> bool:
+    """Cheap presence check for UI state. Does not validate against GOG."""
+    if not COMET_CREDS.exists():
+        return False
+    try:
+        return "refresh_token" in json.loads(COMET_CREDS.read_text())
+    except (OSError, ValueError):
+        return False
+
+
+def gog_logout() -> None:
+    """Drop stored credentials. Does not revoke server-side — that is done from
+    GOG's account page."""
+    try:
+        COMET_CREDS.unlink()
+    except OSError:
+        pass
+
+
+def _comet_log_pump(proc):
+    """Drain comet's stderr into the comet log tab. Daemon thread.
+
+    Without this, switching stderr from DEVNULL to PIPE would deadlock comet as
+    soon as the pipe buffer filled. Ends on EOF, which happens when comet exits.
+    """
+    try:
+        for raw in iter(proc.stderr.readline, b""):
+            line = raw.decode("utf-8", errors="replace").rstrip("\n")
+            if line:
+                _NAGOLog.comet(line)
+    except Exception as e:
+        _NAGOLog.comet(f"[nago] stopped reading comet output: {e}")
+    finally:
+        try:
+            proc.stderr.close()
+        except Exception:
+            pass
+        # EOF on stderr means comet is exiting, but it may not be reaped yet —
+        # poll() would report None. Brief wait for the real status. Racing
+        # _comet_reap's wait() is safe; Popen.wait is internally locked and the
+        # loser reads the cached returncode.
+        try:
+            rc = proc.wait(timeout=5)
+        except Exception:
+            rc = proc.poll()
+        _NAGOLog.comet(f"[nago] comet exited (rc={rc})")
+
+
+def _comet_reap(proc, quit_grace: float = 90.0,
+                sigint_grace: float = 10.0, sigterm_grace: float = 5.0):
+    """Shut comet down without losing achievements. Daemon-thread only.
+
+    comet uploads changed achievements, statistics and leaderboards in
+    sync_routine(), which runs at the END of a client connection — after the
+    game's socket closes (comet api/handlers.rs:284), plus on a 10s tick while
+    connected. Killing comet the moment the game process exits lands squarely
+    in the middle of that upload, so anything unlocked since the last tick is
+    lost.
+
+    comet handles exactly one signal: SIGINT (tokio::signal::ctrl_c in
+    main.rs). That cancels its shutdown token, breaks the accept loop and
+    awaits the handlers, which lets sync_routine finish. SIGTERM has NO
+    handler and hits Rust's default — instant death, no sync. So SIGINT first,
+    always.
+
+    Escalation:
+      1. Wait for comet to exit on its own. If a client ever connected, --quit
+         does this having already synced, so this branch is the normal path and
+         no signal is ever sent.
+
+         quit_grace is 90s from a hardware measurement, not a guess: on a real
+         BG3 session the game disconnected at 05:08:33 and comet finished at
+         05:09:18 — 45 seconds later, which is COMET_IDLE_WAIT (15s) plus the
+         notifications-pusher websocket teardown. The original 45s landed
+         exactly on that boundary with no margin. A never-connected comet now
+         idles 90s before SIGINT, which costs nothing: it burns no CPU and
+         holds a port nothing else wants.
+      2. SIGINT — graceful, sync still runs. Reached when comet never had a
+         client (ever_connected stays false, --quit can never fire) or when it
+         is wedged.
+      3. SIGTERM, then SIGKILL. Last resort; nothing left to lose by then.
+    """
+    try:
+        proc.wait(timeout=quit_grace)
+        return                       # exited on its own — synced cleanly
+    except Exception:
+        pass
+    for sig, grace in ((signal.SIGINT, sigint_grace),
+                       (signal.SIGTERM, sigterm_grace)):
+        try:
+            proc.send_signal(sig)
+        except Exception:
+            return                   # already gone
+        try:
+            proc.wait(timeout=grace)
+            return
+        except Exception:
+            continue
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def sweep_orphan_comets(grace: float = 3.0) -> int:
+    """Terminate any process running NAGO's own comet binary. Returns the count.
+
+    Identity is the resolved executable path, NOT the process name. `killall
+    comet` would match Heroic's bundled comet (Heroic spawns one for GOG
+    launches), a hand-run comet, and Lutris's — killing a service belonging to
+    a running game NAGO has nothing to do with. Matching COMET_BIN via
+    /proc/<pid>/exe cannot: those are different files, even when identically
+    named.
+
+    Only catches escapees. Tracked instances are stopped by _stop_comet long
+    before this runs.
+    """
+    try:
+        target = COMET_BIN.resolve()
+    except OSError:
+        return 0
+    if not COMET_BIN.exists():
+        return 0
+
+    victims = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (entry / "exe").resolve() == target:
+                victims.append(int(entry.name))
+        except (OSError, PermissionError):
+            continue   # process died mid-scan, or not ours to read
+
+    for pid in victims:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if victims:
+        time.sleep(grace)
+        for pid in victims:
+            try:
+                os.kill(pid, signal.SIGKILL)   # no-op if already reaped
+            except OSError:
+                pass
+        _NAGOLog.session(
+            f"[comet] swept {len(victims)} orphaned instance(s): {victims}")
+    return len(victims)
+
+
+def comet_port_in_use() -> bool:
+    """True when something already holds 127.0.0.1:9977.
+
+    comet binds that port with an .expect() in main.rs — a second instance
+    aborts rather than degrading, so this check is mandatory, not cosmetic. A
+    hand-run comet in a terminal is the common case.
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", COMET_PORT), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def spawn_comet(config: dict):
+    """Start comet for a GOG launch. Returns (proc_or_None, warning_or_'').
+
+    Fail-soft by design: every failure returns a warning string and lets the
+    game launch anyway. comet only adds online features — a missing binary or
+    a stale token must never block someone starting a single-player game.
+
+    --quit makes comet exit on its own once every client disconnects
+    (COMET_IDLE_WAIT seconds of grace, default 15), so NAGO does not track or
+    kill the process. Nothing is registered in _running_games.
+
+    XDG_DATA_HOME / XDG_CONFIG_HOME are redirected into TOOLS_HOME so comet's
+    gameplay DB, downloaded redistributables and config stay inside NAGO
+    (comet appends its own 'comet' segment to each root — see src/paths.rs).
+    """
+    if not COMET_BIN.exists():
+        return None, "comet is not installed — see Settings > Integrations."
+
+    username = (config.get("comet_username") or "").strip()
+    if not username:
+        return None, "comet needs a player name — set one in Settings > Integrations."
+
+    try:
+        tokens = gog_tokens()
+    except GOGAuthError as e:
+        return None, f"comet skipped — {e}"
+    if not tokens:
+        return None, "comet skipped — not signed in to GOG (Settings > Integrations)."
+
+    # comet .expect()s all three args but only checks they are PRESENT — an
+    # empty string passes and then fails later as an opaque auth error with no
+    # useful message. Validate content here instead.
+    access_token  = str(tokens.get("access_token", "")).strip()
+    refresh_token = str(tokens.get("refresh_token", "")).strip()
+    user_id       = str(tokens.get("user_id", "")).strip()
+    if not (access_token and refresh_token and user_id):
+        _missing = ", ".join(n for n, v in (("access token", access_token),
+                                            ("refresh token", refresh_token),
+                                            ("user id", user_id)) if not v)
+        return None, (f"comet skipped — stored GOG credentials are incomplete "
+                      f"({_missing}). Sign in again under Settings > Integrations.")
+
+    if comet_port_in_use():
+        # Almost always a comet the user started by hand. Reusing it is correct;
+        # spawning a second one would abort on bind.
+        return None, ""
+
+    # Guarded: these sat outside the try below, so an OSError here propagated
+    # out of spawn_comet and aborted the whole launch — the one thing this
+    # function promises never to do.
+    try:
+        COMET_XDG_DATA.mkdir(parents=True, exist_ok=True)
+        COMET_XDG_CONFIG.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return None, f"comet skipped — could not create its data dirs ({e})."
+    env = os.environ.copy()
+    env["XDG_DATA_HOME"]   = str(COMET_XDG_DATA)
+    env["XDG_CONFIG_HOME"] = str(COMET_XDG_CONFIG)
+    # Pin comet's idle-exit timer instead of inheriting its default, so the
+    # first half of _comet_reap's quit_grace window is a known quantity rather
+    # than something upstream can change under us.
+    env["COMET_IDLE_WAIT"] = str(COMET_IDLE_WAIT)
+    cmd = [
+        str(COMET_BIN),
+        "--access-token",  access_token,
+        "--refresh-token", refresh_token,
+        "--user-id",       user_id,
+        "--username",      username,
+        "--quit",
+    ]
+    # comet logs everything to stderr (Builder::from_env(...).target(Target::Stderr)),
+    # so DEVNULL threw away every diagnostic it produced — an auth failure and a
+    # crash looked identical from NAGO. Piped into the comet log tab instead.
+    #
+    # The reader thread is MANDATORY, not a nicety: with a pipe and nobody
+    # draining it, comet blocks the moment the 64K buffer fills.
+    _NAGOLog.clear_comet()   # only ever hold the current run, never stale output
+    try:
+        proc = subprocess.Popen(
+            cmd, env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except Exception as e:
+        return None, f"comet failed to start — {e}"
+    threading.Thread(target=_comet_log_pump, args=(proc,), daemon=True).start()
+    return proc, ""
+
+# ── Diagnostic: full trace of every ludusavi operation ────────────────────────
+# Every ludusavi invocation reloads and parses the full manifest before doing
+# any work, so the wall time of a save operation is usually driven by the NUMBER
+# of calls, not by any single one. With this on, NAGO logs — to the session log
+# and to stderr, so it can be watched live by running NAGO from a terminal:
+#   * each stage entered, with the title / prefix / roots it is working on
+#   * the exact argv of every subprocess, shell-quoted and runnable as-is
+#   * elapsed ms, exit status, and a summary of what came back (games, files,
+#     bytes, and the per-file change tally that drives the overwrite prompt)
+#   * every decision made from that output — redirects, manifest fallbacks
+# Verbose by design; set False to silence completely.
+LUDUSAVI_DEBUG = False
+
 # Selector value meaning "let umu use its UMU-Proton default (no PROTONPATH set)".
 # Distinct from "" so the launch-path `or` fallthrough can't swallow an intentional
 # UMU-Proton choice — see ProtonComboBox._fill_combo for the full rationale.
 UMU_DEFAULT_SENTINEL = "__umu_default__"
+SYSTEM_WINE_SENTINEL = "__system_wine__"
 
 
 def proton_supports_winetricks(proton_value: str) -> bool:
@@ -194,6 +614,11 @@ def proton_supports_winetricks(proton_value: str) -> bool:
     official Proton, which is the case that actually breaks.
     """
     val = (proton_value or "").strip()
+    if val == SYSTEM_WINE_SENTINEL:
+        # Not actually a umu/protonfixes question here — system Wine runs
+        # winetricks natively, no umu wrapper involved at all. Capable by
+        # definition; see the native-Wine branch in _get_prefix_tool_env.
+        return True
     if val in ("", UMU_DEFAULT_SENTINEL, "GE-Proton"):
         return True  # auto-managed UMU/GE — always capable
     # Normalise to path parts and look for a steamapps/common segment pair.
@@ -224,12 +649,28 @@ def _nago_asset(*parts: str) -> Path:
     home_path = NAGO_HOME.joinpath(*parts)
     if home_path.exists():
         return home_path
+    # Legacy layout: icons/ used to sit BESIDE assets/ rather than inside it.
+    # Callers now ask for ("assets", "icons", ...); fall back to the old
+    # ("icons", ...) location so a deployment that hasn't moved its files keeps
+    # rendering its logo and svgs instead of silently losing them. Shipped
+    # files only — no user data is resolved through here, so there is nothing
+    # to migrate, just two places to look.
+    if len(parts) >= 2 and parts[0] == "assets" and parts[1] == "icons":
+        legacy = parts[1:]
+        for _base in (Path(__file__).parent, NAGO_HOME):
+            _p = _base.joinpath(*legacy)
+            if _p.exists():
+                return _p
     return script_path  # not found — return script-relative for error messages
 
 
 # Bundled asset files — all live in assets/ next to nago-launcher.py (or under
-# NAGO_HOME when installed): fonts + the QSS stylesheet. Icons (logo, svgs)
-# stay in icons/.
+# NAGO_HOME when installed): fonts, the QSS stylesheet, and icons/ (logo, svgs).
+# Shipped files only. User data — covers/, prefixes/, logs/, gamesaves/,
+# games.db — stays at the top level: it accumulates and must survive assets/
+# being replaced wholesale on update, and covers/ in particular is referenced
+# by ABSOLUTE paths in the games.cover_path column, so moving it would need a
+# DB migration rather than a path change.
 # Phosphor icon font — MIT License © 2023 Phosphor Icons —
 # see https://github.com/phosphor-icons/core
 _PHOSPHOR_TTF = _nago_asset("assets", "Phosphor.ttf")
@@ -238,7 +679,7 @@ _PHOSPHOR_TTF = _nago_asset("assets", "Phosphor.ttf")
 # not a codepoint — the Regular file above has no filled star. Used to paint
 # the filled portion of rating stars; the Regular file paints the empty outline.
 _PHOSPHOR_FILL_TTF = _nago_asset("assets", "Phosphor-Fill-stars.ttf")
-LOGO_PATH     = _nago_asset("icons", "nago-logo.png")
+LOGO_PATH     = _nago_asset("assets", "icons", "nago-logo.png")
 # Inter UI font — bundled so NAGO renders identically on every machine
 # instead of falling through a per-distro sans-serif stack.
 # SIL OFL 1.1 © The Inter Project Authors — see assets/OFL-Inter.txt
@@ -280,6 +721,12 @@ PH = {
     "note-pencil":              0x0E34C,
     "paint-brush":              0x0E6F0,
     "eraser":                   0x0E21E,
+    # Text-edit context menu (NAGOEditMenuFilter). Codepoints cross-checked
+    # against upstream Phosphor regular — the same mapping every other entry
+    # in this table uses.
+    "scissors":                 0x0EAE0,
+    "clipboard-text":           0x0E198,
+    "selection-all":            0x0E746,
     "tag":                      0x0E478,
     "tag-chevron":              0x0E672,
     # ── Actions ───────────────────────────────────────────────────────────────
@@ -507,9 +954,14 @@ class NAGOMessageBox(_NAGODialog):
     }
 
     def __init__(self, kind: str, title: str, message: str, parent=None,
-                 buttons=("OK",), default_button="OK"):
+                 buttons=("OK",), default_button="OK", checkbox_label: str = ""):
+        """checkbox_label: when non-empty, renders a NAGOCheckBox above the
+        button row and exposes its state via checkbox_checked(). Added for
+        "Don't ask again" on the NW.js runtime-unavailable prompt; opt-in and
+        default off, so every existing call site is unaffected."""
         super().__init__(parent)
         self._result = default_button
+        self._checkbox = None
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumWidth(360 + self._SHADOW * 2)
@@ -558,7 +1010,16 @@ class NAGOMessageBox(_NAGODialog):
                 btn.setObjectName("secondary")
             btn.clicked.connect(lambda checked, l=label: self._on_click(l))
             btn_row.addWidget(btn)
+        if checkbox_label:
+            # Inserted BEFORE the button row so it reads as a qualifier on the
+            # choice rather than an afterthought below it.
+            self._checkbox = NAGOCheckBox(checkbox_label)
+            vbox.addWidget(self._checkbox)
         vbox.addLayout(btn_row)
+
+    def checkbox_checked(self) -> bool:
+        """State of the optional checkbox; False when none was requested."""
+        return bool(self._checkbox is not None and self._checkbox.isChecked())
 
     def _on_click(self, label: str):
         self._result = label
@@ -1065,6 +1526,7 @@ class NAGOCheckBox(QWidget):
         self._label   = label
         self._box     = 18          # indicator size px
         self._spacing = 6           # gap between box and label
+        self._pin_w   = 0           # 0 = size to the label (see setPinnedWidth)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self._update_size()
@@ -1092,9 +1554,27 @@ class NAGOCheckBox(QWidget):
         self.update()
 
     # ── sizing ────────────────────────────────────────────────────────────────
+    def setPinnedWidth(self, width: int):
+        """Pin the width so it survives _update_size(), for column alignment.
+
+        A plain setFixedWidth() does NOT stick on this class. changeEvent
+        re-runs _update_size on every style polish, font change and — the one
+        that bites — every setEnabled() call, and setMinimumSize() there resets
+        the minimum straight back to the label's natural hint. A caller pinning
+        a column width would see it hold at construction and silently collapse
+        the moment anything touched the widget. Pass 0 to go back to sizing on
+        the label."""
+        self._pin_w = int(width or 0)
+        self._update_size()
+        self.updateGeometry()
+
     def _update_size(self):
         hint = self.sizeHint()
-        self.setMinimumSize(hint)
+        if self._pin_w:
+            self.setFixedWidth(self._pin_w)
+            self.setMinimumHeight(hint.height())
+        else:
+            self.setMinimumSize(hint)
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
     def sizeHint(self):
@@ -1370,7 +1850,7 @@ def store_icon(name: str, size: int = 16, color: str = "#ffffff") -> QIcon:
     """
     if not _QSvgRenderer_available:
         return QIcon()
-    svg_path = _nago_asset("icons", f"{name}.svg")
+    svg_path = _nago_asset("assets", "icons", f"{name}.svg")
     if not svg_path.is_file():
         return QIcon()
     try:
@@ -1508,6 +1988,20 @@ CARD_RADIUS  = round(CARD_W * 0.0667)  # ~12px at 175px; scales with card width
 COVER_RADIUS = CARD_RADIUS - 2          # inner edge; offset by the 2px card border
 
 # ── umu-launcher integration ───────────────────────────────────────────────────
+# Extensions that mean "this is a Windows binary and needs Proton". Allowlist,
+# not a denylist: anything NOT in here is treated as native, which is the only
+# way to cover extensionless Linux ELF binaries (the common case — OpenNox and
+# most GOG Linux builds ship a bare executable with no suffix at all).
+#
+# Used to stop a store breadcrumb from deciding the runtime. A GOG Linux build
+# sits next to the same goggame-<id>.info as a Windows one, so the breadcrumb
+# answers "which store", never "which runtime". Before this, any executable
+# with that file as a sibling was classed "gog" — which _is_proton_runtime
+# treats as Proton — so a native binary was handed to umu and failed, while the
+# runner pill still displayed "Native" (the type flip runs with signals
+# blocked). See _scan_exe_for_store.
+WINDOWS_EXE_EXTS = {".exe", ".lnk", ".bat", ".cmd", ".com", ".msi"}
+
 UMU_STORES = ["none", "egs", "amazon", "battlenet", "ea", "humble",
               "itchio", "ubisoft", "zoomplatform",
               "gog", "steam"]  # gog/steam auto-set, not shown in dropdown
@@ -1663,6 +2157,24 @@ def derive_prefix_path(name: str, game_id) -> Path:
     return get_prefixes_root() / f"{slugify(name)}{PREFIX_ID_SEP}{game_id}"
 
 
+def _current_prefix_base(game: dict) -> str:
+    """The game's current prefix folder (base, without the umu 'pfx' symlink
+    segment). Prefers an explicit prefix_path override, else derives it from the
+    current id via derive_prefix_path. Used as the redirect target when a
+    backup's baked paths point at an old prefix. '' when it can't be resolved."""
+    override = (game.get("prefix_path") or "").strip()
+    if override:
+        base = Path(override)
+    else:
+        gid = game.get("id")
+        if not gid:
+            return ""
+        base = derive_prefix_path(game.get("name", ""), gid)
+    if base.name == "pfx":
+        base = base.parent
+    return str(base)
+
+
 def _prefix_folder_id(folder_name: str):
     """The game id a prefix folder belongs to (as str), or None. Handles the
     current '<slug><SEP><id>' scheme and the legacy '<slug>_<id>' scheme so
@@ -1767,6 +2279,210 @@ def find_prefix_references(pfx_str: str, exclude_id: int) -> list:
         return []
 
 
+def _norm_prefix_path(p) -> str:
+    """Comparable form of a prefix path: ~ expanded, symlinks and '..' resolved,
+    and a trailing umu 'pfx' segment dropped (umu makes <prefix>/pfx -> ., so
+    both spellings name the same folder). Works on paths that don't exist."""
+    try:
+        s = os.path.realpath(os.path.expanduser(str(p)))
+    except Exception:
+        s = str(p)
+    if os.path.basename(s) == "pfx":
+        s = os.path.dirname(s)
+    return s
+
+
+def _path_within(path: str, root: str) -> bool:
+    """True when path is root itself or lies inside it (string-prefix on a
+    separator boundary, so 'Foo@1' never matches 'Foo@12')."""
+    path = (path or "").strip()
+    root = (root or "").rstrip("/")
+    return bool(path and root) and (path == root or path.startswith(root + "/"))
+
+
+def _live_prefix_claims(exclude_id) -> "tuple[set, set]":
+    """Prefixes that belong to an entry that still exists, other than
+    exclude_id: (ids, paths).
+
+    ids   — every live row id as str, so a folder named '<slug>@<id>' (or the
+            legacy '<slug>_<id>') for a live row is recognised even when that
+            row's stored path points somewhere else.
+    paths — every live row's stored prefix_path, or its canonical derived path
+            when none is stored yet, normalised with _norm_prefix_path.
+
+    Used by Add Game's prefix-reuse passes, which match old prefixes by name or
+    exe and must never hand out — or delete — a prefix another entry is using.
+    On a DB error it returns empty sets and logs; callers then fall back to the
+    old behaviour rather than crashing an Add."""
+    ids: set = set()
+    paths: set = set()
+    try:
+        con = db_con()
+        rows = con.execute(
+            "SELECT id, name, prefix_path FROM games WHERE id != ?",
+            (exclude_id,)).fetchall()
+        con.close()
+    except Exception as e:
+        _NAGOLog.session(f"[warn] _live_prefix_claims failed: {e}")
+        return ids, paths
+    for gid, name, pp in rows:
+        ids.add(str(gid))
+        pp = (pp or "").strip()
+        paths.add(_norm_prefix_path(pp if pp else derive_prefix_path(name or "", gid)))
+    return ids, paths
+
+
+def _prefix_is_claimed(path, ids: set, paths: set) -> bool:
+    """Whether a prefix folder belongs to a live entry (see _live_prefix_claims)."""
+    p = Path(_norm_prefix_path(path))
+    return _prefix_folder_id(p.name) in ids or str(p) in paths
+
+
+def prepare_prefix_for_run(game: dict, override: str = "") -> "tuple[str, str]":
+    """The prefix a Run in Prefix / Winecfg / Winetricks call should use, ready
+    to run in. Returns (prefix_path, error); a non-empty error means abort.
+
+    Resolution is resolve_prefix() — the same as the game launch — so these
+    tools can never target a different folder than the game runs in. They used
+    to do "stored path if the folder exists, else get_game_prefix(id, name)",
+    which silently built a second prefix whenever the pinned one hadn't been
+    created yet: after a rename (Foo@5 pinned, Bar@5 created), for a legacy
+    '<slug>_<id>' folder, or for a shared/custom prefix on a drive that wasn't
+    mounted.
+
+    override: an explicit path (the Edit/Add Tool prefix dropdown's current,
+    possibly unsaved, choice) used instead of the row's stored one.
+
+    Creates only the prefix folder itself, never its parents — except NAGO's
+    own default prefixes folder. A missing parent anywhere else means a custom
+    location that isn't there (unmounted drive, deleted folder), and creating
+    it would put the prefix on the wrong disk."""
+    pfx = Path(override) if override else resolve_prefix(game, persist=True)
+    if pfx.is_dir():
+        return str(pfx), ""
+    parent = pfx.parent
+    if not parent.is_dir():
+        if _norm_prefix_path(parent) == _norm_prefix_path(PREFIXES_PATH):
+            try:
+                parent.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                return "", f"Couldn't create NAGO's prefixes folder:\n{parent}\n\n{e}"
+        else:
+            return "", (f"The prefix location isn't available:\n{parent}\n\n"
+                        f"If it's on another drive, make sure the drive is mounted. "
+                        f"NAGO won't create the folder itself — that could put the "
+                        f"prefix on the wrong disk.")
+    try:
+        pfx.mkdir(exist_ok=True)
+    except OSError as e:
+        return "", f"Couldn't create the prefix folder:\n{pfx}\n\n{e}"
+    return str(pfx), ""
+
+
+# Environment variables NAGO computes itself and refuses to let either the
+# global (Settings) or per-game env fields override. Each is derived from
+# something the user already set through the UI — the prefix, the Proton
+# selector, the install path — so letting a stray env var contradict it would
+# desync NAGO's state from what the game actually runs in (wrong prefix for
+# backups, wrong folder for prefix deletion).
+NAGO_MANAGED_ENV = {
+    "WINEPREFIX",
+    "STEAM_COMPAT_DATA_PATH",
+    "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+    "STEAM_COMPAT_INSTALL_PATH",
+    "STEAM_COMPAT_LIBRARY_PATHS",
+    "PROTONPATH",
+    "GAMEID",
+    "STORE",
+}
+
+
+def apply_user_env(env: dict, user_env: dict) -> list:
+    """Merge user-supplied env vars into `env`, refusing NAGO_MANAGED_ENV keys.
+
+    Returns the list of blocked key names (in encounter order, no duplicates)
+    so callers can tell the user rather than dropping them silently.
+
+    This exists because the guard used to be open-coded in the main launch
+    path only. Four auxiliary runners — winetricks/winecfg under System Wine
+    and under umu, the installer/browsed-exe run, and "Run File in Prefix" —
+    applied the same user env with a bare `env[key] = value` and no filter, so
+    a game's env field could point an installer at a different WINEPREFIX or
+    PROTONPATH than the one NAGO tracks. That desyncs NAGO's idea of where the
+    game lives from where it actually ran, which is precisely what
+    NAGO_MANAGED_ENV exists to prevent (wrong prefix for backups, wrong folder
+    for prefix deletion). One function, called everywhere, so the copies can't
+    drift apart again.
+    """
+    blocked: list[str] = []
+    for key, value in (user_env or {}).items():
+        if key in NAGO_MANAGED_ENV:
+            if key not in blocked:
+                blocked.append(key)
+            continue
+        env[key] = value
+    return blocked
+
+
+def merge_mangohud_fps_limit(existing_config: str, fps_limit: int) -> str:
+    """Merge a chosen FPS limit into an existing MANGOHUD_CONFIG string.
+
+    MANGOHUD_CONFIG is a comma-separated list of MangoHud config terms
+    (colors, stats, position, etc.), not a single value — overwriting it
+    wholesale to set fps_limit would destroy anything else a per-game env
+    field already configured. This preserves every other term and only ever
+    touches the fps_limit= entry: any existing one is dropped and replaced
+    with NAGO's chosen value, so the launcher's dropdown is always
+    authoritative for FPS specifically without clobbering the rest.
+
+    Critically, this always puts read_cfg FIRST in the result. Per MangoHud's
+    own docs, read_cfg only has an effect as the literal first parameter of
+    MANGOHUD_CONFIG — its presence tells MangoHud to also load the user's
+    real config file (position, colors, font size, which stats show, etc.)
+    and layer MANGOHUD_CONFIG on top. Without it, setting MANGOHUD_CONFIG at
+    all makes MangoHud use ONLY those parameters and silently discard the
+    config file entirely, which is why picking an FPS limit was visibly
+    changing MangoHud's whole look — it wasn't a config change, it was the
+    user's config being dropped in favor of MangoHud's compiled-in defaults.
+    Any read_cfg already present in existing_config is deduped and moved to
+    the front rather than left wherever it was (or duplicated).
+
+    fps_limit=0 means "no override" (the "Unlimited" dropdown choice, not
+    a request to cap at 0 FPS) and returns existing_config unchanged — NAGO
+    isn't touching MANGOHUD_CONFIG at all in that case, so there's nothing
+    to protect the user's config file from.
+    """
+    if not fps_limit:
+        return existing_config or ""
+    terms = [t.strip() for t in (existing_config or "").split(",") if t.strip()]
+    terms = [t for t in terms if not t.lower().startswith("fps_limit=")]
+    terms = [t for t in terms if t.lower() != "read_cfg"]
+    terms.append(f"fps_limit={int(fps_limit)}")
+    return ",".join(["read_cfg"] + terms)
+
+
+def parse_env_lines(raw: str) -> dict:
+    """Parse newline-separated KEY=VALUE pairs into a dict.
+
+    This is the canonical parser for the global-env config string written by
+    the Settings page. It was previously open-coded in three places (the
+    Settings grid build, Settings revert, and the launch path) which risked
+    the copies drifting apart. Splits on the FIRST '=' only, so values may
+    contain '=' (e.g. WINEDLLOVERRIDES=dinput8=n,b). Blank keys and lines
+    without '=' are skipped. Never raises.
+    """
+    out: dict[str, str] = {}
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        k = k.strip()
+        if k:
+            out[k] = v.strip()
+    return out
+
+
 def is_wine_prefix(path) -> bool:
     """Heuristic: does `path` look like an actual Wine prefix root? A booted
     prefix always has a drive_c/ directory and a system.reg file. Used to
@@ -1807,6 +2523,71 @@ def _trash_or_delete_path(path) -> str:
         return "failed"
 
 
+_DISPLAY_PROBE_TTL = 5.0          # seconds; long enough to collapse one launch's probes
+_display_probe_cache: "dict[tuple, tuple[float, str]]" = {}
+_display_probe_lock = threading.Lock()
+
+
+def invalidate_display_probe():
+    """Drop the cached display-tool output.
+
+    Called from the Qt screen-change signals (monitor plugged/unplugged,
+    resolution or refresh-rate change) and directly by NAGO after it changes
+    display state itself — the HDR enable/disable bracket and the gamescope
+    mode flip both mutate what these tools report.
+    """
+    with _display_probe_lock:
+        _display_probe_cache.clear()
+
+
+def _display_probe(cmd: "list[str]", *, strip_ansi: bool = False,
+                   no_color: bool = False) -> str:
+    """Run a display-query tool and return its stdout, cached briefly.
+
+    Every launch could previously shell out to `kscreen-doctor -o` (or
+    `gdctl show`) up to three times for the same unchanged text — once in
+    _gamescope_resolution, once in _hdr_capable_connectors, once in
+    _primary_scale_factor — each with a 3s timeout. With HDR + Gamescope both
+    enabled that's the identical subprocess run repeatedly before the game
+    even spawns.
+
+    Only the RAW OUTPUT is shared. Each caller keeps its own parser: the three
+    read different things out of the same text (active mode, HDR capability,
+    scale factor), so merging the parsing would be a rewrite of launch-path
+    code for no benefit. This is purely "don't run the same command twice".
+
+    Cache is keyed on the exact argv, so the KDE and GNOME tools never collide.
+    TTL is deliberately short — this is a de-duplicator for bursts within a
+    single launch, not a long-lived store of display state. Combined with
+    invalidate_display_probe() on screen changes, stale data isn't a
+    realistic failure mode.
+
+    Thread-safe: these run on background threads (see _hdr_commands' note on
+    why it must not block the UI thread). Never raises — on failure it returns
+    "" and does not cache, so the next caller retries rather than inheriting a
+    failed probe.
+    """
+    key = tuple(cmd)
+    now = time.monotonic()
+    with _display_probe_lock:
+        hit = _display_probe_cache.get(key)
+        if hit is not None and (now - hit[0]) < _DISPLAY_PROBE_TTL:
+            return hit[1]
+    try:
+        env = {**os.environ, "NO_COLOR": "1"} if no_color else None
+        _r = subprocess.run(cmd, capture_output=True, text=True, timeout=3,
+                            **({"env": env} if env is not None else {}))
+        out = _r.stdout or ""
+    except Exception as e:
+        _NAGOLog.session(f"[warn] _display_probe {cmd[0]}: {e}")
+        return ""
+    if strip_ansi:
+        out = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    with _display_probe_lock:
+        _display_probe_cache[key] = (time.monotonic(), out)
+    return out
+
+
 def _gamescope_resolution() -> tuple[int, int, int]:
     """
     Return (width, height, refresh) of the PRIMARY connected output for
@@ -1822,12 +2603,8 @@ def _gamescope_resolution() -> tuple[int, int, int]:
     _use_ksd, _use_gdct = _hdr_tool_choice()
     try:
         if _use_ksd:
-            _r = subprocess.run(
-                ["kscreen-doctor", "-o"],
-                capture_output=True, text=True, timeout=3,
-                env={**os.environ, "NO_COLOR": "1"},
-            )
-            _raw = re.sub(r"\x1b\[[0-9;]*m", "", _r.stdout)
+            _raw = _display_probe(["kscreen-doctor", "-o"],
+                                  strip_ansi=True, no_color=True)
             # (priority, width, height, refresh) per enabled+connected output
             _candidates: list[tuple[int, int, int, int]] = []
             for _blk in re.split(r"(?=\bOutput:\s*\d+\b)", _raw):
@@ -1874,9 +2651,8 @@ def _gamescope_resolution() -> tuple[int, int, int]:
             # marked with [current] (and usually also [preferred]). We don't
             # have a reliable cross-version "primary" marker, so the first
             # monitor's current mode wins — matches gdctl's display ordering.
-            _r = subprocess.run(["gdctl", "show"],
-                                capture_output=True, text=True, timeout=3)
-            for _line in _r.stdout.splitlines():
+            _gd_out = _display_probe(["gdctl", "show"])
+            for _line in _gd_out.splitlines():
                 if "[current" not in _line.lower():
                     continue
                 _m = re.search(r"(\d{3,5})x(\d{3,5})", _line)
@@ -1928,10 +2704,8 @@ def _hdr_capable_connectors() -> list[str]:
     connectors: list[str] = []
     try:
         if use_ksd:
-            _r = subprocess.run(["kscreen-doctor", "-o"],
-                                capture_output=True, text=True, timeout=3,
-                                env={**os.environ, "NO_COLOR": "1"})
-            _raw = re.sub(r"\x1b\[[0-9;]*m", "", _r.stdout)
+            _raw = _display_probe(["kscreen-doctor", "-o"],
+                                  strip_ansi=True, no_color=True)
             for _blk in re.split(r"(?=\bOutput:\s*\d+\b)", _raw):
                 _blk = _blk.strip()
                 _m = re.match(r"Output:\s*\d+\s+(\S+)", _blk)
@@ -1947,12 +2721,11 @@ def _hdr_capable_connectors() -> list[str]:
             # permissive "mentions HDR without explicit negation" check. Any
             # remaining false positives are made harmless by the per-command
             # `|| true` in _hdr_commands.
-            _r = subprocess.run(["gdctl", "show"],
-                                capture_output=True, text=True, timeout=3)
+            _gd_out = _display_probe(["gdctl", "show"])
             _current: str | None = None
             _block_lines: list[str] = []
             _all_blocks: list[tuple[str, str]] = []
-            for _line in _r.stdout.splitlines():
+            for _line in _gd_out.splitlines():
                 _m = re.search(r"Monitor\s+(\S+)", _line)
                 if _m:
                     if _current is not None:
@@ -2582,6 +3355,20 @@ def _filesystem_share_root(path_str: str) -> str:
     No specific location is ever assumed or hardcoded — this works for any
     library path on any system, derived fresh from whatever's actually
     being launched.
+
+    Returns "" rather than "/" for anything that resolves to the root
+    filesystem. The walk-up terminates at "/", which is itself always a
+    mount point, so every outside-$HOME path on the root fs (/opt/...,
+    /usr/..., or a non-existent /mnt/... once the existence walk-up drains)
+    used to come back as "/" and get inserted into
+    STEAM_COMPAT_LIBRARY_PATHS — handing pressure-vessel the entire host
+    filesystem and defeating the sandbox it's supposed to be poking a
+    targeted hole in. Only a real, non-root mount point is ever exposed.
+
+    Consequence worth knowing: a game living on the root filesystem outside
+    $HOME gets no explicit share entry now. That's deliberate — the fix for
+    that layout is a genuine mount point or a path under $HOME, not blanket
+    root exposure. The skip is logged so it's diagnosable rather than silent.
     """
     if not path_str:
         return ""
@@ -2602,6 +3389,20 @@ def _filesystem_share_root(path_str: str) -> str:
             cur = cur.parent
         while cur != cur.parent and not os.path.ismount(cur):
             cur = cur.parent
+        # Refuse the filesystem root. cur == cur.parent is true only at "/";
+        # the str comparison additionally covers any exotic root spelling.
+        if cur == cur.parent or str(cur) == os.sep:
+            _NAGOLog.session(
+                f"[warn] _filesystem_share_root: {path_str!r} resolves to the "
+                f"root filesystem — refusing to share '/' with the sandbox. "
+                f"Move it under $HOME or onto its own mount to expose it.")
+            return ""
+        # Belt and braces: only ever hand back a verified mount boundary.
+        if not os.path.ismount(cur):
+            _NAGOLog.session(
+                f"[warn] _filesystem_share_root: {path_str!r} → {cur} is not a "
+                f"mount point; not sharing.")
+            return ""
         return str(cur)
     except Exception:
         return ""
@@ -2635,6 +3436,30 @@ def build_umu_env(base_env: dict, *, wineprefix: str, proton_path: str = "",
     escape hatch.
     """
     env = dict(base_env)
+    # ── Clear inherited values FIRST ──────────────────────────────────────
+    # base_env is os.environ.copy() at every call site, so anything exported
+    # into NAGO's own process (a shell profile, or Steam when NAGO is added as
+    # a non-Steam game) was surviving into the child. Every assignment below is
+    # conditional, so when NAGO intends a default it simply doesn't set the var
+    # — leaving the inherited one in place and silently overriding the UI. The
+    # UMU-Proton sentinel was the visible case: PROTONPATH from the parent won
+    # over the runner picked in the dialog.
+    #
+    # NAGO_MANAGED_ENV is the canonical set of vars NAGO computes itself; the
+    # launch path already refuses to let the Settings or per-game env fields
+    # set them. Not clearing the inherited copies meant NAGO policed the user's
+    # own env fields while leaving the parent-process leak wide open. Reuse
+    # that one list so the two can't drift apart.
+    for _k in NAGO_MANAGED_ENV:
+        env.pop(_k, None)
+    # PROTONFIXES_DISABLE is deliberately NOT in NAGO_MANAGED_ENV (a per-game
+    # PROTONFIXES_DISABLE=0 is a documented escape hatch, merged in after this
+    # function returns). But an inherited =1 would kill umu's winetricks
+    # integration on exactly the paths that pass disable_protonfixes=False to
+    # keep it alive. Clearing it here removes the leak without touching the
+    # escape hatch, which is applied later and still wins.
+    env.pop("PROTONFIXES_DISABLE", None)
+
     env["WINEPREFIX"] = wineprefix
     # PROTONPATH: empty / "umu" / "UMU-Proton" / the umu-default sentinel → set nothing,
     #   so umu uses (and auto-downloads) its UMU-Proton stable default;
@@ -2655,10 +3480,11 @@ def build_umu_env(base_env: dict, *, wineprefix: str, proton_path: str = "",
         if _root:
             share_roots.add(_root)
     if share_roots:
-        existing = (base_env.get("STEAM_COMPAT_LIBRARY_PATHS") or "").strip()
-        existing_parts = [seg for seg in existing.split(":") if seg]
-        combined = list(dict.fromkeys(existing_parts + sorted(share_roots)))
-        env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(combined)
+        # Built purely from the roots NAGO computed for THIS launch. This used
+        # to merge base_env's inherited STEAM_COMPAT_LIBRARY_PATHS, which meant
+        # a stale Steam library list rode along into every prefix. Everything
+        # actually needed is already derived from wineprefix + extra_share_paths.
+        env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(sorted(share_roots))
 
     return env
 
@@ -2836,6 +3662,197 @@ def _ludusavi_version_from_binary(binary: str) -> str:
 _LUDUSAVI_RELEASES_API = "https://api.github.com/repos/mtkennerly/ludusavi/releases"
 # Standalone Linux build, e.g. ludusavi-v0.31.0-linux.tar.gz (a single 'ludusavi' binary)
 _LUDUSAVI_LINUX_RE     = re.compile(r"^ludusavi-v.+-linux\.tar\.gz$")
+
+
+_COMET_RELEASES_API = "https://api.github.com/repos/imLinguin/comet/releases"
+
+
+def _comet_asset_name() -> str:
+    """Release asset for this machine's architecture.
+
+    comet ships bare binaries (no archive) named comet-<arch>-unknown-linux-gnu.
+    Verified against the v0.3.2 release asset list. Falls back to x86_64 for
+    unrecognised machines rather than guessing wrong and failing to match.
+    """
+    mach = (platform.machine() or "").lower()
+    if mach in ("aarch64", "arm64"):
+        return "comet-aarch64-unknown-linux-gnu"
+    return "comet-x86_64-unknown-linux-gnu"
+
+
+_comet_version_cache = None
+
+
+def _invalidate_comet_version_cache():
+    global _comet_version_cache
+    _comet_version_cache = None
+
+
+def get_comet_version() -> str:
+    """Installed comet version, or '' when not installed. Cached at module level;
+    call _invalidate_comet_version_cache() after install/update."""
+    global _comet_version_cache
+    if _comet_version_cache is not None:
+        return _comet_version_cache
+    if not COMET_BIN.exists():
+        _comet_version_cache = ""
+        return _comet_version_cache
+    tag = (load_config().get("comet_version") or "").strip()
+    if tag:
+        _comet_version_cache = tag
+        return _comet_version_cache
+    _comet_version_cache = "installed"
+    return _comet_version_cache
+
+
+class CometInstallWorker(_NAGOThread):
+    """Downloads the prebuilt comet binary from GitHub releases.
+
+    Unlike ludusavi the asset is a bare executable, not a tar.gz, so there is no
+    extraction step — the stream is written straight to COMET_BIN and chmod'd.
+    """
+    progress    = pyqtSignal(str)
+    finished_ok = pyqtSignal(str)
+    failed      = pyqtSignal(str)
+
+    def run(self):
+        try:
+            self.progress.emit("Querying releases…")
+            r = _requests().get(
+                _COMET_RELEASES_API,
+                headers={"Accept": "application/vnd.github+json"},
+                params={"per_page": 15},
+                timeout=15,
+            )
+            r.raise_for_status()
+            releases = r.json()
+            if not isinstance(releases, list) or not releases:
+                self.failed.emit("No releases returned from GitHub.")
+                return
+
+            want = _comet_asset_name()
+            asset_url = asset_digest = tag = None
+            for rel in releases:
+                if rel.get("draft") or rel.get("prerelease"):
+                    continue
+                for a in rel.get("assets", []):
+                    if a.get("name", "") == want:
+                        asset_url    = a.get("browser_download_url")
+                        asset_digest = a.get("digest", "")
+                        tag          = rel.get("tag_name", "unknown")
+                        break
+                if asset_url:
+                    break
+
+            if not asset_url:
+                self.failed.emit(
+                    f"No release contains {want}.\n\n"
+                    "The upstream asset naming may have changed."
+                )
+                return
+
+            if COMET_BIN.exists() and tag:
+                current = (load_config().get("comet_version") or "").strip()
+                if current.lstrip("v") == tag.lstrip("v"):
+                    self.progress.emit("Already up to date.")
+                    self.finished_ok.emit(tag)
+                    return
+
+            COMET_HOME.mkdir(parents=True, exist_ok=True)
+            tmp_path = COMET_HOME / "comet-download.tmp"
+            self.progress.emit(f"Downloading ({tag})…")
+            with _requests().get(asset_url, stream=True, timeout=180) as resp:
+                resp.raise_for_status()
+                total = int(resp.headers.get("content-length", 0))
+                done  = 0
+                with open(tmp_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=64 * 1024):
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            self.progress.emit(
+                                f"Downloading ({tag})… {(done * 100) // total}%")
+
+            if asset_digest and ":" in asset_digest:
+                self.progress.emit("Verifying…")
+                algo, expected = asset_digest.split(":", 1)
+                expected = expected.strip().lower()
+                if algo.lower() in ("sha256", "sha512", "sha1"):
+                    h = hashlib.new(algo.lower())
+                    with open(tmp_path, "rb") as f:
+                        for chunk in iter(lambda: f.read(64 * 1024), b""):
+                            h.update(chunk)
+                    actual = h.hexdigest()
+                    if expected and expected != actual:
+                        tmp_path.unlink(missing_ok=True)
+                        self.failed.emit(
+                            "Checksum mismatch — the download may be corrupted.\n"
+                            f"Expected ({algo}): {expected[:32]}…\nActual:   {actual[:32]}…"
+                        )
+                        return
+
+            if COMET_BIN.exists():
+                COMET_BIN.unlink()
+            tmp_path.replace(COMET_BIN)
+            COMET_BIN.chmod(0o755)
+            cfg = load_config()
+            cfg["comet_version"] = tag
+            save_config(cfg)
+            _invalidate_comet_version_cache()
+            self.finished_ok.emit(tag)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class CometLatestVersionWorker(_NAGOThread):
+    """Latest comet release tag — button-triggered only, never on Settings open."""
+    got_version = pyqtSignal(str)
+
+    def run(self):
+        try:
+            r = _requests().get(
+                _COMET_RELEASES_API,
+                headers={"Accept": "application/vnd.github+json"},
+                params={"per_page": 15},
+                timeout=10,
+            )
+            r.raise_for_status()
+            want = _comet_asset_name()
+            for rel in (r.json() or []):
+                if rel.get("draft") or rel.get("prerelease"):
+                    continue
+                for a in rel.get("assets", []):
+                    if a.get("name", "") == want:
+                        self.got_version.emit(rel.get("tag_name", ""))
+                        return
+            self.got_version.emit("")
+        except Exception:
+            self.got_version.emit("")
+
+
+class GOGLoginWorker(_NAGOThread):
+    """Exchanges an authorization code for tokens off the GUI thread.
+
+    The exchange is a blocking HTTP GET; running it inline froze the Settings
+    page for the duration. Mirrors the other install workers' signal shape.
+    """
+    finished_ok = pyqtSignal()
+    failed      = pyqtSignal(str)
+
+    def __init__(self, code: str, parent=None):
+        super().__init__(parent)
+        self._code = code
+
+    def run(self):
+        try:
+            gog_login(self._code)
+            self.finished_ok.emit()
+        except GOGAuthError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(str(e))
 
 
 class LudusaviInstallWorker(_NAGOThread):
@@ -3510,6 +4527,51 @@ def _renpy_save_globs(game: dict) -> list[str]:
     return globs
 
 
+def _ludusavi_library_root(game: dict) -> list[dict]:
+    """Return the store=other library root for this game, or [] if it can't be
+    resolved.
+
+    store=other on the install dir's PARENT covers install-folder saves — games
+    that write next to themselves rather than into $HOME. Unlike store=gog it
+    fires no store-specific manifest conditions, so it is safe for every game
+    type without asserting anything about where the game came from.
+
+    Shared by the proton/gog and native branches of ludusavi_roots_for_game
+    deliberately: this block used to live only inside the proton/gog branch, so
+    a native game got NO roots at all and any game saving into its own folder
+    was silently unbackupable. That stayed invisible while native meant "not a
+    store game", and surfaced the moment GOG Linux builds could be typed native
+    (see the WINDOWS_EXE_EXTS gate). Measured case: Nox via OpenNox — ludusavi
+    resolved the right title from --gog-id and then discarded it, because with
+    roots=0 there was nowhere the manifest's paths could match.
+
+    Native games whose saves live under $HOME do not need this — ludusavi's
+    default home scanning already finds them — and RenPy games bypass roots
+    entirely via the custom-games globs in _renpy_save_globs. This covers the
+    third case: native, install-folder saves, no bespoke handler.
+
+    Prefer install_dir from DB (user-confirmed ground truth); fall back to the
+    _find_install_dir heuristic only when the DB value is absent.
+    """
+    db_install_dir = (game.get("install_dir") or "").strip()
+    exe = (game.get("exe_path") or "").strip()
+    try:
+        if db_install_dir and Path(db_install_dir).is_dir():
+            install_dir = db_install_dir
+        elif exe:
+            install_dir = _find_install_dir(exe)
+        else:
+            return []
+        if not install_dir:
+            return []
+        library = str(Path(install_dir).parent)
+        if not library:
+            return []
+        return [{"store": "other", "path": library}]
+    except Exception:
+        return []
+
+
 def ludusavi_roots_for_game(game: dict) -> list[dict]:
     """
     Per game-type, return the Ludusavi root(s) to scan.
@@ -3528,7 +4590,10 @@ def ludusavi_roots_for_game(game: dict) -> list[dict]:
                        store=uplay      added for proton games when Ubisoft
                        Connect is found in drive_c.
       • steam        : store=steam roots — ludusavi handles Proton natively.
-      • native       : no root needed — ludusavi scans standard XDG/home paths.
+      • native       : store=other on the library parent, same as above —
+                       covers games that save into their own install folder.
+                       Saves under $HOME need no root (ludusavi scans home by
+                       default) and RenPy uses custom-games globs instead.
     """
     gt = (game.get("game_type") or "").strip()
     if gt in ("proton", "gog"):
@@ -3555,26 +4620,9 @@ def ludusavi_roots_for_game(game: dict) -> list[dict]:
                 roots.append({"store": "uplay", "path": ubi})
 
         # ── Library root (store=other) ─────────────────────────────────────
-        # store=other on the library parent covers install-folder saves.
-        # Unlike store=gog, it fires no store-specific manifest conditions,
-        # so it works for all game types without false store assumptions.
-        # Prefer install_dir from DB (user-confirmed ground truth); fall back to
-        # _find_install_dir heuristic only when the DB value is absent.
-        db_install_dir = (game.get("install_dir") or "").strip()
-        exe = (game.get("exe_path") or "").strip()
-        try:
-            if db_install_dir and Path(db_install_dir).is_dir():
-                install_dir = db_install_dir
-            elif exe:
-                install_dir = _find_install_dir(exe)
-            else:
-                install_dir = ""
-            if install_dir:
-                library = str(Path(install_dir).parent)
-                if library and library not in {r["path"] for r in roots}:
-                    roots.append({"store": "other", "path": library})
-        except Exception:
-            pass
+        for _r in _ludusavi_library_root(game):
+            if _r["path"] not in {r["path"] for r in roots}:
+                roots.append(_r)
 
         return roots
 
@@ -3582,8 +4630,12 @@ def ludusavi_roots_for_game(game: dict) -> list[dict]:
         appid = (game.get("exe_path") or "").strip()
         return _ludusavi_steam_roots_for_appid(appid)
 
-    # native — no root needed
-    return []
+    # native — no Wine prefix, but install-folder saves still need a library
+    # root. Saves under $HOME are found by ludusavi's default home scanning
+    # without any root, and RenPy games use custom-games globs instead; this
+    # covers the remaining case (game writes next to itself). Returns [] when
+    # the install dir can't be resolved, which is the old behaviour.
+    return _ludusavi_library_root(game)
 
 
 def _find_install_dir(exe_path: str) -> str:
@@ -3680,6 +4732,64 @@ def _game_scan_root(exe_path: str) -> "Path | None":
             continue
         return cur
     return cur
+
+
+# ── OptiScaler injection names ───────────────────────────────────────────────
+# Proton-CachyOS and GE-Proton 11+ install OptiScaler INTO THE PREFIX at
+# drive_c/windows/system32/umu/ (hardcoded in protonfixes/upscalers.py — every
+# manifest entry there is a string literal under that path, there is no
+# game-directory branch anywhere in that module). The package ships one symlink
+# per supported hijack name, all pointing at OptiScaler.dll; which one is used
+# at launch is picked by PROTON_OPTISCALER_NAME.
+#
+# protonfixes passes that value straight through to WINE_OPTISCALER_NAME with
+# NO validation (upscalers.py:661, `env.get('PROTON_OPTISCALER_NAME', 'dxgi.dll')`)
+# — so naming a link the installed package doesn't have fails silently: no error,
+# no log line, OptiScaler simply never loads. Hence _optiscaler_names_in_prefix().
+#
+# Verified on disk 02-09-2026 across three prefixes: the union is exactly these
+# four; older packages shipped only the first three (a prefix last written in
+# June had no winmm link). The set is package-version dependent, so this list is
+# only the fallback for "no prefix to look at yet".
+OPTISCALER_DLL_NAMES = ["dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll"]
+OPTISCALER_PREFIX_SUBDIR = ("drive_c", "windows", "system32", "umu")
+
+
+def _optiscaler_dir(prefix_base: str) -> "Path | None":
+    """The OptiScaler/upscaler staging dir inside a prefix, or None if absent.
+
+    Pure lookup — never creates anything. prefix_base is the prefix folder
+    itself (no 'pfx' segment); see _current_prefix_base().
+    """
+    if not prefix_base:
+        return None
+    try:
+        d = Path(prefix_base).joinpath(*OPTISCALER_PREFIX_SUBDIR)
+        return d if d.is_dir() else None
+    except Exception:
+        return None
+
+
+def _optiscaler_names_in_prefix(prefix_base: str) -> set:
+    """Hijack names actually installed in this prefix, as a set of filenames.
+
+    An EMPTY set means "unknown" — either the prefix has no staging dir, or
+    OptiScaler.dll isn't there (the dir also holds plain FSR4/DLSS/XeSS DLLs,
+    which protonfixes stages unconditionally, so its mere existence proves
+    nothing about OptiScaler). Callers must treat empty as "no information",
+    never as "no names supported".
+    """
+    d = _optiscaler_dir(prefix_base)
+    if d is None:
+        return set()
+    try:
+        if not (d / "OptiScaler.dll").exists():
+            return set()
+        # Symlinks only: the real OptiScaler.dll and the staged upscaler DLLs
+        # are regular files and are not injection targets.
+        return {e.name for e in d.iterdir() if e.is_symlink()}
+    except Exception:
+        return set()
 
 
 def _detect_upscaler_dlls(exe_path: str, install_dir: str = "") -> tuple:
@@ -3812,7 +4922,8 @@ def _write_auto_backup_db(gid: int, title: str, summary: dict) -> None:
         _NAGOLog.session(f"[auto-backup] DB write failed for game {gid}: {e}")
 
 
-def _write_ludusavi_config(roots: list[dict], game: dict | None = None):
+def _write_ludusavi_config(roots: list[dict], game: dict | None = None,
+                           redirects: list[dict] | None = None):
     """
     Write a minimal config.yaml into LUDUSAVI_CONFIG_DIR so every NAGO ludusavi
     call is fully self-contained (never touches ~/.config/ludusavi). Hand-written
@@ -3826,6 +4937,13 @@ def _write_ludusavi_config(roots: list[dict], game: dict | None = None):
     directory. This allows ludusavi to back up saves for games not in the
     community manifest, and supplements manifest entries that don't resolve the
     correct save paths for RenPy games.
+
+    redirects (restore retarget): optional list of {source, target} prefix
+    remaps written as a `redirects:` section (kind: restore). Used when a
+    backup's baked save paths point at a prefix the game no longer uses
+    (delete+reinstall → new @id), so restore lands files in the live prefix.
+    Config is rewritten fresh per operation, so a redirect never leaks into a
+    later backup — no cleanup step needed.
     """
     LUDUSAVI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     LUDUSAVI_BACKUPS.mkdir(parents=True, exist_ok=True)
@@ -3845,6 +4963,14 @@ def _write_ludusavi_config(roots: list[dict], game: dict | None = None):
     lines.append(f"  path: {_q(LUDUSAVI_BACKUPS)}")
     lines.append("restore:")
     lines.append(f"  path: {_q(LUDUSAVI_BACKUPS)}")
+
+    # ── Restore redirects (prefix retarget) ───────────────────────────────────
+    if redirects:
+        lines.append("redirects:")
+        for rd in redirects:
+            lines.append("  - kind: restore")
+            lines.append(f"    source: {_q(rd['source'])}")
+            lines.append(f"    target: {_q(rd['target'])}")
 
     # ── RenPy custom save paths ───────────────────────────────────────────────
     # Only written when the game is detected as RenPy AND we have glob paths.
@@ -4093,31 +5219,101 @@ def _ludusavi_base_cmd() -> list:
     return base
 
 
-def _run_ludusavi_json(args: list, timeout: int = 300) -> tuple[dict, str]:
+def _lud_dbg(tag: str, msg: str, indent: int = 0):
+    """Emit one ludusavi trace line to the session log and stderr.
+
+    No-op unless LUDUSAVI_DEBUG. Never raises — a diagnostic must not be able to
+    break the operation it is observing."""
+    if not LUDUSAVI_DEBUG:
+        return
+    try:
+        line = f"[lud][{tag:<18}] {'  ' * indent}{msg}"
+        try:
+            _NAGOLog.session(line)
+        except Exception:
+            pass
+        print(line, file=sys.stderr)
+    except Exception:
+        pass
+
+
+def _lud_summarize(data: dict) -> str:
+    """One-line summary of a ludusavi --api JSON payload: how many games and
+    files came back, total bytes, and the per-file change tally ('New' vs
+    'Different'/'Same'), which is exactly what the overwrite prompt keys on."""
+    if not isinstance(data, dict) or not data:
+        return "empty payload"
+    overall = data.get("overall") or {}
+    games   = data.get("games") or {}
+    n_files = 0
+    tally: dict = {}
+    for entry in games.values():
+        if not isinstance(entry, dict):
+            continue
+        for _pth, info in (entry.get("files") or {}).items():
+            n_files += 1
+            ch = (info.get("change") if isinstance(info, dict) else None) or "?"
+            tally[ch] = tally.get(ch, 0) + 1
+    unknown = (data.get("errors") or {}).get("unknownGames") or []
+    bits = [
+        f"games={len(games)}",
+        f"files={n_files}",
+        f"bytes={overall.get('totalBytes', 0)}",
+        f"processed={overall.get('processedGames', 0)}",
+    ]
+    if tally:
+        bits.append("change={" + ", ".join(f"{k}:{v}" for k, v in sorted(tally.items())) + "}")
+    if unknown:
+        bits.append(f"UNKNOWN={unknown}")
+    return "  ".join(bits)
+
+
+def _run_ludusavi_json(args: list, timeout: int = 300, tag: str = "") -> tuple[dict, str]:
     """
     Run a ludusavi --api command and parse its JSON stdout.
     Returns (parsed_dict, error_str). error_str is '' on success. On a non-zero exit
     with no JSON (e.g. find with no matches), parsed_dict is {} and error_str carries
     the human-readable stderr.
+
+    `tag` is a diagnostic label identifying WHICH step made the call (several
+    steps issue identical argv, so argv alone can't distinguish them in a
+    profile). It has no effect on the command run. See LUDUSAVI_DEBUG.
     """
+    _t0 = time.perf_counter()
+    _full = _ludusavi_base_cmd() + list(args)
+    if LUDUSAVI_DEBUG:
+        try:
+            _lud_dbg(tag or "exec", "$ " + " ".join(shlex.quote(str(a)) for a in _full))
+        except Exception:
+            pass
+    _result_note = "?"
     try:
         proc = subprocess.run(
-            _ludusavi_base_cmd() + args,
+            _full,
             capture_output=True, text=True, timeout=timeout,
         )
         out = (proc.stdout or "").strip()
         if out:
             try:
-                return json.loads(out), ""
+                _parsed = json.loads(out)
+                _result_note = _lud_summarize(_parsed)
+                return _parsed, ""
             except Exception:
                 # Some error conditions print non-JSON; fall through to stderr.
                 pass
         err = (proc.stderr or "").strip() or f"ludusavi exited with code {proc.returncode}"
+        _result_note = f"FAILED rc={proc.returncode}  {err[:160]}"
         return {}, err
     except subprocess.TimeoutExpired:
+        _result_note = f"TIMEOUT after {timeout}s"
         return {}, "ludusavi timed out."
     except Exception as e:
+        _result_note = f"EXCEPTION {e}"
         return {}, str(e)
+    finally:
+        if LUDUSAVI_DEBUG:
+            _ms = (time.perf_counter() - _t0) * 1000.0
+            _lud_dbg(tag or "exec", f"-> {_ms:.0f} ms   {_result_note}", indent=1)
 
 
 class LudusaviFindWorker(_NAGOThread):
@@ -4397,16 +5593,19 @@ class LudusaviFindWorker(_NAGOThread):
                 if out:
                             return out
     
-        if gt == "gog":
-            gog_id = resolve_gog_id(self._game)
-            if gog_id:
-                args = ["--multiple", "--gog-id", gog_id]
-                if name:
-                    args.append(name)
-                data, _ = self._find(args)
-                _add(self._extract_titles(data))
-                if out:
-                            return out
+        # Branch on HAVING an id, not on game_type == "gog": a GOG Linux build
+        # is typed "native" but still carries a gog_id, and --gog-id is a far
+        # better match key than the name (resolve_gog_id returns "" for
+        # everything else, so non-GOG games skip this unchanged).
+        gog_id = resolve_gog_id(self._game)
+        if gog_id:
+            args = ["--multiple", "--gog-id", gog_id]
+            if name:
+                args.append(name)
+            data, _ = self._find(args)
+            _add(self._extract_titles(data))
+            if out:
+                return out
     
         # 2. Exact match on NAGO name
         if name:
@@ -4651,7 +5850,8 @@ class LudusaviBackupWorker(_NAGOThread):
             # ── Phase 1: preview with normal roots ────────────────────────────
             self.progress.emit("Checking saves…")
             preview, _ = _run_ludusavi_json(
-                ["backup", "--api", "--preview", self._title], timeout=120
+                ["backup", "--api", "--preview", self._title], timeout=120,
+                tag="backup:phase1",
             )
             _prev_games = list((preview.get("games") or {}).keys()) if isinstance(preview, dict) else []
             secondary_manifest: Path | None = None
@@ -4681,7 +5881,7 @@ class LudusaviBackupWorker(_NAGOThread):
                 data, err = _run_ludusavi_json(
                     ["backup", "--api", "--force", "--full-limit", "100"]
                     + (["--path", self._backup_root] if self._backup_root else [])
-                    + [self._title], timeout=600
+                    + [self._title], timeout=600, tag="backup:WRITE",
                 )
             finally:
                 _remove_secondary_manifest(secondary_manifest)
@@ -4712,6 +5912,229 @@ class LudusaviBackupWorker(_NAGOThread):
             self.failed.emit(str(e))
 
 
+def _map_restore_target(path: str, redirects: list[dict]) -> str:
+    """Apply the same source→target prefix rewrite ludusavi will apply, so NAGO
+    can reason about where a file WILL land without asking ludusavi again.
+    Paths not under any redirect source are returned unchanged — that covers
+    native games (no prefix at all), off-prefix store roots, and the normal
+    unchanged-prefix case."""
+    for rd in redirects or []:
+        src = (rd.get("source") or "").rstrip("/")
+        tgt = (rd.get("target") or "").rstrip("/")
+        if src and tgt and (path == src or path.startswith(src + "/")):
+            return tgt + path[len(src):]
+    return path
+
+
+def _probe_restore_plan(game: dict, title: str, restore_root: str = "",
+                        backup_id: str = "", tag: str = "plan") -> dict:
+    """Ask ludusavi what a restore of this title WOULD do, and derive the whole
+    plan from that one answer.
+
+    Returns:
+        ok          -> the preview produced a usable payload
+        baked       -> every absolute path recorded in the backup
+        redirects   -> prefix retarget entries (may be empty)
+        targets     -> baked paths after the redirect rewrite: where files land
+        changes     -> ludusavi's per-target change tag, keyed by target path
+        prefix_base -> the game's current prefix base ("" for native/no-prefix)
+        n_files     -> how many files the restore resolves
+
+    This deliberately asks about RESTORE, not backup. A `backup --preview`
+    answers "do save files exist in the live prefix right now", which is a
+    different question and is legitimately 0 whenever you restore into a fresh
+    prefix — the exact case restoring exists for. `n_files` here is evidence
+    about the operation being performed, so callers can use it to decide
+    whether any fallback is needed at all.
+
+    Game-type agnostic: prefix-relative (drive_c) paths get redirected when the
+    prefix moved; everything else — native save dirs, RenPy customGames globs,
+    off-prefix store roots — passes through untouched."""
+    args = ["restore", "--api", "--preview"]
+    if restore_root:
+        args += ["--path", restore_root]
+    if backup_id:
+        args += ["--backup", backup_id]
+    args += [title]
+    _lud_dbg(tag, f"planning restore for title={title!r}")
+    _lud_dbg(tag, f"restore_root={restore_root or '(default)'}  backup_id={backup_id or '(latest)'}", 1)
+    data, _err = _run_ludusavi_json(args, timeout=120, tag=tag)
+    plan = {"ok": False, "baked": [], "redirects": [], "targets": [],
+            "changes": {}, "prefix_base": "", "n_files": 0,
+            "title": title, "restore_root": restore_root, "backup_id": backup_id}
+    if not data:
+        _lud_dbg(tag, "no preview payload -> no plan (caller falls back)", 1)
+        return plan
+    plan["ok"] = True
+
+    baked: list[str] = []
+    changes_by_baked: dict = {}
+    for entry in (data.get("games") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for path, info in (entry.get("files") or {}).items():
+            baked.append(path)
+            changes_by_baked[path] = (
+                str((info.get("change") if isinstance(info, dict) else "") or "").strip()
+            )
+    plan["baked"]   = baked
+    plan["n_files"] = len(baked)
+
+    current = _current_prefix_base(game)
+    plan["prefix_base"] = current or ""
+    _lud_dbg(tag, f"{len(baked)} file(s) resolve; current prefix base = "
+                  f"{current or '(none — native/no-prefix game)'}", 1)
+
+    # Redirects only apply to prefix-relative paths. No current prefix (native,
+    # or an unresolvable one) means nothing to retarget — leave paths alone.
+    if current:
+        cur_norm = str(Path(current))
+        sources: set[str] = set()
+        for path in baked:
+            i = path.find("/drive_c/")
+            if i != -1:
+                sources.add(path[:i])
+        for src in sorted(sources):
+            if str(Path(src)) != cur_norm:
+                plan["redirects"].append({"source": src, "target": current})
+                _lud_dbg(tag, f"REDIRECT  {src}  ->  {current}", 2)
+            else:
+                _lud_dbg(tag, f"unchanged (no redirect needed): {src}", 2)
+        _off = sum(1 for pth in baked if "/drive_c/" not in pth)
+        if _off:
+            _lud_dbg(tag, f"{_off} off-prefix path(s) left untouched", 2)
+
+    plan["targets"] = [_map_restore_target(pth, plan["redirects"]) for pth in baked]
+    plan["changes"] = {
+        _map_restore_target(pth, plan["redirects"]): changes_by_baked.get(pth, "")
+        for pth in baked
+    }
+    return plan
+
+
+def _resolve_restore_redirects(game: dict, title: str, restore_root: str = "",
+                               backup_id: str = "", tag: str = "redirect") -> list[dict]:
+    """Probe where a restore of this title WOULD write (restore --preview),
+    read the prefix root out of the baked paths, and compare it to the game's
+    current prefix. Returns ludusavi redirect dict(s) {source, target} for any
+    baked prefix that differs from the current one, so restore lands files in
+    the live prefix. Empty list when the prefix is unchanged (the normal case)
+    or nothing resolves.
+
+    The source comes straight from the backup's own paths — no archive, no
+    guessing about "same game": the backup is already this title's, and we only
+    remap the prefix it was recorded under to wherever the game lives now. Only
+    prefix-relative (drive_c) paths are remapped; off-prefix store roots (e.g. a
+    GOG library folder) are stable across reinstall and left alone.
+
+    Requires the ludusavi config to already be on disk (the caller writes it).
+    Shared by LudusaviRestoreWorker and LudusaviRestorePreviewWorker so the
+    overwrite probe targets the same prefix the real restore will write to —
+    probing without the redirect reports on a prefix that may no longer exist,
+    where everything reads "New" regardless of what the live prefix holds."""
+    return _probe_restore_plan(game, title, restore_root, backup_id, tag=tag)["redirects"]
+
+
+class LudusaviRestorePreviewWorker(_NAGOThread):
+    """
+    Probe what a restore of one title WOULD overwrite, before asking the user.
+
+    Runs the same prefix-retarget resolution the real restore does (so the
+    preview targets the prefix the restore will actually write to, not the one
+    baked into the backup), then reads the per-file `change` tags out of
+    `restore --api --preview`:
+
+        "New"                 -> no file at the target yet (nothing clobbered)
+        "Different" / "Same"  -> a file is already there (would be overwritten)
+
+    Emits probed(n_overwrite, n_total). Anything inconclusive — no output, a
+    ludusavi error, nothing resolved, an exception — emits (-1, -1), which
+    callers treat as "unknown" and fall back to asking, so a failed probe can
+    never silently skip a real warning.
+
+    The game-level `change` field is deliberately NOT used: ludusavi reports a
+    game as "Different" even when every file under it is "New" (verified on
+    0.31.0), so only the per-file tags are counted.
+    """
+    # probed(n_overwrite, n_total, ctx). ctx carries the resolved plan so the
+    # restore worker can reuse it instead of re-running an identical preview.
+    probed = pyqtSignal(int, int, dict)
+
+    def __init__(self, game: dict, title: str, restore_root: str = "",
+                 backup_id: str = "", parent=None):
+        super().__init__(parent)
+        self._game         = dict(game)
+        self._title        = title
+        self._restore_root = restore_root
+        self._backup_id    = backup_id
+
+    def run(self):
+        try:
+            _lud_dbg("probe", "=" * 62)
+            _lud_dbg("probe", f"STAGE overwrite-probe  game={self._game.get('name','?')!r}  "
+                              f"type={self._game.get('game_type','?')}")
+            _lud_dbg("probe", f"title={self._title!r}", 1)
+            _lud_dbg("probe", f"exe={self._game.get('exe_path','') or '(none)'}", 1)
+            roots = ludusavi_roots_for_game(self._game)
+            for _r in roots:
+                _lud_dbg("probe", f"root store={_r.get('store')} path={_r.get('path')}", 1)
+            _write_ludusavi_config(roots, game=self._game)
+            plan = _probe_restore_plan(
+                self._game, self._title, self._restore_root, self._backup_id,
+                tag="probe:redirect",
+            )
+            redirects = plan.get("redirects") or []
+            if redirects:
+                _lud_dbg("probe", f"rewriting config with {len(redirects)} redirect(s)", 1)
+                _write_ludusavi_config(roots, game=self._game, redirects=redirects)
+
+            ctx = dict(plan)
+            ctx["roots"] = roots
+
+            if not plan.get("ok") or plan.get("n_files", 0) == 0:
+                _lud_dbg("probe", "0 files resolved -> INCONCLUSIVE, will show the prompt", 1)
+                self.probed.emit(-1, -1, ctx)
+                return
+
+            # ── Which targets already exist? ──────────────────────────────────
+            # Answered from the filesystem against the plan's redirect-mapped
+            # targets — no second ludusavi call. This replaced a duplicate
+            # `restore --preview` that was only there to read ludusavi's own
+            # change tags. Both answers were computed side by side for a build
+            # and agreed exactly across gog (14 targets, 0 existing), steam (43,
+            # 0) and native/RenPy (13, 13 existing) — including which specific
+            # files, not just the count. Existence is all the prompt needs;
+            # ludusavi's Different-vs-Same split was always collapsed to
+            # "exists" anyway.
+            targets = plan.get("targets", []) or []
+            n_total = len(targets)
+            n_over  = 0
+            for _path in targets:
+                try:
+                    _exists = os.path.exists(_path)
+                except OSError as _e:
+                    # Unreadable path: treat as existing (conservative — the
+                    # prompt appears rather than silently skipping a warning).
+                    _exists = True
+                    _lud_dbg("probe", f"stat failed ({_e}), assuming exists: {_path}", 2)
+                if _exists:
+                    n_over += 1
+                    _lud_dbg("probe", f"EXISTS: {_path}", 2)
+                else:
+                    _lud_dbg("probe", f"new   : {_path}", 2)
+            if n_total == 0:
+                _lud_dbg("probe", "0 files resolved -> INCONCLUSIVE, will show the prompt", 1)
+                self.probed.emit(-1, -1, ctx)
+                return
+
+            _lud_dbg("probe", f"RESULT {n_over} of {n_total} target file(s) already exist "
+                              f"-> {'PROMPT' if n_over else 'no prompt, restore directly'}", 1)
+            self.probed.emit(n_over, n_total, ctx)
+        except Exception as e:
+            _NAGOLog.session(f"[warn][ludusavi] restore overwrite probe failed: {e}")
+            self.probed.emit(-1, -1, {})
+
+
 class LudusaviRestoreWorker(_NAGOThread):
     """
     Restore one game's saves.
@@ -4728,7 +6151,7 @@ class LudusaviRestoreWorker(_NAGOThread):
     failed   = pyqtSignal(str)
 
     def __init__(self, game: dict, title: str, restore_root: str = "",
-                 backup_id: str = "", parent=None):
+                 backup_id: str = "", probe_ctx: dict | None = None, parent=None):
         super().__init__(parent)
         self._game  = dict(game)
         self._title        = title
@@ -4738,29 +6161,89 @@ class LudusaviRestoreWorker(_NAGOThread):
         # picker. Empty = restore latest (ludusavi's default), preserving the
         # prior behavior for callers that don't pick a version.
         self._backup_id    = backup_id
+        # probe_ctx: the plan LudusaviRestorePreviewWorker already resolved for
+        # this exact restore. Reused only when it still describes this operation
+        # (same title/root/backup AND the game's prefix hasn't moved since);
+        # otherwise it's discarded and re-probed. Optional — callers that don't
+        # pass one behave exactly as before.
+        self._probe_ctx    = dict(probe_ctx) if probe_ctx else {}
+
+    def _plan(self) -> dict:
+        """The restore plan: reuse the probe's if it's still valid, else probe.
+
+        Validity is strict — same title, same backup root, same backup id, and
+        the same current prefix base. A prefix that moved between probe and
+        write would make the cached redirect wrong, so that case re-probes."""
+        ctx = self._probe_ctx
+        if ctx and ctx.get("ok"):
+            same = (
+                ctx.get("title")        == self._title and
+                ctx.get("restore_root") == self._restore_root and
+                ctx.get("backup_id")    == self._backup_id and
+                ctx.get("prefix_base")  == (_current_prefix_base(self._game) or "")
+            )
+            if same:
+                _lud_dbg("restore", f"reusing probe plan ({ctx.get('n_files', 0)} file(s), "
+                                    f"{len(ctx.get('redirects') or [])} redirect(s)) "
+                                    f"— skipping duplicate preview", 1)
+                return ctx
+            _lud_dbg("restore", "probe plan no longer matches this restore -> re-probing", 1)
+        return _probe_restore_plan(
+            self._game, self._title, self._restore_root, self._backup_id,
+            tag="restore:plan",
+        )
 
     def run(self):
         try:
             self.progress.emit("Preparing…")
+            _lud_dbg("restore", "=" * 62)
+            _lud_dbg("restore", f"STAGE restore  game={self._game.get('name','?')!r}  "
+                                f"type={self._game.get('game_type','?')}")
+            _lud_dbg("restore", f"title={self._title!r}", 1)
+            _lud_dbg("restore", f"restore_root={self._restore_root or '(default)'}", 1)
+            _lud_dbg("restore", f"backup_id={self._backup_id or '(latest)'}", 1)
+            _lud_dbg("restore", f"exe={self._game.get('exe_path','') or '(none)'}", 1)
             roots = ludusavi_roots_for_game(self._game)
+            for _r in roots:
+                _lud_dbg("restore", f"root store={_r.get('store')} path={_r.get('path')}", 1)
             _write_ludusavi_config(roots, game=self._game)
 
-            # ── Phase 1: preview with normal roots ────────────────────────────
-            # Restore doesn't have a --preview mode that's useful for file count,
-            # so we use a backup --preview to probe whether saves resolve at all.
+            # ── Phase 1: does this restore resolve anything? ──────────────────
+            # Asks about the RESTORE, not a backup. A `backup --preview` answers
+            # "do saves exist in the live prefix right now", which is 0 whenever
+            # you restore into a fresh prefix — i.e. the case restoring is FOR.
+            # Reuses the overwrite probe's plan when it's still valid, so the
+            # common path costs no extra subprocess at all.
             self.progress.emit("Checking saves…")
-            preview, _ = _run_ludusavi_json(
-                ["backup", "--api", "--preview", self._title], timeout=120
-            )
             secondary_manifest: Path | None = None
+            plan       = self._plan()
+            _redirects = plan.get("redirects") or []
+            _n_targets = plan.get("n_files", 0)
+            _lud_dbg("restore", f"PHASE 1 -> restore resolves {_n_targets} target file(s)", 1)
 
-            if LudusaviBackupWorker._count_preview_files(preview) == 0:
+            if _n_targets == 0:
                 # ── Phase 2: fallback — inject .ludusavi.yaml into install dir ─
+                # Only reached when the restore resolves NOTHING, so the folder
+                # hint is the last thing left to try. Games whose restore
+                # already resolves never come through here, which is why the
+                # fallback stays available without costing every restore two
+                # extra ludusavi calls.
                 gt  = (self._game.get("game_type") or "").strip()
                 exe = (self._game.get("exe_path") or "").strip()
-                if exe and gt in ("gog", "proton"):
+                _lud_dbg("restore", "PHASE 2  restore resolves nothing -> "
+                                    "trying secondary-manifest folder hint", 1)
+                _lud_dbg("restore", "(pre-check) backup --preview in the live prefix", 2)
+                preview, _ = _run_ludusavi_json(
+                    ["backup", "--api", "--preview", self._title], timeout=120,
+                    tag="restore:phase1",
+                )
+                _n_phase1 = LudusaviBackupWorker._count_preview_files(preview)
+                _lud_dbg("restore", f"backup --preview -> {_n_phase1} file(s)", 2)
+                if _n_phase1 == 0 and exe and gt in ("gog", "proton"):
                     install_dir  = _find_install_dir(exe)
                     folder_name  = Path(install_dir).name if install_dir else ""
+                    _lud_dbg("restore", f"install_dir={install_dir or '(unresolved)'}", 2)
+                    _lud_dbg("restore", f"folder_name={folder_name or '(none)'}", 2)
                     if install_dir and folder_name:
                         self.progress.emit("Retrying with folder hint…")
                         secondary_manifest = _write_secondary_manifest(
@@ -4768,20 +6251,58 @@ class LudusaviRestoreWorker(_NAGOThread):
                         )
                         if secondary_manifest:
                             retry, _ = _run_ludusavi_json(
-                                ["backup", "--api", "--preview", self._title], timeout=120
+                                ["backup", "--api", "--preview", self._title], timeout=120,
+                                tag="phase2-retry",
                             )
-                            if LudusaviBackupWorker._count_preview_files(retry) == 0:
+                            _n_retry = LudusaviBackupWorker._count_preview_files(retry)
+                            _lud_dbg("restore", f"manifest written: {secondary_manifest}", 2)
+                            _lud_dbg("restore", f"PHASE 2 retry -> {_n_retry} file(s)", 2)
+                            if _n_retry == 0:
+                                _lud_dbg("restore", "hint did not help -> removing manifest", 2)
                                 _remove_secondary_manifest(secondary_manifest)
                                 secondary_manifest = None
+                # The manifest may change what the restore resolves, so re-plan
+                # before deciding on redirects.
+                if secondary_manifest:
+                    plan       = _probe_restore_plan(
+                        self._game, self._title, self._restore_root, self._backup_id,
+                        tag="restore:replan",
+                    )
+                    _redirects = plan.get("redirects") or []
+                    _lud_dbg("restore", f"re-plan after folder hint -> "
+                                        f"{plan.get('n_files', 0)} target file(s)", 2)
+
+            # ── Prefix retarget ────────────────────────────────────────────────
+            # A backup bakes absolute save paths under the prefix it was made in.
+            # If the game's prefix changed since (delete+reinstall → new @id),
+            # those baked paths point at the old, now-gone prefix and a plain
+            # restore writes into the void. The plan above already worked out
+            # where the restore WOULD land; if that differs from the game's
+            # current prefix, inject a ludusavi redirect (old→current). Same
+            # prefix → no redirect, so the normal case is byte-for-byte
+            # unchanged, and native/no-prefix games never produce one.
+            try:
+                if _redirects:
+                    self.progress.emit("Retargeting prefix…")
+                    _write_ludusavi_config(roots, game=self._game, redirects=_redirects)
+                    for _rd in _redirects:
+                        _NAGOLog.session(
+                            f"[ludusavi][restore] redirect {_rd['source']} → {_rd['target']}"
+                        )
+            except Exception as _e:
+                # Never block a restore on redirect resolution — worst case we
+                # restore without it (old behavior).
+                _NAGOLog.session(f"[warn][ludusavi] prefix redirect probe failed: {_e}")
 
             # ── Phase 3: real restore ──────────────────────────────────────────
             self.progress.emit("Restoring…")
+            _lud_dbg("restore", "PHASE 3  writing files (this is the only call that changes disk)", 1)
             try:
                 data, err = _run_ludusavi_json(
                     ["restore", "--api", "--force"]
                     + (["--path", self._restore_root] if self._restore_root else [])
                     + (["--backup", self._backup_id] if self._backup_id else [])
-                    + [self._title], timeout=600
+                    + [self._title], timeout=600, tag="restore:WRITE",
                 )
             finally:
                 _remove_secondary_manifest(secondary_manifest)
@@ -4802,9 +6323,23 @@ class LudusaviRestoreWorker(_NAGOThread):
                 "fileCount":      total_files,
                 "anyFailed":      bool((data.get("errors") or {}).get("someGamesFailed", False)),
             }
+            _lud_dbg("restore", f"DONE  {summary}", 1)
+            for _gname, _entry in (games or {}).items():
+                if not isinstance(_entry, dict):
+                    continue
+                for _pth in (_entry.get("files") or {}):
+                    _lud_dbg("restore", f"wrote: {_pth}", 2)
             self.done.emit(summary)
         except Exception as e:
             self.failed.emit(str(e))
+
+    def _resolve_redirects(self, tag: str = "restore:redirect") -> list[dict]:
+        """Prefix-retarget probe — see _resolve_restore_redirects(), which is
+        shared with LudusaviRestorePreviewWorker so the overwrite probe and the
+        real restore resolve the target prefix identically."""
+        return _resolve_restore_redirects(
+            self._game, self._title, self._restore_root, self._backup_id, tag=tag
+        )
 
 
 class LudusaviBackupsListWorker(_NAGOThread):
@@ -4831,7 +6366,7 @@ class LudusaviBackupsListWorker(_NAGOThread):
             if self._root:
                 args += ["--path", self._root]
             args += [self._title]
-            data, err = _run_ludusavi_json(args, timeout=120)
+            data, err = _run_ludusavi_json(args, timeout=120, tag="versions:list")
             if not data:
                 self.failed.emit(err or "No backup list produced.")
                 return
@@ -4937,8 +6472,13 @@ class RestoreVersionPickerDialog(_NAGODialog):
     other launcher dialog rather than falling back to the native window frame.
     """
 
-    def __init__(self, parent, game_name: str, title: str, root: str, versions: list):
+    def __init__(self, parent, game_name: str, title: str, root: str, versions: list,
+                 overwrite_count: int = -1):
         super().__init__(parent)
+        # overwrite_count: how many files already exist at the restore target
+        # (from LudusaviRestorePreviewWorker). -1 = probe inconclusive → keep the
+        # old blanket warning. 0 = nothing to clobber, so don't imply otherwise.
+        self._overwrite_count = int(overwrite_count)
         self._versions = list(versions)
         self._name_to_row: dict = {}
         self._row_base:    dict = {}          # row index -> base text (date/age/lock)
@@ -4966,7 +6506,15 @@ class RestoreVersionPickerDialog(_NAGODialog):
         title_lbl.setWordWrap(True)
         lay.addWidget(title_lbl)
 
-        sub = QLabel("Choose which version to restore. This overwrites current save files.")
+        if self._overwrite_count > 0:
+            _sub_txt = (f"Choose which version to restore. This replaces "
+                        f"{self._overwrite_count} existing save file(s).")
+        elif self._overwrite_count == 0:
+            _sub_txt = ("Choose which version to restore. No save files exist "
+                        "yet — nothing will be overwritten.")
+        else:
+            _sub_txt = "Choose which version to restore. This overwrites current save files."
+        sub = QLabel(_sub_txt)
         sub.setWordWrap(True)
         lay.addWidget(sub)
 
@@ -5416,12 +6964,17 @@ class WinetricksPresetWorker(_NAGOThread):
     finished_ok = pyqtSignal(str)   # emits the verbs string on success
     failed      = pyqtSignal(str)   # emits error message on failure
 
-    def __init__(self, umu_bin: str, wt_bin: str, verb_list: list, env: dict, parent=None):
+    def __init__(self, umu_bin: str, wt_bin: str, verb_list: list, env: dict,
+                 native: bool = False, parent=None):
         super().__init__(parent)
         self._umu_bin   = umu_bin
         self._wt_bin    = wt_bin
         self._verb_list = verb_list
         self._env       = env
+        # native=True (System Wine, Tools only): umu_bin is actually the wine
+        # binary in this case — see _get_prefix_tool_env — and winetricks must
+        # run unwrapped, same reasoning as the GUI path in _run_winetricks.
+        self._native    = native
 
     def run(self):
         try:
@@ -5431,8 +6984,9 @@ class WinetricksPresetWorker(_NAGOThread):
             _winetricks_bridge.line_ready.emit(f"WINETRICKS  verbs: {' '.join(self._verb_list)}")
             _NAGOLog.winetricks("-" * 64)
             _winetricks_bridge.line_ready.emit("-" * 64)
+            _cmd_prefix = [] if self._native else [self._umu_bin]
             proc = subprocess.Popen(
-                [self._umu_bin, self._wt_bin, "-q"] + self._verb_list,
+                _cmd_prefix + [self._wt_bin, "-q"] + self._verb_list,
                 env=self._env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -5492,6 +7046,37 @@ def _proton_short_version(proton_dir: Path) -> str:
         except Exception:
             return ""
     return ""
+
+
+def find_system_wine() -> "dict | None":
+    """Locate the system's own Wine (distro package, e.g. `dnf install wine`),
+    as distinct from any Wine bundled inside a Proton build.
+
+    PATH-only by design: unlike Proton, which genuinely accrues multiple
+    parallel installs (Steam, GE-Proton per-game pins, manual drops),
+    system Wine is normally the one package-manager install on PATH. Scanning
+    /opt or other manual locations can be added later if that stops holding.
+
+    Returns {"label": ..., "wine": <path>, "wine64": <path or "">} or None if
+    no `wine` binary is found. Result is NOT cached — unlike Proton installs,
+    a system Wine package can be installed/removed/updated between dialog
+    opens without an explicit rescan action, and the check is cheap (PATH
+    lookup + one subprocess), so there's no benefit to caching it.
+    """
+    wine_bin = shutil.which("wine")
+    if not wine_bin:
+        return None
+    wine64_bin = shutil.which("wine64") or ""
+    version = ""
+    try:
+        _r = subprocess.run([wine_bin, "--version"], capture_output=True,
+                            text=True, timeout=5)
+        if _r.returncode == 0:
+            version = _r.stdout.strip().removeprefix("wine-")
+    except Exception:
+        pass
+    label = f"System Wine ({version})" if version else "System Wine"
+    return {"label": label, "wine": wine_bin, "wine64": wine64_bin}
 
 
 def find_proton_installations() -> list[dict]:
@@ -5850,6 +7435,35 @@ def _kill_wineprefix_processes(pfx: str) -> int:
     return killed
 
 
+def _count_wineprefix_processes(pfx: str) -> int:
+    """Count (don't kill) processes whose environ carries WINEPREFIX=<pfx>.
+
+    Detection-only twin of _kill_wineprefix_processes(), used to decide whether
+    to show the "Kill Prefix Processes" context-menu item — the item only
+    appears when there's actually something stuck, so its presence is itself
+    the diagnostic. Runs on the UI thread during menu build, so it must stay
+    cheap: measured ~0.7ms for 55 processes, so ~5ms on a busy desktop, which
+    is inside a frame budget. Never raises; returns 0 on any error so a failed
+    scan simply hides the item rather than breaking the menu."""
+    if not pfx:
+        return 0
+    target = f"WINEPREFIX={pfx}".encode()
+    found = 0
+    try:
+        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
+    except Exception:
+        return 0
+    for pid_dir in pids:
+        try:
+            if target in (pid_dir / "environ").read_bytes().split(b"\x00"):
+                found += 1
+        except (PermissionError, FileNotFoundError, ProcessLookupError):
+            continue
+        except Exception:
+            continue
+    return found
+
+
 def _kill_wineserver_for_prefix(pfx: str, log_fn=None):
     """Shut down wineserver for a specific WINEPREFIX, then directly SIGKILL
     anything left over.
@@ -5913,7 +7527,7 @@ def _prefix_run_log_header(game_name: str, exe_path: str, pfx: str,
         f"  exe     : {exe_path}",
         f"  prefix  : {pfx}",
         f"  proton  : {proton_arg}",
-        f"  umu     : {umu_bin}",
+        f"  runner  : {umu_bin}",
     ]
     if raw_env:
         lines.append(f"  env vars: {raw_env}")
@@ -5923,6 +7537,84 @@ def _prefix_run_log_header(game_name: str, exe_path: str, pfx: str,
     for line in lines:
         _NAGOLog.prefix_run(line)
         _prefix_run_bridge.line_ready.emit(line)
+
+
+def _prefix_run_exit_status(returncode) -> str:
+    """Footer text for a run that ended on its own. A non-zero code is
+    reported, not treated as a failure: installers exit non-zero for
+    ordinary reasons (3010 = reboot wanted, 1602 = user cancelled), so this
+    stays a log line and a status message — no pop-up. It used to say
+    'finished ok' unconditionally, even when umu died before starting."""
+    if returncode in (0, None):
+        return "finished ok"
+    return f"exited with code {returncode}"
+
+
+def _resolve_prefix_run_runner(proton_value: str) -> dict:
+    """Pick what Run in Prefix executes with, for both entry points (the Edit
+    dialog button and the card's right-click item) so they can't drift apart.
+
+    Returns {"bin", "proton_arg", "native_wine", "error_title", "error"}.
+    A non-empty "error" means abort and show it.
+
+    System Wine (SYSTEM_WINE_SENTINEL) runs through the distro `wine`
+    directly — same fork as the launch path and _get_prefix_tool_env. It
+    used to fall through to umu, which received the sentinel string as
+    PROTONPATH and died with "toolmanifest.vdf not found"."""
+    val = (proton_value or "").strip()
+    if val == SYSTEM_WINE_SENTINEL:
+        sw = find_system_wine()
+        if not sw:
+            return {"bin": "", "proton_arg": "", "native_wine": True,
+                    "error_title": "System Wine Not Found",
+                    "error": ("This entry is set to System Wine, but no 'wine' "
+                              "binary was found on PATH.\n\nInstall Wine via "
+                              "your package manager, or pick a Proton build.")}
+        return {"bin": sw["wine"], "proton_arg": "system wine",
+                "native_wine": True, "error_title": "", "error": ""}
+    umu_bin = find_umu_run()
+    if not umu_bin:
+        return {"bin": "", "proton_arg": "", "native_wine": False,
+                "error_title": "umu-launcher Not Found",
+                "error": ("umu-launcher is required to run executables in a "
+                          "Proton prefix.\n\nInstall it from Settings → "
+                          "umu-launcher.")}
+    # umu's PROTONPATH wants a directory, not the 'proton' script. Auto
+    # options pass straight through; build_umu_env interprets them.
+    proton_arg = ""
+    if val in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
+        proton_arg = val
+    elif val:
+        p = Path(val).resolve()
+        if p.is_file() and p.name == "proton":
+            proton_arg = str(p.parent)
+        elif p.is_dir():
+            proton_arg = str(p)
+        else:
+            proton_arg = val
+    if not proton_arg:
+        proton_arg = "GE-Proton"
+    return {"bin": umu_bin, "proton_arg": proton_arg, "native_wine": False,
+            "error_title": "", "error": ""}
+
+
+def _prefix_run_env(runner: dict, pfx: str, exe_path: str) -> dict:
+    """Base environment for a Run in Prefix, before the user's filtered env
+    vars. System Wine gets WINEPREFIX only — the same top-level prefix the
+    launch path hands it — and none of umu's Steam-runtime variables."""
+    if runner["native_wine"]:
+        env = os.environ.copy()
+        env["WINEPREFIX"] = pfx
+        return env
+    return build_umu_env(
+        os.environ.copy(),
+        wineprefix=pfx,
+        proton_path=runner["proton_arg"],
+        game_id="",   # empty → build_umu_env omits GAMEID → umu defaults to umu-default (same convention as game launches)
+        store="",
+        extra_share_paths=[exe_path],
+        disable_protonfixes=True,  # arbitrary exe, no fixes wanted — see build_umu_env
+    )
 
 
 def _prefix_run_log_footer(game_name: str, status: str) -> None:
@@ -5961,12 +7653,8 @@ def _primary_scale_factor() -> float:
     # ── KDE / Plasma → kscreen-doctor (verified) ──────────────────────────────
     if (is_kde or (not is_gnome)) and shutil.which("kscreen-doctor"):
         try:
-            _r = subprocess.run(
-                ["kscreen-doctor", "-o"],
-                capture_output=True, text=True, timeout=3,
-                env={**os.environ, "NO_COLOR": "1"},
-            )
-            _raw = re.sub(r"\x1b\[[0-9;]*m", "", _r.stdout)
+            _raw = _display_probe(["kscreen-doctor", "-o"],
+                                  strip_ansi=True, no_color=True)
             # (priority, scale) per enabled+connected output
             _cands: list[tuple[int, float]] = []
             for _blk in re.split(r"(?=\bOutput:\s*\d+\b)", _raw):
@@ -6063,9 +7751,13 @@ def _set_prefix_dpi(umu_bin: str, env: dict, dpi: int) -> bool:
     return ok
 
 
-def _restore_prefix_dpi(umu_bin: str, env: dict) -> None:
+def _restore_prefix_dpi(umu_bin: str, env: dict, win_exe_path: str = "") -> None:
     """Delete LogPixels from both registry locations set by _set_prefix_dpi,
-    restoring Wine's default 96 DPI. Best-effort — errors swallowed."""
+    restoring Wine's default 96 DPI. Best-effort — errors swallowed.
+    win_exe_path: when non-empty, also delete the AppCompatFlags\\Layers entry
+    written for that exe (System Wine's HIGHDPIAWARE forced-scaling flag —
+    see the launch-time write). Empty for Proton launches, which never write
+    that key, and for the pre-existing 2-arg call sites."""
     keys = (
         r"HKEY_CURRENT_USER\Control Panel\Desktop",
         r"HKEY_CURRENT_USER\Software\Wine\Fonts",
@@ -6081,10 +7773,711 @@ def _restore_prefix_dpi(umu_bin: str, env: dict) -> None:
             )
         except Exception:
             pass
+    if win_exe_path:
+        try:
+            subprocess.run(
+                [umu_bin, "reg", "delete",
+                 r"HKEY_CURRENT_USER\Software\Microsoft\Windows NT"
+                 r"\CurrentVersion\AppCompatFlags\Layers",
+                 "/v", win_exe_path, "/f"],
+                env=env,
+                capture_output=True,
+                timeout=30,
+            )
+        except Exception:
+            pass
+
+
+# ── Direct registry-file DPI writes ─────────────────────────────────────────
+# Tool UI Scale used to go through `umu-run reg add` (twice) before the tool and
+# `umu-run reg delete` (twice) after it. Every umu-run is a full startup —
+# runtime check, container, Proton, wineserver — and under umu's default
+# waitforexitandrun each one also waits out the previous call's lingering
+# wineserver. That made every scaled tool pay for three umu startups instead of
+# one. Wine keeps HKCU in <prefix>/user.reg and reads it when its wineserver
+# starts, so while NOTHING is running in the prefix the same values can be
+# written straight into that file in milliseconds. While something IS running,
+# the wineserver owns the registry (it rewrites user.reg from memory when it
+# exits) and the umu path above is still used.
+_REG_EDIT_LOCK = threading.RLock()
+# Per-prefix generation, bumped by every scaled launch. A pending restore whose
+# generation is stale belongs to an earlier run that a newer scaled launch has
+# superseded, so it stands down instead of deleting the newer run's values.
+_DPI_RESTORE_GEN: dict = {}
+_DPI_REG_KEYS = (r"Control Panel\Desktop", r"Software\Wine\Fonts")
+_APPCOMPAT_LAYERS_KEY = (r"Software\Microsoft\Windows NT\CurrentVersion"
+                         r"\AppCompatFlags\Layers")
+_REG_HEADER_RE = re.compile(r'^\[(.*)\]\s*(\d+)?\s*$')
+_REG_VALNAME_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"=')
+
+
+def _prefix_busy(pfx: str) -> bool:
+    """True when any process is running in this prefix, wineserver included.
+    Matches WINEPREFIX by normalised path, so umu/Proton's '<prefix>/pfx' form
+    (what Proton hands its wine processes) counts the same as '<prefix>'.
+    Fails safe: an unreadable /proc reports busy, which only means the slower
+    umu path gets used."""
+    if not pfx:
+        return True
+    want = _norm_prefix_path(pfx)
+    me = str(os.getpid())
+    try:
+        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit() and p.name != me]
+    except Exception:
+        return True
+    for pid_dir in pids:
+        try:
+            raw = (pid_dir / "environ").read_bytes()
+        except Exception:
+            continue
+        for item in raw.split(b"\x00"):
+            if item.startswith(b"WINEPREFIX="):
+                val = item[11:].decode("utf-8", "surrogateescape")
+                if val and _norm_prefix_path(val) == want:
+                    return True
+                break
+    return False
+
+
+def _reg_escape(s: str):
+    """Escape a key path or value name the way Wine writes it in .reg files.
+    Returns None for anything outside printable ASCII — Wine's \\x escaping of
+    those isn't worth reproducing here; callers fall back to umu instead."""
+    if any(ord(c) < 32 or ord(c) > 126 for c in s):
+        return None
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _user_reg_edit(pfx: str, edits) -> str:
+    """Set or delete values in <pfx>/user.reg (HKCU).
+
+    edits: (key, value_name, rhs) tuples. rhs is the text after '=' as Wine
+    writes it ('dword:00000078', '"~ HIGHDPIAWARE"'), or None to delete.
+    Returns 'written', 'unchanged', or '' when the file can't be edited safely
+    (missing, not a Wine v2 registry, unescapable name, I/O error) — '' means
+    the caller should use the umu path. Never raises. The caller must have
+    checked _prefix_busy(): a live wineserver would overwrite this edit.
+    Written via a temp file + os.replace, so a crash mid-write can't leave a
+    truncated registry behind."""
+    # umu prefixes make <prefix>/pfx a symlink to '.', so both spellings are
+    # one file. A prefix carried over from Steam/Heroic can have a REAL pfx/
+    # folder, which is where Proton keeps its registry; System Wine would
+    # use the top level. Only one present → that's the one. Both present
+    # with a real pfx/ → ambiguous, use the umu path instead of guessing.
+    top, sub = Path(pfx) / "user.reg", Path(pfx) / "pfx" / "user.reg"
+    real_sub = (Path(pfx) / "pfx").is_dir() and not (Path(pfx) / "pfx").is_symlink()
+    if real_sub and sub.is_file():
+        if top.is_file():
+            return ""
+        path = sub
+    else:
+        path = top
+    with _REG_EDIT_LOCK:
+        try:
+            if not path.is_file():
+                return ""
+            text = path.read_bytes().decode("utf-8", "surrogateescape")
+        except Exception:
+            return ""
+        if not text.startswith("WINE REGISTRY Version 2"):
+            return ""
+        lines = text.split("\n")
+        changed = False
+        for key, name, rhs in edits:
+            ekey, ename = _reg_escape(key), _reg_escape(name)
+            if ekey is None or ename is None:
+                return ""
+            # Locate the key's section: header line to the next header.
+            start = end = -1
+            for i, ln in enumerate(lines):
+                if not ln.startswith("["):
+                    continue
+                if start != -1:
+                    end = i
+                    break
+                m = _REG_HEADER_RE.match(ln)
+                if m and m.group(1).lower() == ekey.lower():
+                    start = i
+            if start != -1 and end == -1:
+                end = len(lines)
+            # Locate the value inside it (plus any '\'-continued lines).
+            vstart = vend = -1
+            if start != -1:
+                for i in range(start + 1, end):
+                    m = _REG_VALNAME_RE.match(lines[i])
+                    if m and m.group(1).lower() == ename.lower():
+                        vstart = vend = i
+                        while vend + 1 < end and lines[vend].rstrip().endswith("\\"):
+                            vend += 1
+                        break
+            new_line = f'"{ename}"={rhs}' if rhs is not None else None
+            if rhs is None:
+                if vstart != -1:
+                    del lines[vstart:vend + 1]
+                    changed = True
+            elif vstart != -1:
+                if vstart == vend and lines[vstart] == new_line:
+                    continue
+                lines[vstart:vend + 1] = [new_line]
+                changed = True
+            elif start != -1:
+                ins = end
+                while ins > start + 1 and lines[ins - 1].strip() == "":
+                    ins -= 1
+                lines.insert(ins, new_line)
+                changed = True
+            else:
+                while lines and lines[-1] == "":
+                    lines.pop()
+                now = int(time.time())
+                lines += ["", f"[{ekey}] {now}",
+                          f"#time={(now + 11644473600) * 10_000_000:x}",
+                          new_line, ""]
+                changed = True
+        if not changed:
+            return "unchanged"
+        out = "\n".join(lines)
+        if not out.endswith("\n"):
+            out += "\n"
+        tmp = path.with_name(".user.reg.nago-tmp")
+        try:
+            with open(tmp, "wb") as f:
+                f.write(out.encode("utf-8", "surrogateescape"))
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                shutil.copymode(path, tmp)
+            except Exception:
+                pass
+            os.replace(tmp, path)
+        except Exception as e:
+            _NAGOLog.session(f"[warn] user.reg edit failed for {pfx}: {e}")
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+            return ""
+        return "written"
+
+
+def _dpi_claim(pfx: str) -> int:
+    """Start a new scaled run in pfx; returns its restore generation."""
+    key = _norm_prefix_path(pfx) if pfx else ""
+    with _REG_EDIT_LOCK:
+        gen = _DPI_RESTORE_GEN.get(key, 0) + 1
+        _DPI_RESTORE_GEN[key] = gen
+    return gen
+
+
+def _apply_tool_dpi_direct(pfx: str, dpi: int, win_exe_path: str = "") -> str:
+    """Write the Tool UI Scale values straight into user.reg when the prefix
+    is idle. Returns 'written' / 'unchanged', or '' when the umu path must be
+    used instead (prefix busy, no user.reg yet on a never-run prefix, odd
+    exe path)."""
+    if not pfx:
+        return ""
+    edits = [(k, "LogPixels", f"dword:{int(dpi):08x}") for k in _DPI_REG_KEYS]
+    if win_exe_path:
+        edits.append((_APPCOMPAT_LAYERS_KEY, win_exe_path, '"~ HIGHDPIAWARE"'))
+    with _REG_EDIT_LOCK:
+        if _prefix_busy(pfx):
+            return ""
+        return _user_reg_edit(pfx, edits)
+
+
+def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
+                      pfx: str = "", gen=None, log_fn=None) -> None:
+    """Undo a Tool UI Scale override after the run ends. Blocking — run it on
+    a daemon thread.
+
+    Waits (up to 30s) for the prefix to go idle — the wineserver lingers a
+    few seconds after its last program exits and rewrites user.reg on the way
+    out — then deletes the values directly. Stands down if a newer scaled run
+    claimed the prefix meanwhile. Still busy after 30s (a game sharing the
+    prefix is running) → falls back to _restore_prefix_dpi via umu, which is
+    what always ran before. log_fn: which log buffer to write to (default the
+    launch log; Run in Prefix passes its own)."""
+    log = log_fn or _NAGOLog.launch
+    pfx = pfx or (env or {}).get("WINEPREFIX", "")
+    key = _norm_prefix_path(pfx) if pfx else ""
+    edits = [(k, "LogPixels", None) for k in _DPI_REG_KEYS]
+    if win_exe_path:
+        edits.append((_APPCOMPAT_LAYERS_KEY, win_exe_path, None))
+    deadline = time.monotonic() + 30
+    while pfx:
+        with _REG_EDIT_LOCK:
+            if gen is not None and _DPI_RESTORE_GEN.get(key) != gen:
+                log(f"tool DPI       restore skipped — a newer scaled run "
+                    f"owns {pfx}")
+                return
+            if not _prefix_busy(pfx):
+                if _user_reg_edit(pfx, edits):
+                    log(f"tool DPI       restored in user.reg ({pfx})")
+                    return
+                break
+        if time.monotonic() > deadline:
+            break
+        time.sleep(0.5)
+    if gen is not None and _DPI_RESTORE_GEN.get(key) != gen:
+        return
+    if reg_bin:
+        _restore_prefix_dpi(reg_bin, env, win_exe_path)
+        log("tool DPI       restored via reg delete (prefix still busy "
+            "or user.reg not editable)")
+
+
+# ── Leftover Windows services after an app quits ────────────────────────────
+# Some apps install a Windows service that outlives them (GOG Galaxy's
+# GalaxyCommunication.exe is the case that prompted this). Under Wine the
+# service keeps the prefix's wineserver alive, and umu's waitforexitandrun
+# waits for the wineserver, so NAGO saw the app as "still running" for a
+# minute or two after it closed, and the next launch into that prefix queued
+# behind it. The watcher below ends such leftovers once nothing but
+# registered services (and Wine's own C:\windows processes) is left.
+# Opt-out: NAGO_KEEP_SERVICES=1 in the entry's or the global env vars.
+_SVC_GRACE_S = 6      # app gone, only services left for this long → end them
+_SVC_KILL_AFTER_S = 4  # still alive this long after SIGTERM → SIGKILL
+_SVC_IMAGEPATH_RE = re.compile(r'^"ImagePath"=(?:str\(2\):)?"(.*)"\s*$', re.IGNORECASE)
+_svc_imagepath_cache: dict = {}   # system.reg path -> (mtime, frozenset)
+
+
+def _wine_procs_by_prefix(prefixes) -> dict:
+    """One /proc pass: {normalised prefix: [(pid, windows_path_lower), ...]}
+    for every Windows process (argv[0] like 'C:\\...') whose WINEPREFIX is one
+    of `prefixes`. Wine's own processes under C:\\windows\\ (services.exe,
+    explorer.exe, winedevice.exe, umu.exe, ...) are left out — they come and
+    go with the wineserver and are never the app."""
+    want = {_norm_prefix_path(p) for p in prefixes if p}
+    out: dict = {w: [] for w in want}
+    if not want:
+        return out
+    try:
+        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
+    except Exception:
+        return out
+    for pid_dir in pids:
+        try:
+            raw = (pid_dir / "environ").read_bytes()
+        except Exception:
+            continue
+        hit = None
+        for item in raw.split(b"\x00"):
+            if item.startswith(b"WINEPREFIX="):
+                val = item[11:].decode("utf-8", "surrogateescape")
+                if val:
+                    n = _norm_prefix_path(val)
+                    if n in want:
+                        hit = n
+                break
+        if hit is None:
+            continue
+        try:
+            argv0 = (pid_dir / "cmdline").read_bytes().split(b"\x00", 1)[0]
+            argv0 = argv0.decode("utf-8", "replace")
+        except Exception:
+            continue
+        if len(argv0) < 4 or argv0[1:3] != ":\\":
+            continue
+        low = argv0.lower()
+        if low[3:].startswith("windows\\"):
+            continue
+        i = low.find(".exe")
+        out[hit].append((int(pid_dir.name), low[:i + 4] if i != -1 else low))
+    return out
+
+
+def _prefix_service_images(pfx: str) -> frozenset:
+    """Lower-cased exe paths of the Windows services registered in the prefix
+    (HKLM\\System\\CurrentControlSet\\Services\\*\\ImagePath in system.reg).
+    Arguments and quotes are stripped. Cached on the file's mtime. Empty on
+    any read problem — the watcher then simply never acts."""
+    cands = [Path(pfx) / "pfx" / "system.reg", Path(pfx) / "system.reg"]
+    path = next((c for c in cands if c.is_file()), None)
+    if path is None:
+        return frozenset()
+    try:
+        mtime = path.stat().st_mtime
+        hit = _svc_imagepath_cache.get(str(path))
+        if hit and hit[0] == mtime:
+            return hit[1]
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+    except Exception:
+        return frozenset()
+    images = set()
+    for line in text.split("\n"):
+        if not line.startswith('"ImagePath"='):
+            continue
+        m = _SVC_IMAGEPATH_RE.match(line)
+        if not m:
+            continue
+        v = m.group(1).replace('\\"', '"').replace("\\\\", "\\").strip()
+        if v.startswith('"'):
+            v = v[1:].split('"', 1)[0]
+        else:
+            low = v.lower()
+            i = low.find(".exe")
+            v = v[:i + 4] if i != -1 else v.split(" ", 1)[0]
+        if len(v) > 3 and v[1:3] == ":\\":
+            images.add(v.lower())
+    res = frozenset(images)
+    _svc_imagepath_cache[str(path)] = (mtime, res)
+    return res
+
+
+# ── Controller keep-awake ───────────────────────────────────────────────────
+# Desktops count keyboard and mouse as activity, not game controllers, and
+# Wine/Proton games launched outside Steam don't ask the desktop to stay
+# awake. So a controller-only session dimmed after the idle timeout. While a
+# game runs, NAGO watches gamepad input itself and holds the desktop's
+# standard "don't go idle" request only while a controller has been used
+# within the idle window. Walk away and it lets go, so normal dimming (and
+# OLED burn-in protection) still works.
+# Overrides (Rule 12), read from the entry's env vars, then the global env
+# vars, then NAGO's own environment:
+#   NAGO_CONTROLLER_KEEPAWAKE=0   off
+#   NAGO_CONTROLLER_IDLE_MIN=<n>  idle window in minutes (default 5)
+_KEEPAWAKE_DEFAULT_MIN = 5
+_EV_KEY, _EV_ABS = 0x01, 0x03
+_INPUT_EVENT = struct.Struct("llHHi")   # struct input_event (64-bit)
+_STICK_AXES = (0x00, 0x01, 0x03, 0x04)            # ABS_X/Y, ABS_RX/RY
+_TRIGGER_AXES = (0x02, 0x05, 0x09, 0x0a)          # ABS_Z/RZ, ABS_GAS/BRAKE
+_HAT_AXES = tuple(range(0x10, 0x18))              # ABS_HAT0X .. HAT3Y
+_AXIS_THRESHOLD = 0.30   # fraction of travel that counts as real use (drift-proof)
+
+
+def _sysfs_bitmap(path: Path) -> int:
+    """Parse a /sys input capability bitmap (hex words, most significant
+    first, one per C long) into an int. 0 on any problem."""
+    try:
+        words = path.read_text().split()
+    except Exception:
+        return 0
+    bits_per_word = struct.calcsize("l") * 8
+    val = 0
+    for w in words:
+        try:
+            val = (val << bits_per_word) | int(w, 16)
+        except ValueError:
+            return 0
+    return val
+
+
+def _find_gamepads() -> list:
+    """/dev/input/eventN paths of game controllers: devices with joystick or
+    gamepad buttons (BTN_JOYSTICK..BTN_THUMBR, 0x120-0x13f). Keyboards and
+    mice never have those. Motion-sensor nodes (a DualSense's gyro, which
+    reports constantly) are skipped via INPUT_PROP_ACCELEROMETER."""
+    out = []
+    try:
+        nodes = sorted(Path("/sys/class/input").glob("event*"))
+    except Exception:
+        return out
+    pad_mask = ((1 << 0x20) - 1) << 0x120
+    for node in nodes:
+        dev = node / "device"
+        if _sysfs_bitmap(dev / "properties") & (1 << 0x06):
+            continue
+        if _sysfs_bitmap(dev / "capabilities" / "key") & pad_mask:
+            out.append(f"/dev/input/{node.name}")
+    return out
+
+
+class _GamepadActivity(threading.Thread):
+    """Background reader: records the last time any controller was really
+    used — a button press, a stick pushed past _AXIS_THRESHOLD of its travel,
+    a trigger pulled past it, or the d-pad. Small stick drift never counts.
+    Rescans every few seconds so controllers plugged in mid-game are picked
+    up. Blocks in select(), so it costs nothing while you're not playing."""
+
+    def __init__(self):
+        super().__init__(name="nago-gamepad-activity", daemon=True)
+        self.stop_evt = threading.Event()
+        self.last_activity = 0.0
+        self.found = 0        # controllers present at the last scan
+        self.readable = 0     # of those, how many NAGO may read
+        self.scanned = False  # True once the first scan has run
+        self._fds: dict = {}  # path -> (fd, {axis: (min, max)})
+
+    def _absinfo(self, fd: int, code: int):
+        try:
+            req = (2 << 30) | (24 << 16) | (ord("E") << 8) | (0x40 + code)
+            _v, lo, hi, *_ = struct.unpack("6i", fcntl.ioctl(fd, req, bytes(24)))
+            return (lo, hi) if hi > lo else None
+        except Exception:
+            return None
+
+    def _rescan(self):
+        paths = _find_gamepads()
+        for p in list(self._fds):
+            if p not in paths:
+                try:
+                    os.close(self._fds.pop(p)[0])
+                except Exception:
+                    pass
+        for p in paths:
+            if p in self._fds:
+                continue
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            axes = {}
+            for code in _STICK_AXES + _TRIGGER_AXES:
+                info = self._absinfo(fd, code)
+                if info:
+                    axes[code] = info
+            self._fds[p] = (fd, axes)
+        self.found, self.readable = len(paths), len(self._fds)
+        self.scanned = True
+
+    def _is_use(self, axes: dict, etype: int, code: int, value: int) -> bool:
+        if etype == _EV_KEY:
+            return value == 1 and code >= 0x100
+        if etype != _EV_ABS:
+            return False
+        if code in _HAT_AXES:
+            return value != 0
+        rng = axes.get(code)
+        if not rng:
+            return False
+        lo, hi = rng
+        if code in _STICK_AXES:
+            half = (hi - lo) / 2
+            return abs(value - (lo + half)) > _AXIS_THRESHOLD * half
+        return (value - lo) > _AXIS_THRESHOLD * (hi - lo)
+
+    def run(self):
+        size = _INPUT_EVENT.size
+        next_scan = 0.0
+        while not self.stop_evt.is_set():
+            now = time.monotonic()
+            if now >= next_scan:
+                self._rescan()
+                next_scan = now + 3.0
+            fds = {v[0]: v[1] for v in self._fds.values()}
+            if not fds:
+                self.stop_evt.wait(1.0)
+                continue
+            try:
+                ready, _, _ = select.select(list(fds), [], [], 1.0)
+            except (OSError, ValueError):
+                next_scan = 0.0
+                continue
+            for fd in ready:
+                try:
+                    data = os.read(fd, size * 64)
+                except BlockingIOError:
+                    continue
+                except OSError:          # unplugged
+                    next_scan = 0.0
+                    continue
+                axes = fds[fd]
+                for off in range(0, len(data) - size + 1, size):
+                    _s, _u, etype, code, value = _INPUT_EVENT.unpack_from(data, off)
+                    if self._is_use(axes, etype, code, value):
+                        self.last_activity = time.monotonic()
+                        break
+        for fd, _a in self._fds.values():
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+        self._fds.clear()
+
+
+def _qmeta_uint() -> int:
+    """QMetaType id for uint32 — D-Bus 'u' arguments must be typed explicitly."""
+    from PyQt6.QtCore import QMetaType
+    return QMetaType.Type.UInt.value
+
+
+class _IdleInhibitor:
+    """Holds / releases the desktop's 'don't go idle' request over D-Bus.
+    xdg-desktop-portal Inhibit (idle flag) first — every desktop with portals
+    honours it — then org.freedesktop.ScreenSaver as a fallback. Both are
+    tied to NAGO's D-Bus connection, so a crash releases them on its own."""
+
+    def __init__(self):
+        self._portal_handle = ""
+        self._ss_cookie = None
+        try:
+            from PyQt6.QtDBus import QDBusConnection
+            self._bus = QDBusConnection.sessionBus()
+            if not self._bus.isConnected():
+                self._bus = None
+        except Exception:
+            self._bus = None
+
+    @property
+    def held(self) -> bool:
+        return bool(self._portal_handle) or self._ss_cookie is not None
+
+    def _call(self, service, path, iface, method, args):
+        from PyQt6.QtDBus import QDBusMessage
+        msg = QDBusMessage.createMethodCall(service, path, iface, method)
+        msg.setArguments(args)
+        reply = self._bus.call(msg, timeout=2000)
+        if reply.type() != QDBusMessage.MessageType.ReplyMessage:
+            raise RuntimeError(reply.errorName() or "no reply")
+        return reply.arguments()
+
+    def hold(self, reason: str) -> str:
+        """Returns which mechanism took ('portal' / 'screensaver') or ''."""
+        if self.held or self._bus is None:
+            return "portal" if self._portal_handle else ("screensaver" if self.held else "")
+        from PyQt6.QtDBus import QDBusArgument
+        try:
+            res = self._call("org.freedesktop.portal.Desktop",
+                             "/org/freedesktop/portal/desktop",
+                             "org.freedesktop.portal.Inhibit", "Inhibit",
+                             ["", QDBusArgument(8, _qmeta_uint()),
+                              {"reason": reason}])
+            handle = res[0].path() if res and hasattr(res[0], "path") else str(res[0] if res else "")
+            if handle:
+                self._portal_handle = handle
+                return "portal"
+        except Exception:
+            pass
+        try:
+            res = self._call("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                             "org.freedesktop.ScreenSaver", "Inhibit", [APP_NAME, reason])
+            if res:
+                self._ss_cookie = int(res[0])
+                return "screensaver"
+        except Exception:
+            pass
+        return ""
+
+    def release(self) -> None:
+        if self._bus is None:
+            return
+        from PyQt6.QtDBus import QDBusArgument
+        if self._portal_handle:
+            try:
+                self._call("org.freedesktop.portal.Desktop", self._portal_handle,
+                           "org.freedesktop.portal.Request", "Close", [])
+            except Exception:
+                pass
+            self._portal_handle = ""
+        if self._ss_cookie is not None:
+            try:
+                self._call("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
+                           "org.freedesktop.ScreenSaver", "UnInhibit",
+                           [QDBusArgument(self._ss_cookie, _qmeta_uint())])
+            except Exception:
+                pass
+            self._ss_cookie = None
+
+
+class _ControllerKeepAwake(QObject):
+    """Every 5s: while any game runs (and hasn't opted out), keep the desktop
+    awake for as long as a controller was used within the idle window.
+    running_games: callable → list of game dicts currently running.
+    get_config: callable → the current NAGO config (for global env vars).
+
+    If controllers are present but none can be read (no permission on the
+    device), it falls back to holding the request for the whole session and
+    logs that once — a dim mid-game is worse than no dim while paused."""
+
+    def __init__(self, running_games, get_config, parent=None):
+        super().__init__(parent)
+        self._running = running_games
+        self._cfg = get_config
+        self._reader = None
+        self._inhibit = _IdleInhibitor()
+        self._fallback_logged = False
+        self._retry_at = 0.0
+        self._last_status = None   # (found, readable) last written to the log
+        self._timer = QTimer(self)
+        self._timer.setInterval(5000)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def _setting(self, game: dict, key: str) -> str:
+        per_game = LibraryPage._parse_env_vars(game.get("env_vars") or "")
+        if key in per_game:
+            return str(per_game[key]).strip()
+        glob = parse_env_lines((self._cfg() or {}).get("global_env", ""))
+        if key in glob:
+            return str(glob[key]).strip()
+        return os.environ.get(key, "").strip()
+
+    def _stop_reader(self):
+        if self._reader is not None:
+            self._reader.stop_evt.set()
+            self._reader = None
+
+    def _tick(self):
+        try:
+            games = [g for g in (self._running() or [])
+                     if self._setting(g, "NAGO_CONTROLLER_KEEPAWAKE").lower()
+                     not in ("0", "false", "no", "off")]
+        except Exception as e:
+            _NAGOLog.session(f"[warn] keep-awake: {e}")
+            games = []
+        if not games:
+            self._stop_reader()
+            if self._inhibit.held:
+                self._inhibit.release()
+                _NAGOLog.session("[keep-awake] released — no game running")
+            self._fallback_logged = False
+            self._last_status = None
+            return
+        if self._reader is None:
+            self._reader = _GamepadActivity()
+            self._reader.start()
+        # Longest window any running game asks for; default when none sets it.
+        _vals = []
+        for g in games:
+            try:
+                _v = float(self._setting(g, "NAGO_CONTROLLER_IDLE_MIN"))
+                if _v > 0:
+                    _vals.append(_v)
+            except ValueError:
+                pass
+        idle_min = max(_vals) if _vals else _KEEPAWAKE_DEFAULT_MIN
+        r = self._reader
+        # One line per change in what NAGO can see, so the Session log always
+        # says whether the controller was found — without it, "no keep-awake
+        # lines" couldn't tell 'controller unused' from 'controller not seen'.
+        if r.scanned and (r.found, r.readable) != self._last_status:
+            self._last_status = (r.found, r.readable)
+            if r.found == 0:
+                _NAGOLog.session("[keep-awake] game running — no controller connected")
+            else:
+                _NAGOLog.session(f"[keep-awake] game running — {r.found} controller(s) "
+                                 f"found, {r.readable} readable; idle window "
+                                 f"{idle_min:g} min")
+        fallback = r.found > 0 and r.readable == 0
+        if fallback and not self._fallback_logged:
+            _NAGOLog.session("[keep-awake] controller found but not readable (device "
+                             "permissions) — keeping the screen awake for the whole game")
+            self._fallback_logged = True
+        want = fallback or (time.monotonic() - r.last_activity) < idle_min * 60
+        if want and not self._inhibit.held and time.monotonic() >= self._retry_at:
+            how = self._inhibit.hold("Playing with a game controller")
+            if how:
+                _NAGOLog.session(f"[keep-awake] holding screen awake ({how}) — "
+                                 + ("for the whole game (controller not readable)"
+                                    if fallback else "controller in use"))
+            else:
+                # Don't hammer D-Bus from the UI thread every tick.
+                self._retry_at = time.monotonic() + 60
+                _NAGOLog.session("[warn] keep-awake: desktop refused the idle "
+                                 "inhibit (no portal or ScreenSaver service) — "
+                                 "retrying in 60s")
+        elif not want and self._inhibit.held:
+            self._inhibit.release()
+            _NAGOLog.session(f"[keep-awake] released — controller idle "
+                             f"{idle_min:g} min")
 
 
 class _RunInPrefixWorker(_NAGOThread):
-    """Runs an arbitrary .exe/.msi/.bat/.cmd inside a Wine prefix via umu.
+    """Runs an arbitrary .exe/.msi/.bat/.cmd inside a Wine prefix via umu —
+    or via the system `wine` when native_wine is set (System Wine entries).
+    `umu_bin` is whichever runner _resolve_prefix_run_runner picked; the
+    command shapes are the same except for batch files (see run()).
+    `returncode` holds the process exit code once it ends on its own.
     Shared engine for GameDialog's Run in Prefix button and the game card's
     right-click 'Run File in Prefix' menu item — one class, two entry
     points, so the two never drift apart in behavior."""
@@ -6092,8 +8485,10 @@ class _RunInPrefixWorker(_NAGOThread):
     failed      = pyqtSignal(str)
     cancelled   = pyqtSignal()
 
-    def __init__(self, umu_bin, exe_path, env, cwd):
+    def __init__(self, umu_bin, exe_path, env, cwd, native_wine=False):
         super().__init__()
+        self._native_wine = native_wine
+        self.returncode   = None
         self._umu_bin   = umu_bin
         self._exe_path  = exe_path
         self._env       = env
@@ -6149,7 +8544,14 @@ class _RunInPrefixWorker(_NAGOThread):
                 # makes menu installers fall straight through to their exit
                 # branch. This restores the pre-cmd.exe behaviour that
                 # worked.
-                cmd = [self._umu_bin, self._exe_path]
+                if self._native_wine:
+                    # Plain Wine equivalent of what Proton does with a batch
+                    # file (hand it to the shell launcher): `start` opens a
+                    # real console; /wait keeps us attached until it closes;
+                    # /unix accepts the Linux path as-is.
+                    cmd = [self._umu_bin, "start", "/wait", "/unix", self._exe_path]
+                else:
+                    cmd = [self._umu_bin, self._exe_path]
                 _interactive = True
             else:
                 cmd = [self._umu_bin, self._exe_path]
@@ -6174,6 +8576,7 @@ class _RunInPrefixWorker(_NAGOThread):
                 )
                 self._proc = proc
                 proc.wait()
+                self.returncode = proc.returncode
                 self.cancelled.emit() if self._cancelled else self.finished_ok.emit()
                 return
 
@@ -6193,6 +8596,7 @@ class _RunInPrefixWorker(_NAGOThread):
                 _NAGOLog.prefix_run(stripped)
                 _prefix_run_bridge.line_ready.emit(stripped)
             proc.wait()
+            self.returncode = proc.returncode
             self.cancelled.emit() if self._cancelled else self.finished_ok.emit()
         except Exception as e:
             if self._cancelled:
@@ -6776,6 +9180,128 @@ def _gog_resolve_exe(install_dir: str, game_id: str = "") -> str:
     return ""
 
 
+def detect_nwjs_engine(exe_path: str) -> str:
+    """Return "mv", "mz" or "" for the folder holding exe_path.
+
+    RPG Maker MV and MZ ship as NW.js apps: the Windows build is nw.exe
+    renamed, sitting beside a package.json and the game data. The same data
+    runs unmodified on a Linux NW.js binary — `nw <gamedir>` — which is
+    markedly faster than the same game under Wine and needs no prefix at all.
+
+    Detection is structural, not name-based, because the exe is renamed per
+    game (Game.exe, nw.exe, <Title>.exe are all in the wild):
+      • package.json must sit beside the exe — that is what nw loads
+      • MV keeps the game under www/ ; MZ is flat, with js/ and data/
+
+    Returns "" for anything else, including RPG Maker XP/VX/VX Ace, which are
+    Ruby/RGSS and need mkxp-z rather than NW.js — a different feature.
+
+    Deliberately does NOT read package.json. A malformed or minified one
+    would raise, and every signal needed is in the directory listing.
+    """
+    try:
+        return detect_nwjs_engine_dir(str(Path(exe_path).parent))
+    except Exception:
+        return ""
+
+
+def detect_nwjs_engine_dir(root_dir: str) -> str:
+    """Same test as detect_nwjs_engine, against a directory rather than an
+    executable inside it.
+
+    Needed because a converted entry no longer points at the game's exe:
+    exe_path becomes the NW.js binary and the game directory survives only as
+    the first token of launch_args. The Edit dialog therefore has no exe to
+    take .parent of, and asks about the directory directly.
+    """
+    try:
+        root = Path(root_dir)
+        if not (root / "package.json").is_file():
+            return ""
+        if (root / "www").is_dir():
+            return "mv"
+        if (root / "js").is_dir() and (root / "data").is_dir():
+            return "mz"
+    except Exception:
+        pass
+    return ""
+
+
+def nwjs_runtime_ok(nw_bin: str) -> bool:
+    """True when the configured NW.js runtime is usable right now.
+
+    Checked at launch, not only at save: the user can clear the path in
+    Settings, move the folder, or delete the runtime long after ticking the
+    box on a game. Every caller treats False as "fall back to Proton", so a
+    stale flag degrades to the normal launch instead of failing.
+    """
+    try:
+        return bool(nw_bin) and Path(nw_bin).is_file() and os.access(nw_bin, os.X_OK)
+    except Exception:
+        return False
+
+
+def nwjs_launch_cmd(exe_path: str, nw_bin: str, user_args: list[str] | None = None) -> list[str]:
+    """argv that runs an NW.js game through the runtime.
+
+    Non-destructive by design. The usual community method copies the Linux
+    NW.js over the game's own files; NAGO instead keeps ONE runtime wherever
+    the user pointed it and passes the game directory as an argument, so the
+    game folder is never written to and one runtime serves every game.
+
+    --user-data-dir is not optional. NW.js derives its profile directory from
+    "name" in package.json, and RPG Maker resets that to a per-ENGINE default
+    on deploy (KADOKAWA/RPGMV for MV, rmmz-game for MZ), so every MZ game on
+    the system would otherwise share ~/.config/rmmz-game — cross-contaminated
+    settings plus "profile is from a newer version of NW.js" warnings when the
+    runtime version moves. Pointing it inside the game folder makes it unique
+    by construction, needs no slug bookkeeping, and puts it beside the game's
+    own www/save (MV) or save/ (MZ) so one backup covers both.
+
+    The user's own launch_args are appended AFTER NW.js's, so nothing the user
+    typed is displaced and NW.js still receives the game directory first.
+    """
+    _root = str(Path(exe_path).parent)
+    return [nw_bin, _root, f"--user-data-dir={_root}/nwjs-profile", *(user_args or [])]
+
+
+def nwjs_pin_session_auth(env: dict) -> None:
+    """Keep the desktop session reachable when the user's env vars redirect
+    HOME for an NW.js game. Creates nothing and never changes HOME itself —
+    the user's own HOME= is merged afterwards and is what takes effect.
+
+    Why a user would set HOME: some games ship a plugin that saves to the home
+    directory via os.homedir() (SavesInUserDir.js is the common one), and
+    Node's os.homedir() returns $HOME when set (verified). Under Proton that
+    lands inside the Wine prefix; through native NW.js it lands in the real
+    home — measured on id 227 as four loose .SotS*.rmmzsave files in ~/.
+    Stock RPG Maker saves are unaffected: they resolve from
+    dirname(process.mainModule.filename), which NW.js sets to the game's own
+    entry point (verified on hardware with a probe app).
+
+    What moving HOME would otherwise break, so it's pinned to the REAL file:
+      • XAUTHORITY — when unset, Xlib looks for $HOME/.Xauthority, so an X11
+        (XWayland) connection would fail and the window never opens.
+      • PULSE_COOKIE — when unset, libpulse looks under $HOME/.config/pulse.
+        PipeWire doesn't enforce it; stock PulseAudio can, silently (no sound).
+    Each only when the session hasn't already exported it and the file
+    exists — a no-op on most modern desktops. Wayland, D-Bus and the audio
+    socket go through XDG_RUNTIME_DIR, not HOME, so they need nothing.
+
+    NAGO deliberately does not redirect HOME on its own: that would mean
+    creating a folder per game, which the user ruled out."""
+    real_home = env.get("HOME") or str(Path.home())
+    if not env.get("XAUTHORITY"):
+        _xa = Path(real_home) / ".Xauthority"
+        if _xa.is_file():
+            env["XAUTHORITY"] = str(_xa)
+    if not env.get("PULSE_COOKIE"):
+        for _pc in (Path(real_home) / ".config" / "pulse" / "cookie",
+                    Path(real_home) / ".pulse-cookie"):
+            if _pc.is_file():
+                env["PULSE_COOKIE"] = str(_pc)
+                break
+
 def _minigalaxy_install_dirs() -> list[Path]:
     """GOG library roots Minigalaxy installs into.
 
@@ -7262,6 +9788,7 @@ DARK_TOKENS: dict[str, str] = {
     "__T_SURFACE_HOVER__":   "#353539",
     "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
     "__T_TOPBAR_BG__":       "#1e1e22",
+    "__T_PRESS__":            "#141417",
     "__T_DIALOG_BG__":       "#1d1d20",
     "__T_SECTION_BG__":      "#222227",
     "__T_DISABLED_BG__":     "#26262b",
@@ -7335,6 +9862,7 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_SURFACE_HOVER__":   "#e8e8ec",
     "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
     "__T_TOPBAR_BG__":       "#fafafa",
+    "__T_PRESS__":            "#d4d4dc",
     "__T_DIALOG_BG__":       "#ffffff",
     "__T_SECTION_BG__":      "#ececf1",
     "__T_DISABLED_BG__":     "#e6e6ea",
@@ -8123,6 +10651,139 @@ def _migrate_umu_to_tools():
         except Exception as e:
             print(f"[nago] umu migration failed: {e}")
 
+def _archive_store_key(game_type: str, exe_path: str = "", gog_id: str = "") -> str:
+    """Derive the store-issued identifier used to match a game to its
+    playtime_archive row across delete → re-add.
+
+    Contract: the return value is either a key that identifies EXACTLY ONE game,
+    or "". Callers depend on `store_key != ''` meaning "unique", so anything
+    weaker must return "" and let exe_filename + game_name do the matching.
+
+        steam              -> exe_path (Steam games carry the AppID there)
+        anything w/ gog_id -> the numeric GOG product id
+        everything else    -> "" (keyed by exe_filename instead)
+
+    `umu_store` is deliberately NOT a key: it is the store *name* ("gog", "egs",
+    "none"), identical for every game from that store. It used to be written
+    into store_key by the delete path, which made any two GOG-installed Proton
+    games indistinguishable — and, because the re-add path derived its key
+    differently (umu_store on one side, gog_id on the other), GOG lookups
+    compared "gog" against a numeric id and silently matched nothing.
+
+    Both the archive write and every archive lookup now go through this one
+    function so the two sides cannot drift apart again."""
+    gt  = (game_type or "").strip().lower()
+    gid = (gog_id or "").strip()
+    if gt == "steam":
+        return (exe_path or "").strip()
+    if gid:
+        return gid
+    return ""
+
+
+# Archive columns restored on re-add, split by what they configure — the same
+# runtime-vs-process test that decides Compatibility-tab visibility:
+#   history  — about the game itself; always restored
+#   process  — wraps whatever process runs (gamescope, MangoHud, HDR,
+#              rt-upscaler, backups, hooks); always restored
+#   runtime  — only meaningful to the runtime it was set for (Proton flags,
+#              and launch args / env vars, which are written for one binary);
+#              restored only when the runtime family is unchanged
+_ARCHIVE_HISTORY_COLS = (
+    "playtime_minutes", "last_session_minutes", "last_played", "rating",
+)
+_ARCHIVE_PROCESS_COLS = (
+    "pre_launch_cmd", "post_exit_cmd", "auto_backup", "ludusavi_title",
+    "gamescope_enabled", "upscale_enabled", "upscale_model", "hdr_enabled",
+    "mangohud_enabled", "fps_limit",
+)
+_ARCHIVE_RUNTIME_COLS = (
+    "launch_args", "env_vars", "fsr4_upgrade", "optiscaler_dll",
+    "use_wined3d", "use_wow64", "use_wayland", "no_esync", "no_fsync",
+    "no_ntsync", "legacy_mediaconv", "video_decode_mode", "vn_jp_locale",
+)
+
+
+def _runtime_family(game_type: str) -> str:
+    """'proton' for proton/gog (same Wine runtime, same prefix), otherwise the
+    type itself. Unknown or empty types return "" and never count as a match."""
+    gt = (game_type or "").strip().lower()
+    if gt in ("proton", "gog"):
+        return "proton"
+    if gt in ("native", "steam"):
+        return gt
+    return ""
+
+
+def restore_from_playtime_archive(con, new_id: int, game_type: str,
+                                  archive_key: str, exe_path: str,
+                                  game_name: str):
+    """Match a freshly added game to its newest playtime_archive row and write
+    the archived history/settings onto it. Returns None when nothing matched,
+    otherwise a dict: archived_type, category_names, runtime_settings (bool).
+
+    The runner the user just picked always wins — game_type, proton_path and
+    exe_path are never written here. The archived row only fills in detail.
+
+    Matching is deliberately NOT keyed on game_type (except Steam, whose
+    store_key is an AppID and could collide numerically with a GOG id, so the
+    two namespaces are kept apart in both directions):
+        steam  -> store_key (AppID), steam rows only
+        other  -> store_key (gog_id) when present, then exe_filename + name
+    Keying on game_type made every runner change a silent miss: a GOG game
+    archived as 'gog' and re-added as 'native' or 'proton' got nothing back.
+
+    Runtime-scoped columns are skipped when the runtime family differs, so a
+    Proton game re-added as native doesn't inherit Windows launch args."""
+    gt = (game_type or "").strip().lower()
+    cols = _ARCHIVE_HISTORY_COLS + _ARCHIVE_PROCESS_COLS + _ARCHIVE_RUNTIME_COLS
+    select = ("SELECT game_type, category_names, " + ", ".join(cols) +
+              " FROM playtime_archive WHERE ")
+    # id breaks ties: archived_at is second-resolution, so two archives in
+    # the same second would otherwise return an arbitrary (often older) row.
+    order = " ORDER BY archived_at DESC, id DESC LIMIT 1"
+    arc = None
+    if gt == "steam":
+        if archive_key:
+            arc = con.execute(
+                select + "game_type='steam' AND store_key=?" + order,
+                (archive_key,)).fetchone()
+    else:
+        if archive_key:
+            arc = con.execute(
+                select + "store_key=? AND store_key != '' "
+                         "AND game_type != 'steam'" + order,
+                (archive_key,)).fetchone()
+        exe_filename = Path(exe_path).name if exe_path else ""
+        # Fallback also covers rows archived before gog_id was written for
+        # non-gog types (their store_key is '').
+        if arc is None and exe_filename:
+            arc = con.execute(
+                select + "exe_filename=? AND game_name=? "
+                         "AND game_type != 'steam'" + order,
+                (exe_filename, game_name)).fetchone()
+    if arc is None:
+        return None
+
+    arc_type = (arc[0] or "").strip().lower()
+    values = dict(zip(cols, arc[2:]))
+    fam = _runtime_family(gt)
+    same_runtime = bool(fam) and fam == _runtime_family(arc_type)
+    apply_cols = _ARCHIVE_HISTORY_COLS + _ARCHIVE_PROCESS_COLS
+    if same_runtime:
+        apply_cols += _ARCHIVE_RUNTIME_COLS
+    con.execute(
+        "UPDATE games SET " + ", ".join(f"{c}=?" for c in apply_cols) +
+        " WHERE id=?",
+        tuple(values[c] for c in apply_cols) + (new_id,))
+    con.commit()
+    return {
+        "archived_type":    arc_type,
+        "category_names":   arc[1] or "",
+        "runtime_settings": same_runtime,
+    }
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     ART_PATH.mkdir(parents=True, exist_ok=True)
@@ -8137,6 +10798,10 @@ def init_db():
     # one fsync, and migrations are atomic (all-or-nothing; the per-column
     # existence checks self-heal on retry either way).
     con = sqlite3.connect(DB_PATH, isolation_level=None)
+    # MUST be set before BEGIN — PRAGMA foreign_keys is a silent no-op when
+    # issued inside an open transaction, so setting it after the BEGIN below
+    # would leave cascades inert for this whole connection.
+    con.execute("PRAGMA foreign_keys=ON")
     con.execute("BEGIN")
     con.execute("""
         CREATE TABLE IF NOT EXISTS games (
@@ -8170,9 +10835,11 @@ def init_db():
             install_dir     TEXT DEFAULT '',
             custom_save_paths TEXT DEFAULT '',
             mangohud_enabled INTEGER DEFAULT 0,
+            fps_limit       INTEGER DEFAULT 0,
             rating REAL DEFAULT 0,
             store_url TEXT DEFAULT '',
             is_tool INTEGER DEFAULT 0,
+            use_comet INTEGER DEFAULT 0,
             prefix_owned INTEGER DEFAULT 1,
             tool_dpi INTEGER DEFAULT 0
         )
@@ -8215,9 +10882,33 @@ def init_db():
         ("custom_save_paths", "TEXT DEFAULT ''"),
         ("use_ludusavi",     "INTEGER DEFAULT 1"),
         ("mangohud_enabled", "INTEGER DEFAULT 0"),
+        ("fps_limit",        "INTEGER DEFAULT 0"),
         ("rating",           "REAL DEFAULT 0"),
         ("store_url",        "TEXT DEFAULT ''"),
         ("is_tool",          "INTEGER DEFAULT 0"),
+        ("use_comet",        "INTEGER DEFAULT 0"),
+        # steam_opts: JSON blob of the Steam Launch Options generator's control
+        # states (Advanced tab, Steam entries only). Deliberately NOT stored in
+        # the real no_esync / use_wow64 / gamescope_enabled columns: those drive
+        # NAGO's own launch path, and a Steam row carrying them set would be a
+        # live behaviour change the day anything makes them apply to Steam.
+        # This column is inert by construction — nothing reads it but the
+        # generator that wrote it.
+        ("steam_opts",       "TEXT DEFAULT ''"),
+        # use_nwjs: run this Proton entry through the NW.js runtime instead.
+        # An OVERRIDE on the launch path, not a runner: exe_path stays the
+        # game's own .exe and game_type stays "proton", so the duplicate check,
+        # install-dir walk, ludusavi library root, badge logic and the
+        # WINDOWS_EXE_EXTS rule all keep working unchanged, and the prefix that
+        # gets created is the fallback rather than dead weight.
+        #
+        # A column rather than a derived value, unlike everything else added
+        # this session: an RPG Maker game the user deliberately runs under
+        # Proton is indistinguishable on disk from one they chose to run
+        # natively. Deriving would be guessing, and this drives launch
+        # behaviour rather than a label — a label that abstains is harmless,
+        # a launch path that guesses is not.
+        ("use_nwjs",         "INTEGER DEFAULT 0"),
     ]:
         if col not in existing_cols:
             con.execute(f"ALTER TABLE games ADD COLUMN {col} {ddl}")
@@ -8276,6 +10967,7 @@ def init_db():
             added_at             TEXT DEFAULT '',
             category_names       TEXT DEFAULT '',
             mangohud_enabled     INTEGER DEFAULT 0,
+            fps_limit            INTEGER DEFAULT 0,
             rating               REAL    DEFAULT 0
         )
     """)
@@ -8313,6 +11005,7 @@ def init_db():
         ("category_names",     "TEXT DEFAULT ''"),
         ("use_ludusavi",       "INTEGER DEFAULT 1"),
         ("mangohud_enabled",   "INTEGER DEFAULT 0"),
+        ("fps_limit",          "INTEGER DEFAULT 0"),
         ("rating",             "REAL DEFAULT 0"),
     ]:
         if _pac not in pa_cols:
@@ -8360,18 +11053,23 @@ def init_db():
         con.execute("ALTER TABLE games ADD COLUMN renpy_save_dir TEXT DEFAULT ''")
 
     # Steam stale-flag cleanup: NAGO doesn't own the Steam launch lifetime, so
-    # hdr_enabled/gamescope_enabled/upscale_enabled can never take effect for
-    # Steam-type games. Older builds let these flags leak in when a user
-    # switched a saved Proton/native game to Steam. Clear them in-place once at
-    # startup — cheap, idempotent, fixes existing DBs without manual editing.
+    # gamescope_enabled/upscale_enabled/mangohud_enabled can never take effect
+    # for Steam-type games (all three need NAGO to wrap the command). Older
+    # builds let these flags leak in when a user switched a saved Proton/native
+    # game to Steam. Clear them in-place at startup — cheap, idempotent, fixes
+    # existing DBs without manual editing.
+    #
+    # hdr_enabled is deliberately NOT cleared any more. Steam HDR is display-
+    # side (kscreen-doctor/gdctl before the steam:// handoff, restored on exit
+    # — see _hdr_will_fire), so the flag is live for Steam entries. Leaving it
+    # in this list silently undid the user's HDR tick on every NAGO restart.
     con.execute("""
         UPDATE games
-        SET hdr_enabled = 0,
-            gamescope_enabled = 0,
+        SET gamescope_enabled = 0,
             upscale_enabled = 0,
             mangohud_enabled = 0
         WHERE game_type = 'steam'
-          AND (hdr_enabled = 1 OR gamescope_enabled = 1 OR upscale_enabled = 1 OR mangohud_enabled = 1)
+          AND (gamescope_enabled = 1 OR upscale_enabled = 1 OR mangohud_enabled = 1)
     """)
 
     # Migrate game_categories to add sort_pos if missing
@@ -8379,6 +11077,22 @@ def init_db():
     gc_cols = {row[1] for row in cur.fetchall()}
     if "sort_pos" not in gc_cols:
         con.execute("ALTER TABLE game_categories ADD COLUMN sort_pos INTEGER DEFAULT 0")
+
+    # One-time cleanup of orphan memberships. foreign_keys defaulted to OFF on
+    # every connection until now, so the declared ON DELETE CASCADE never ran:
+    # every game or category deleted over the life of this DB left its
+    # game_categories rows behind. Those rows are invisible in the UI but skew
+    # MAX(sort_pos) on insert and would hard-fail a future FK integrity check.
+    # Deleting child rows can't itself violate a constraint, so this is safe to
+    # run unconditionally inside the migration transaction.
+    _orphans = con.execute("""
+        DELETE FROM game_categories
+        WHERE game_id     NOT IN (SELECT id FROM games)
+           OR category_id NOT IN (SELECT id FROM categories)
+    """).rowcount
+    if _orphans > 0:
+        _NAGOLog.session(f"init_db: removed {_orphans} orphan game_categories row(s) "
+                         f"left by pre-PRAGMA cascade failures")
     # Explicit COMMIT — con.commit() is a no-op under isolation_level=None
     # (the module isn't tracking the transaction; we opened it with BEGIN).
     con.execute("COMMIT")
@@ -8406,8 +11120,16 @@ def init_db():
     # Playtime archive — survives game deletion, keyed by exe filename + game type
 def db_con():
     """Open and return a SQLite connection to the NAGO database.
-    Caller is responsible for calling con.close() when done."""
-    return sqlite3.connect(DB_PATH)
+    Caller is responsible for calling con.close() when done.
+
+    foreign_keys is OFF by default in SQLite and is a PER-CONNECTION setting,
+    so it must be re-enabled on every single connection — without it the
+    ON DELETE CASCADE declared on game_categories is silently inert and
+    deleting a game or a category leaves orphan membership rows behind.
+    """
+    con = sqlite3.connect(DB_PATH)
+    con.execute("PRAGMA foreign_keys=ON")
+    return con
 
 def load_config():
     """Load config from disk. Result is cached — call save_config() to persist
@@ -8612,14 +11334,55 @@ def db_get_game_categories(game_id: int) -> list[int]:
         con.close()
 
 def db_set_game_categories(game_id: int, category_ids: list[int]):
+    """Replace this game's category memberships (wholesale — callers rely on that).
+
+    sort_pos is the user's drag-to-reorder position WITHIN a category
+    (written by the DnD handler). Memberships that already existed keep
+    their sort_pos; only genuinely NEW memberships are appended at
+    MAX(sort_pos)+1.
+
+    Previously every save deleted and re-inserted all rows at MAX+1, so
+    merely opening the category dialog and clicking OK silently sent the
+    game to the bottom of every category it belonged to. That was
+    invisible because _assign_categories never refreshed the grid.
+    """
     con = db_con()
     try:
+        # With foreign_keys=ON, INSERT OR IGNORE does NOT swallow FK violations
+        # (OR IGNORE only covers uniqueness/NOT NULL/CHECK) — a stale category
+        # id would now raise IntegrityError and abort the whole save. Callers
+        # pass ids captured from UI state, which can go stale if a category was
+        # deleted while a dialog sat open, so drop unknown ids up front. Before
+        # FK enforcement these inserts silently no-opped; this keeps that
+        # forgiving behaviour instead of turning it into a crash.
+        _known = {r[0] for r in con.execute("SELECT id FROM categories").fetchall()}
+        _dropped = [c for c in category_ids if c not in _known]
+        if _dropped:
+            _NAGOLog.session(f"[warn] db_set_game_categories: ignoring {len(_dropped)} "
+                             f"stale category id(s) {_dropped} for game {game_id}")
+        category_ids = [c for c in category_ids if c in _known]
+        prev = {
+            cid: (pos if pos is not None else 0)
+            for cid, pos in con.execute(
+                "SELECT category_id, sort_pos FROM game_categories WHERE game_id=?",
+                (game_id,)).fetchall()
+        }
         con.execute("DELETE FROM game_categories WHERE game_id=?", (game_id,))
         for cid in category_ids:
-            con.execute("""
-                INSERT OR IGNORE INTO game_categories (game_id, category_id, sort_pos)
-                VALUES (?, ?, (SELECT COALESCE(MAX(sort_pos),0)+1 FROM game_categories WHERE category_id=?))
-            """, (game_id, cid, cid))
+            if cid in prev:
+                # Existing membership — keep the user's manual position.
+                con.execute("""
+                    INSERT OR IGNORE INTO game_categories (game_id, category_id, sort_pos)
+                    VALUES (?, ?, ?)
+                """, (game_id, cid, prev[cid]))
+            else:
+                # New membership — append. The MAX subquery runs after the
+                # DELETE above, but this game had no row in `cid` by
+                # definition, so the delete can't have lowered the max.
+                con.execute("""
+                    INSERT OR IGNORE INTO game_categories (game_id, category_id, sort_pos)
+                    VALUES (?, ?, (SELECT COALESCE(MAX(sort_pos),0)+1 FROM game_categories WHERE category_id=?))
+                """, (game_id, cid, cid))
         con.commit()
     finally:
         con.close()
@@ -9557,6 +12320,7 @@ class GameCard(QFrame):
     force_terminate_requested = pyqtSignal(dict)
     run_in_prefix_requested   = pyqtSignal(dict)   # (game dict) — right-click "Run File in Prefix"
     stop_prefix_run_requested = pyqtSignal(dict)   # (game dict) — right-click "Stop Run in Prefix"
+    kill_prefix_procs_requested = pyqtSignal(dict) # (game dict) — right-click "Kill Prefix Processes"
 
     _STAR_ARM_DELAY = 600   # ms hover dwell before the rating stars accept clicks
 
@@ -10282,7 +13046,19 @@ class GameCard(QFrame):
             sub.setStyleSheet(_menu_stylesheet())
             return sub
 
+        # Steam store page is COMPUTED here, never stored and never shown as a
+        # field: the appid is already the entry's identity (Steam rows keep it
+        # in exe_path), so a saved copy is duplicated state that can only drift
+        # or go missing. Deriving at the point of use also repairs every older
+        # Steam row that predates the add-time autofill and therefore had no
+        # store_url at all — those silently had no Store Page entry even though
+        # NAGO knew the appid. Non-Steam types are unchanged: their URL is not
+        # derivable, so the stored field remains the only source.
         _store_url = (self.game.get("store_url") or "").strip()
+        if _gt == "steam":
+            _appid = (self.game.get("exe_path") or "").strip()
+            _store_url = (f"https://store.steampowered.com/app/{_appid}/"
+                          if _appid.isdigit() else "")
         open_store_act = None
         _has_open_group = bool(_bk_folder) or bool(_game_folder) or bool(_store_url)
         if _has_open_group or _gt in ("proton", "gog"):
@@ -10313,7 +13089,12 @@ class GameCard(QFrame):
         # conveyed by keeping a disabled "Run" row visible underneath an
         # active "Stop" one).
         # ── "Prefix" submenu — run/open/delete, proton & gog only ─────────
-        run_pfx_act = None
+        # Both of these MUST be initialised at function scope, not inside the
+        # proton/gog branch: the dispatch chain after menu.exec() reads them
+        # unconditionally, so a native/steam/import card would otherwise raise
+        # UnboundLocalError on every right-click.
+        run_pfx_act  = None
+        kill_pfx_act = None
         if _gt in ("proton", "gog"):
             pfx_sub = _mk_sub()
             if self.is_prefix_running:
@@ -10321,6 +13102,17 @@ class GameCard(QFrame):
             else:
                 run_pfx_act, run_pfx_row = _make_menu_row(pfx_sub, "file-archive", "Run File in Prefix", hover_sync=False)
             pfx_sub.addAction(run_pfx_act)
+            # "Kill Prefix Processes" — only when this prefix actually has live
+            # processes NAGO isn't tracking (game exited but wine stragglers
+            # remain: winedevice.exe and friends). Hidden while the entry is
+            # running, because Force Terminate already kills the tree AND
+            # chains the prefix sweep. Its presence is the diagnostic: if you
+            # see it, something is stuck in there. Detection scan is ~5ms.
+            if (not _running) and _pfx and _pfx.exists() \
+                    and _count_wineprefix_processes(str(_pfx)) > 0:
+                kill_pfx_act, kill_pfx_row = _make_menu_row(
+                    pfx_sub, "warning", "Kill Prefix Processes", hover_sync=False)
+                pfx_sub.addAction(kill_pfx_act)
             if _pfx and _pfx.exists():
                 open_pfx_act, open_pfx_row = _make_menu_row(pfx_sub, "app-window", "Open Prefix", hover_sync=False)
                 pfx_sub.addAction(open_pfx_act)
@@ -10366,6 +13158,8 @@ class GameCard(QFrame):
             self.launch_requested.emit(self.game)
         elif force_term_act and action == force_term_act:
             self.force_terminate_requested.emit(self.game)
+        elif kill_pfx_act and action == kill_pfx_act:
+            self.kill_prefix_procs_requested.emit(self.game)
         elif action == cover_act:
             self.cover_requested.emit(self.game)
         elif cat_act and action == cat_act:
@@ -10535,6 +13329,149 @@ class _MenuHoverSync(QObject):
         return False
 
 
+class NAGOEditMenuFilter(QObject):
+    """App-wide replacement for Qt's built-in text-edit context menu.
+
+    NAGO styles menus at each construction site — _menu_stylesheet() for the
+    frame, _make_menu_row() to swap native items for Phosphor icon rows. Text
+    widgets build their menu through QLineEdit/QTextEdit's own
+    createStandardContextMenu(), which goes through neither, so right-clicking
+    any input showed the desktop's native menu next to NAGO's custom ones.
+
+    Hooked on QApplication rather than per widget: there are ~28 inputs
+    constructed directly and no shared input base class to subclass, so a
+    per-widget fix means touching all of them and remembering forever. This
+    also picks up inputs added later, and the line edits Qt builds inside
+    editable combo boxes and spin boxes, for free.
+
+    Scope is deliberately narrow — an app-wide filter sees every context-menu
+    event in the application, so anything that is not a Default-policy editable
+    text widget returns False immediately and reaches its own handler
+    untouched (GameCard.contextMenuEvent, the playtime popup, and so on).
+    """
+
+    _EDIT_TYPES = (QLineEdit, QTextEdit, QPlainTextEdit)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() != QEvent.Type.ContextMenu:
+            return False
+        target = obj
+        if not isinstance(target, self._EDIT_TYPES):
+            # QAbstractScrollArea delivers context-menu events to its VIEWPORT,
+            # not to the editor, so a QTextEdit/QPlainTextEdit is never itself
+            # the receiver and an isinstance check on obj alone silently misses
+            # every multi-line field. QLineEdit has no viewport and always
+            # arrives directly — which is why the single-line inputs got NAGO's
+            # menu from the start while the Steam result box kept the desktop's.
+            _par = obj.parent() if isinstance(obj, QWidget) else None
+            if (isinstance(_par, self._EDIT_TYPES)
+                    and _par.viewport() is obj):
+                target = _par
+            else:
+                return False
+        # Respect the widget's own policy. An application filter runs BEFORE
+        # QWidget.event() checks contextMenuPolicy, so without this a widget
+        # set to CustomContextMenu would never emit customContextMenuRequested
+        # and one set to NoContextMenu would sprout a menu it asked not to have.
+        if target.contextMenuPolicy() != Qt.ContextMenuPolicy.DefaultContextMenu:
+            return False
+        try:
+            self._popup(target, ev.globalPos())
+        except Exception as e:
+            # Fall through to Qt's native menu rather than leaving the user
+            # with no menu at all.
+            _NAGOLog.session(f"[warn] NAGOEditMenuFilter: {e}")
+            return False
+        return True
+
+    @staticmethod
+    def _state(w) -> dict:
+        """Normalise QLineEdit and Q(Plain)TextEdit into one set of flags."""
+        if isinstance(w, QLineEdit):
+            # Qt refuses cut/copy on a masked field, and replicating that is
+            # NOT cosmetic: NAGO's GOG code input is EchoMode.Password, so a
+            # menu that only checked hasSelectedText() would happily put a
+            # live GOG authorization code on the clipboard.
+            _visible = w.echoMode() == QLineEdit.EchoMode.Normal
+            return {
+                "undo":     w.isUndoAvailable(),
+                "redo":     w.isRedoAvailable(),
+                "sel":      w.hasSelectedText(),
+                "copy":     w.hasSelectedText() and _visible,
+                "ro":       w.isReadOnly(),
+                "any_text": bool(w.text()),
+            }
+        doc = w.document()
+        cur = w.textCursor()
+        return {
+            "undo":     doc.isUndoAvailable(),
+            "redo":     doc.isRedoAvailable(),
+            "sel":      cur.hasSelection(),
+            "copy":     cur.hasSelection(),
+            "ro":       w.isReadOnly(),
+            "any_text": bool(w.toPlainText()),
+        }
+
+    def _popup(self, w, global_pos):
+        st = self._state(w)
+        cb = QApplication.clipboard()
+        try:
+            has_clip = bool(cb is not None and cb.text())
+        except RuntimeError:
+            has_clip = False
+
+        menu = QMenu(w)
+        menu.setWindowFlags(menu.windowFlags()
+                            | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        menu.setStyleSheet(_menu_stylesheet())
+        _MenuHoverSync(menu)
+
+        # (glyph, label, enabled, slot). None = separator. Order and grouping
+        # match the platform menu this replaces, so muscle memory still works.
+        spec = [
+            ("arrows-counter-clockwise", "Undo",       st["undo"] and not st["ro"], w.undo),
+            ("arrows-clockwise",         "Redo",       st["redo"] and not st["ro"], w.redo),
+            None,
+            ("scissors",                 "Cut",        st["copy"] and not st["ro"], w.cut),
+            ("copy",                     "Copy",       st["copy"],                  w.copy),
+            ("clipboard-text",           "Paste",      has_clip and not st["ro"],   w.paste),
+            ("eraser",                   "Delete",     st["sel"] and not st["ro"],
+             (w.del_ if isinstance(w, QLineEdit)
+              else (lambda _w=w: _w.textCursor().removeSelectedText()))),
+            None,
+            ("selection-all",            "Select All", st["any_text"],              w.selectAll),
+        ]
+
+        handlers = {}
+        for item in spec:
+            if item is None:
+                menu.addSeparator()
+                continue
+            glyph, label, enabled, slot = item
+            act, _row = _make_menu_row(menu, glyph, label, disabled=not enabled)
+            menu.addAction(act)
+            if enabled:
+                handlers[act] = slot
+
+        chosen = menu.exec(global_pos)
+        slot = handlers.get(chosen)
+        # The menu is parented to the input widget, so C++ keeps it alive after
+        # this function's Python reference goes out of scope: every right-click
+        # would otherwise leave another QMenu (plus its nine row widgets and a
+        # _MenuHoverSync) attached to the field for the life of the window.
+        # Beyond the leak, the orphaned wrappers reliably SEGV PyQt/SIP at
+        # interpreter shutdown — reproduced 5/5, and 5/5 clean with this
+        # cleanup. Resolve the action first: `chosen` is owned by the menu, and
+        # the slot may spin its own event loop, which is when the deferred
+        # delete would actually run.
+        handlers.clear()
+        menu.deleteLater()
+        if slot is not None:
+            slot()
+
+
 # ── Combo separator delegate ───────────────────────────────────────────────────
 # Qt's QAbstractItemView::separator QSS rule is unreliable on Linux — the style
 # engine often ignores it entirely. This delegate draws separators manually.
@@ -10583,7 +13520,7 @@ class _NAGOComboPopup(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         s = self._SHADOW
         lyt = QVBoxLayout(self)
-        lyt.setContentsMargins(s, s + 2, s, s)
+        lyt.setContentsMargins(s, s, s, s)
         lyt.setSpacing(0)
         # Rows live inside a scroll area so a long list (games + tools + steam +
         # customs) can't grow taller than the screen. Under _MAX_ROWS the
@@ -10597,9 +13534,9 @@ class _NAGOComboPopup(QFrame):
         self._content = QWidget()
         self._content.setObjectName("transparentBg")
         self._clyt = QVBoxLayout(self._content)
-        # Horizontal inset so hover/selection pills sit inside the frame edge
-        # (replaces the old per-item "margin: 0 4px" stylesheet hack).
-        self._clyt.setContentsMargins(6, 2, 6, 2)
+        # Uniform 6px inset on all four sides so hover/selection pills sit the
+        # same distance from the frame edge top, bottom, left, and right.
+        self._clyt.setContentsMargins(6, 6, 6, 6)
         self._clyt.setSpacing(0)
         self._scroll.setWidget(self._content)
         lyt.addWidget(self._scroll)
@@ -10746,12 +13683,37 @@ class _NAGOComboPopup(QFrame):
     def showUnder(self, combo: "NAGOComboBox"):
         s = self._SHADOW
         gpos = combo.mapToGlobal(combo.rect().bottomLeft())
-        self.setFixedWidth(combo.width() + s * 2)
-        # Clamp the scroll viewport to _MAX_ROWS item-heights (34px each). Under
-        # the cap it shows everything with no scrollbar; over it, the list
-        # scrolls and the popup height stops growing.
+        # Popup width: wide enough to fit the longest item's text without
+        # clipping, never narrower than the combo itself. Previously pinned
+        # to combo.width(), which truncated long runner/version labels
+        # (e.g. "Proton-CachyOS Latest (11.0-20260703-slr)").
+        fm = QFontMetrics(self.font())
+        content_needed = 0
+        for item in self._rows:
+            if item is None:  # separator row, no text
+                continue
+            # +12 left / +30 right matches the row's own setContentsMargins
+            # in _build() (right side reserves the checkmark zone).
+            content_needed = max(content_needed, fm.horizontalAdvance(item.text()) + 12 + 30)
+        popup_w = max(combo.width(), content_needed) + s * 2
+        screen = combo.screen() if hasattr(combo, "screen") else QApplication.primaryScreen()
+        if screen is not None:
+            # Leave a small margin so the popup never touches the screen edge.
+            popup_w = min(popup_w, screen.availableGeometry().width() - 16)
+        self.setFixedWidth(popup_w)
+        # Clamp the scroll viewport to whatever room is actually left below the
+        # combo on its own screen, not a hardcoded row count — a tall monitor
+        # can show more than _MAX_ROWS comfortably, a short one may not fit
+        # _MAX_ROWS at all. Under the limit it shows everything with no
+        # scrollbar; over it, the list scrolls and the popup stops growing
+        # a fixed 8px short of the screen's bottom edge.
         content_h = self._content.sizeHint().height()
-        self._scroll.setFixedHeight(min(content_h, self._MAX_ROWS * self._ROW_H))
+        if screen is not None:
+            avail_below = screen.availableGeometry().bottom() - gpos.y() - s - 8
+            max_h = max(avail_below, self._ROW_H)  # never collapse below one row
+        else:
+            max_h = self._MAX_ROWS * self._ROW_H  # no screen info — fall back to the old cap
+        self._scroll.setFixedHeight(min(content_h, max_h))
         self.adjustSize()
         self.move(gpos.x() - s, gpos.y() - s + 2)
         self.show()
@@ -10891,16 +13853,29 @@ class ProtonComboBox(QWidget):
 
     Accepts optional extra_buttons (list of QPushButton) appended to the
     combo row (used by game dialog for Winecfg / Winetricks).
+
+    show_wine (default False): also list "System Wine" as a selectable
+    option. Callers pass True only for Tool rows. Never offered for games.
     """
     size_changed = pyqtSignal()  # fired when the visible content area shrinks/grows
 
     def __init__(self, current_path: str = "", extra_buttons: list = None,
-                 horizontal: bool = False, config: dict = None, parent=None):
+                 horizontal: bool = False, config: dict = None,
+                 compact_rescan: bool = False, show_wine: bool = False, parent=None):
         super().__init__(parent)
         self._installs      = find_proton_installations()
+        self._system_wine   = find_system_wine() if show_wine else None
+        self._show_wine_requested = show_wine
         self._extra_buttons = extra_buttons or []
         self._horizontal    = horizontal
         self._config        = config  # used by _browse() to remember the last folder browsed
+        # compact_rescan: in the game/tool Add flow the prefix-tool icon cluster
+        # (Winecfg/Winetricks/Run-in-Prefix) is hidden, leaving Rescan alone next
+        # to the combo. A lone 36x36 icon reads as unfinished there, so render it
+        # as a plain text "Rescan" button (auto-sized like Browse). In Edit the
+        # cluster is still present, so the icon form is kept — pixel-identical to
+        # before. Vertical layout only; horizontal (settings) already labels it.
+        self._compact_rescan = compact_rescan
         self._build(current_path)
 
     def _build(self, current_path: str):
@@ -10922,6 +13897,10 @@ class ProtonComboBox(QWidget):
             rescan_btn.setIcon(ph_icon("atom", 22))
             rescan_btn.setText("  Rescan")
             rescan_btn.setFixedHeight(36)
+        elif self._compact_rescan:
+            # Add flow: plain text button, no icon, auto-sized like Browse
+            # (same #secondary padding, no setFixedSize).
+            rescan_btn.setText("Rescan")
         else:
             rescan_btn.setIcon(ph_icon("atom", 22))
             rescan_btn.setFixedSize(36, 36)
@@ -10980,7 +13959,11 @@ class ProtonComboBox(QWidget):
 
             self.custom_widget = QWidget()
             cw_layout = QHBoxLayout(self.custom_widget)
-            cw_layout.setContentsMargins(0, 0, 0, 0)
+            # 10px top margin inside this row. Measured combo-bottom -> input-top
+            # gap is 20px (layout spacing 6 + this 10 + 4px of QLineEdit frame).
+            # Chosen visually on hardware; 4px read as cramped, 30px as too loose.
+            # Both flows share the value — Edit previously kept 0 here.
+            cw_layout.setContentsMargins(0, 10, 0, 0)
             cw_layout.setSpacing(6)
             cw_layout.addWidget(self.custom_input)
             cw_layout.addWidget(self._browse_btn)
@@ -11015,6 +13998,11 @@ class ProtonComboBox(QWidget):
         # global default. A truthy sentinel survives the `or` and is honoured.
         self.combo.addItem("UMU-Proton (auto · stable)", userData=UMU_DEFAULT_SENTINEL)
         self.combo.addItem("GE-Proton (auto · latest)",  userData="GE-Proton")
+        if self._system_wine is not None:
+            self.combo.addItem(self._system_wine["label"], userData=SYSTEM_WINE_SENTINEL)
+        elif self._show_wine_requested:
+            self.combo.addItem("System Wine — not found", userData=SYSTEM_WINE_SENTINEL)
+            self.combo.model().item(self.combo.count() - 1).setEnabled(False)
         self.combo.insertSeparator(self.combo.count())
         if installs:
             for inst in installs:
@@ -11526,6 +14514,195 @@ def _scan_prefix_exes(pfx) -> set:
     return out
 
 
+# ── Registry-based install detection (Stage 3b) ──────────────────────────────
+# The filesystem diff (_scan_prefix_exes) only sees drive_c. An installer that
+# targets another Wine drive letter (D:/W:/… mapped via dosdevices to a real
+# Linux library) lands OUTSIDE drive_c, so the diff finds nothing. The prefix's
+# registry records the install regardless of which drive it landed on: each
+# installer writes an Uninstall key with InstallLocation (the folder) and often
+# DisplayIcon (the launch exe), as Windows paths we translate back via the
+# dosdevices symlinks. Verified against real GOG output: registry flushes to
+# system.reg before the install worker returns (proton's wineserver -w), and
+# InstallLocation is clean even for W:-drive installs the diff can't reach.
+
+_REG_UNINSTALL_RE = re.compile(r'\\\\Uninstall\\\\(.+)$', re.IGNORECASE)
+_REG_VALUE_RE     = re.compile(r'^"([^"]+)"=(?:str\(\d+\):)?"(.*)"$')
+_REG_WANTED_VALUES = ("DisplayName", "DisplayIcon", "InstallLocation", "UninstallString")
+_REG_ICON_SUFFIX_RE = re.compile(r'^(.*?\.exe)\s*,\s*-?\d+$', re.IGNORECASE)
+
+# Redistributables/runtimes write their own Uninstall keys during a game
+# install; filter them out by DisplayName so they never win the diff.
+_UNINSTALL_JUNK_NAME_TOKENS = (
+    "microsoft visual c++", "visual c++", "directx", "vcredist",
+    ".net framework", "wine mono", "wine gecko", "dotnet",
+    "redistributable", "runtime", "physx",
+)
+
+
+def _is_junk_uninstall_name(name: str) -> bool:
+    n = (name or "").lower()
+    return any(tok in n for tok in _UNINSTALL_JUNK_NAME_TOKENS)
+
+
+def _wine_reg_unescape(s: str) -> str:
+    """Collapse Wine's registry escapes in a value string: \\\\ → \\, \\" → ",
+    and \\xNNNN (a UTF-16 code unit, used for non-ASCII names like CJK titles)
+    → the character. A lone \\x is always an escape here — Wine always doubles a
+    literal path backslash to \\\\ — so decoding it can't corrupt a real path."""
+    out = []
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt in ("\\", '"'):
+                out.append(nxt)
+                i += 2
+                continue
+            if nxt == "x" and i + 6 <= n:
+                hx = s[i + 2:i + 6]
+                if len(hx) == 4 and all(ch in "0123456789abcdefABCDEF" for ch in hx):
+                    try:
+                        out.append(chr(int(hx, 16)))
+                        i += 6
+                        continue
+                    except ValueError:
+                        pass
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _scan_uninstall_keys(pfx) -> dict:
+    """Parse <prefix>/system.reg → {subkey_id: {field: value}} for every entry
+    under an ...\\Uninstall\\ path. Captures DisplayName/DisplayIcon/
+    InstallLocation/UninstallString, values unescaped. Best-effort, never
+    raises — a parse failure just yields {} and the caller falls back to the
+    drive_c diff."""
+    out: dict = {}
+    try:
+        reg = Path(pfx) / "system.reg"
+        if not reg.is_file():
+            return out
+        cur_id = None
+        cur = None
+        with reg.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if line.startswith("["):
+                    if cur_id is not None and cur:
+                        out[cur_id] = cur
+                    cur_id = None
+                    cur = None
+                    head = line[1:].split("]", 1)[0]
+                    m = _REG_UNINSTALL_RE.search(head)
+                    if m:
+                        cur_id = m.group(1)
+                        cur = {}
+                    continue
+                if cur is None:
+                    continue
+                mv = _REG_VALUE_RE.match(line)
+                if mv and mv.group(1) in _REG_WANTED_VALUES:
+                    cur[mv.group(1)] = _wine_reg_unescape(mv.group(2))
+        if cur_id is not None and cur:
+            out[cur_id] = cur
+    except Exception:
+        pass
+    return out
+
+
+def _win_path_for_wine(host_path: str) -> str:
+    """Convert a host path inside a Wine prefix's drive_c to the Windows-style
+    path Wine itself uses — e.g. '.../drive_c/Program Files/App/app.exe' ->
+    'C:\\Program Files\\App\\app.exe'. The reverse of _translate_wine_path.
+
+    Returns '' when host_path isn't under any drive_c segment — nothing sane
+    to map (a path outside the prefix entirely). Only handles the C: drive;
+    NAGO never launches an exe from a mapped secondary drive letter.
+    """
+    try:
+        parts = Path(host_path).resolve().parts
+    except Exception:
+        return ""
+    if "drive_c" not in parts:
+        return ""
+    idx = parts.index("drive_c")
+    rest = parts[idx + 1:]
+    if not rest:
+        return ""
+    return "C:\\" + "\\".join(rest)
+
+
+def _translate_wine_path(win_path: str, pfx) -> str:
+    """Translate a Windows path ('W:\\LinuxGames\\Foo') to its real Linux path
+    via the prefix's dosdevices drive symlinks. Returns '' when the input isn't
+    a drive-letter path or the drive has no mapping. Path.resolve() collapses
+    the doubled separators and the ../drive_c relative link for C:."""
+    win_path = (win_path or "").strip().strip('"')
+    if len(win_path) < 2 or win_path[1] != ":":
+        return ""
+    drive = win_path[0].lower()
+    rest = win_path[2:].replace("\\", "/").lstrip("/")
+    dd = Path(pfx) / "dosdevices" / f"{drive}:"
+    if not (dd.is_symlink() or dd.exists()):
+        return ""
+    try:
+        base = str(dd.resolve()).rstrip("/")
+    except Exception:
+        return ""
+    full = base + ("/" + rest if rest else "")
+    try:
+        return str(Path(full)) or "/"
+    except Exception:
+        return full.rstrip("/") or "/"
+
+
+def _resolve_gog_info(install_dir: str):
+    """If install_dir holds GOG offline-installer manifests, return
+    (exe_abs_or_'', clean_name) for the BASE game. Base = the goggame-*.info
+    whose gameId == rootGameId AND which carries a playTasks entry; DLC .info
+    files differ on rootGameId and have empty playTasks, so they're skipped
+    (verified against a 6-DLC install). exe='' means the manifest resolved a
+    launch path that doesn't exist on disk — caller falls back to a scan but
+    keeps the name. Returns (None, None) when there's no GOG manifest at all."""
+    try:
+        d = Path(install_dir)
+        if not d.is_dir():
+            return (None, None)
+        for info in sorted(d.glob("goggame-*.info")):
+            try:
+                data = json.loads(info.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            if str(data.get("gameId")) != str(data.get("rootGameId")):
+                continue
+            tasks = data.get("playTasks") or []
+            if not tasks:
+                continue
+            prim = None
+            for t in tasks:
+                if t.get("type") == "FileTask" and t.get("isPrimary"):
+                    prim = t
+                    break
+            if prim is None:
+                for t in tasks:
+                    if (t.get("type") == "FileTask"
+                            and t.get("category") == "game" and t.get("path")):
+                        prim = t
+                        break
+            if prim is None or not prim.get("path"):
+                continue
+            rel = str(prim["path"]).replace("\\", "/").lstrip("/")
+            exe = d / rel
+            name = (data.get("name") or "").strip()
+            return (str(exe) if exe.is_file() else "", name)
+    except Exception:
+        pass
+    return (None, None)
+
+
 def _remap_prefix_path(old: str, tmp_pfx: str, real_pfx: str) -> str:
     """Rewrite a path living inside tmp_pfx to the same spot under real_pfx.
 
@@ -11547,12 +14724,16 @@ def _remap_prefix_path(old: str, tmp_pfx: str, real_pfx: str) -> str:
 class _InstalledExePicker(_NAGODialog):
     """Pick the launch exe from the set an installer just added to the prefix."""
 
-    def __init__(self, candidates: list, all_candidates: list, prefix: str, parent=None):
+    def __init__(self, candidates: list, all_candidates: list, prefix: str,
+                 parent=None, folder_mode: bool = False):
         super().__init__(parent)
         self.selected: str = ""
         self._cands = list(candidates)
         self._all_cands = list(all_candidates)
-        self._prefix_dc = str(Path(prefix) / "drive_c")
+        # folder_mode: `prefix` is an install folder (registry InstallLocation
+        # scan), so display paths relative to it directly. Default: `prefix` is
+        # a Wine prefix and candidates live under its drive_c.
+        self._prefix_dc = str(Path(prefix)) if folder_mode else str(Path(prefix) / "drive_c")
         self.setWindowTitle("Pick the launch executable")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -11676,6 +14857,197 @@ class _InstalledExePicker(_NAGODialog):
             self._grip.raise_()
 
 
+class CategoryPillStrip(QWidget):
+    """A row of category pills that share a fixed width.
+
+    When the pills fit, they sit at their natural width, left-aligned. When
+    they don't, they shrink fairly (max-min share: short names keep their full
+    width, long ones split what's left) and their text ends in "…" rather
+    than being cut mid-letter.
+
+    Hovering a shrunk pill animates it open to its full width, taking the
+    room from the others. Two things stop the row from chasing the cursor:
+      • ANIM_MS — the change is eased, not snapped, so a pill that moves
+        under the pointer moves smoothly rather than jumping onto it;
+      • COLLAPSE_DELAY_MS — leaving a pill doesn't shrink it straight away,
+        so sliding across the gap to the next pill switches the expansion
+        directly instead of collapsing everything and re-expanding.
+    While a pill is open, the others may drop below their resting minimum
+    to HOVER_MIN — blank colour chips — otherwise a crowded row (7 pills
+    plus two runner badges) leaves the hovered pill only ~50px to grow into,
+    which defeats the point. A name longer than the whole row expands as far
+    as that allows, stays elided, and carries its full text as a tooltip.
+
+    Pills are placed with setGeometry, not a layout: a layout would fight the
+    animated widths and re-apply minimum size hints (a QLabel's minimum is its
+    full text, which is exactly what caused the hard clipping this replaces).
+    Styling comes from QLabel#catBadge in the QSS; padding is honoured because
+    eliding measures contentsRect(), which QSS padding shrinks."""
+
+    SPACING = 6
+    MIN_PILL = 30            # at rest: padding + "…" — nothing narrower
+    HOVER_MIN = 14           # while another pill is open: a blank colour chip
+    ANIM_MS = 120
+    COLLAPSE_DELAY_MS = 150
+    HEIGHT = 24
+
+    def __init__(self, names, parent=None):
+        super().__init__(parent)
+        self.setObjectName("transparentBg")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(self.HEIGHT)
+        self._full = list(names)
+        self._pills = []
+        for _n in self._full:
+            _p = QLabel(_n, self)
+            _p.setObjectName("catBadge")
+            _p.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            _p.installEventFilter(self)
+            self._pills.append(_p)
+        self._natural = None      # measured lazily, once the QSS is polished in
+        self._hover = None
+        self._cur = []
+        self._from = []
+        self._to = []
+        self._anim = QVariantAnimation(self)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.setDuration(self.ANIM_MS)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
+        self._collapse = QTimer(self)
+        self._collapse.setSingleShot(True)
+        self._collapse.setInterval(self.COLLAPSE_DELAY_MS)
+        self._collapse.timeout.connect(lambda: self._set_hover(None))
+
+    # ── measurement ──────────────────────────────────────────────────────
+    def _naturals(self) -> list:
+        if self._natural is None:
+            out = []
+            for _p, _n in zip(self._pills, self._full):
+                _p.ensurePolished()
+                _p.setText(_n)
+                out.append(_p.sizeHint().width())
+            self._natural = out
+        return self._natural
+
+    def sizeHint(self) -> QSize:
+        nat = self._naturals()
+        return QSize(sum(nat) + self.SPACING * max(0, len(nat) - 1), self.HEIGHT)
+
+    def minimumSizeHint(self) -> QSize:
+        nat = self._naturals()
+        mins = sum(min(self.MIN_PILL, w) for w in nat)
+        return QSize(mins + self.SPACING * max(0, len(nat) - 1), self.HEIGHT)
+
+    # ── width planning ───────────────────────────────────────────────────
+    @staticmethod
+    def _fair_share(nat, avail, mins) -> list:
+        """Max-min fair split: pills narrower than the running share keep
+        their natural width; the rest divide what remains equally, never
+        below their minimum."""
+        out = [0.0] * len(nat)
+        left = float(avail)
+        todo = sorted(range(len(nat)), key=lambda i: nat[i])
+        while todo:
+            share = left / len(todo)
+            i = todo[0]
+            if nat[i] <= share:
+                out[i] = float(nat[i])
+                left -= nat[i]
+                todo.pop(0)
+            else:
+                for j in todo:
+                    out[j] = max(float(mins[j]), share)
+                break
+        return out
+
+    def _targets(self, hover) -> list:
+        nat = self._naturals()
+        n = len(nat)
+        if not n:
+            return []
+        avail = max(0, self.width() - self.SPACING * (n - 1))
+        if sum(nat) <= avail:
+            return [float(w) for w in nat]
+        mins = [min(self.MIN_PILL, w) for w in nat]
+        if hover is None:
+            return self._fair_share(nat, avail, mins)
+        mins = [min(self.HOVER_MIN, w) for w in nat]
+        others = [i for i in range(n) if i != hover]
+        h = max(float(mins[hover]),
+                min(float(nat[hover]), avail - sum(mins[i] for i in others)))
+        rest = self._fair_share([nat[i] for i in others], avail - h,
+                                [mins[i] for i in others])
+        out = [0.0] * n
+        out[hover] = h
+        for i, w in zip(others, rest):
+            out[i] = w
+        return out
+
+    # ── placement ────────────────────────────────────────────────────────
+    def _apply(self, widths):
+        self._cur = list(widths)
+        x = 0.0
+        for _p, _full, w in zip(self._pills, self._full, widths):
+            x0, x1 = round(x), round(x + w)
+            _p.setGeometry(x0, 0, max(0, x1 - x0), self.HEIGHT)
+            _room = _p.contentsRect().width()
+            _fm = _p.fontMetrics()
+            if _fm.horizontalAdvance(_full) <= _room + 1:
+                _txt = _full
+            else:
+                _txt = _fm.elidedText(_full, Qt.TextElideMode.ElideRight, max(0, _room))
+            if _p.text() != _txt:
+                _p.setText(_txt)
+            _tip = _full if _txt != _full else ""
+            if _p.toolTip() != _tip:
+                _p.setToolTip(_tip)
+            x += w + self.SPACING
+
+    def _animate_to(self, target):
+        self._anim.stop()
+        if not self._cur or len(self._cur) != len(target):
+            self._apply(target)
+            return
+        if all(abs(a - b) < 0.5 for a, b in zip(self._cur, target)):
+            self._apply(target)
+            return
+        self._from = list(self._cur)
+        self._to = list(target)
+        self._anim.start()
+
+    def _on_anim(self, v):
+        v = float(v)
+        self._apply([a + (b - a) * v for a, b in zip(self._from, self._to)])
+
+    def _set_hover(self, idx):
+        if idx == self._hover:
+            return
+        self._hover = idx
+        self._animate_to(self._targets(idx))
+
+    # ── events ───────────────────────────────────────────────────────────
+    def eventFilter(self, obj, ev):
+        if obj in self._pills:
+            _t = ev.type()
+            if _t == QEvent.Type.Enter:
+                self._collapse.stop()
+                self._set_hover(self._pills.index(obj))
+            elif _t == QEvent.Type.Leave:
+                self._collapse.start()
+        return super().eventFilter(obj, ev)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._anim.stop()
+        self._apply(self._targets(self._hover))
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._apply(self._targets(self._hover))
+
+
 class GameDialog(_NAGODialog):
     def __init__(self, config: dict, game: dict = None, parent=None,
                  as_tool: bool = False):
@@ -11714,6 +15086,9 @@ class GameDialog(_NAGODialog):
         # try/except to stay single-connected — we track state explicitly instead.
         self._gog_picked_connected = False
         self._build()
+        # Initial evaluation — Edit opens with fields already populated, so the
+        # pill must reflect a converted entry without waiting for an edit.
+        self._refresh_nwjs_pill()
         self._cap_size_to_screen()
         self._centered_once = False
 
@@ -11756,17 +15131,36 @@ class GameDialog(_NAGODialog):
         if self.game:
             gt = self.game.get("game_type", "proton")
             if gt == "steam":
-                EDIT_STEAM_H = 660
+                # Steam entries carry the three Launch Options cards, whose
+                # Result box is the one field here that benefits from height —
+                # a generated line wraps to three or four rows once gamescope
+                # and a few vars are on. The box grows with the dialog rather
+                # than being pinned (see _st_output below), so this number is
+                # what decides how much of it you see.
+                EDIT_STEAM_H = 830
                 h = EDIT_STEAM_H
             elif gt == "native":
-                EDIT_NATIVE_H = 660
+                EDIT_NATIVE_H = 740
                 h = EDIT_NATIVE_H
             else:  # proton and gog both use the same layout
-                EDIT_PROTON_H = 690
+                EDIT_PROTON_H = 740
                 h = EDIT_PROTON_H
         else:
-            ADD_GAME_H = 760
+            # Add flow has no Save Backups card (it needs a saved id), so it
+            # never gained the redesigned card's height — left unbumped.
+            ADD_GAME_H = 800
             h = ADD_GAME_H
+
+        # setFixedHeight pins min == max, which silently overrides
+        # _cap_size_to_screen's setMaximumHeight. Clamp against the screen here
+        # so a tall dialog can never push the Save/Cancel footer off a short
+        # display: content squashing is recoverable, an unreachable footer is
+        # not. Margin matches _cap_size_to_screen (24 * 2).
+        screen = self._target_screen()
+        if screen is not None:
+            _avail_h = screen.availableGeometry().height() - 48
+            if _avail_h > 400:
+                h = min(h, _avail_h)
 
         self.setFixedHeight(h)
 
@@ -12028,6 +15422,9 @@ class GameDialog(_NAGODialog):
                 # clicked: only genuine user interaction — clears the stale
                 # Browse field when the user manually switches runner.
                 _btn.clicked.connect(self._clear_exe_browse_field)
+                # Runner is one of the pill's three conditions — re-evaluate on
+                # any manual switch so it can't linger after leaving Native.
+                _btn.toggled.connect(lambda _c: self._refresh_nwjs_pill())
 
                 _seg_layout.addWidget(_btn, 1)
                 self._runner_btns.append(_btn)
@@ -12117,6 +15514,36 @@ class GameDialog(_NAGODialog):
                 _runner_label, _runner_bg, _runner_fg = _runner_labels.get(
                     _gt, ("Unknown", _t("#2d2d32", "#e4e4e8"), _t("#a1a1aa", "#71717a")))
 
+            # NW.js entries REPLACE the Native badge rather than sitting beside
+            # it: exe_path on such an entry is the NW.js runtime, so "Native" is
+            # technically true and tells you nothing, while "NW.js" names what
+            # is actually running the game. Same derivation as
+            # _refresh_nwjs_pill (native + first launch-arg token is an MV/MZ
+            # directory) but read from the saved row, because this badge is
+            # built once at dialog construction.
+            #
+            # Teal, not NW.js's own green: Native is already green here and the
+            # entire point of the badge is telling the two apart. Teal reads as
+            # a neighbour of the native family without being mistaken for it.
+            # NW.js does NOT replace the runner badge — it is a SECOND badge
+            # beside it. Both are true at once and mean different things: the
+            # runner badge is what the entry IS (a Proton game, with its prefix,
+            # Compatibility tab and Proton right-click actions), the NW.js badge
+            # is what will actually execute it. Replacing the first with the
+            # second hid the fact that Proton is still the fallback the moment
+            # the runtime goes missing.
+            #
+            # Shown on flag + usable runtime, matching the launch path exactly:
+            # a ticked flag with no runtime runs under Proton, and no NW.js
+            # badge appears for it.
+            _show_nwjs_badge = False
+            try:
+                _show_nwjs_badge = bool(
+                    self.game.get("use_nwjs")
+                    and nwjs_runtime_ok((load_config().get("nwjs_path", "") or "").strip()))
+            except Exception:
+                _show_nwjs_badge = False
+
             runner_badge = QLabel(_runner_label)
             runner_badge.setStyleSheet(
                 f"color: {_runner_fg}; background: {_runner_bg};"
@@ -12128,6 +15555,30 @@ class GameDialog(_NAGODialog):
         # ── Badge/toggle top, name centered middle, stats bottom ──────────
         _initial_title = self.game.get("name", "") if self.game else ""
 
+        # NW.js informational pill — built once here, added under whichever
+        # runner control this dialog actually shows. Add builds the segmented
+        # picker (_seg_frame); Edit builds a static badge (_header_container)
+        # and has no picker at all, so there is no single row to hang this off.
+        #
+        # Informational only: it reports that the entry is wired to run through
+        # NW.js, and changes nothing about how it launches. Derived live from
+        # the exe/args fields rather than stored in a column — see
+        # _refresh_nwjs_pill for why.
+        self._nwjs_pill = QLabel("NW.js")
+        # Same geometry and weight as runner_badge above — this is the Add-flow
+        # counterpart of that badge, not a separate kind of chip. Add has no
+        # badge of its own (only the segmented picker), so the styling is
+        # repeated here rather than shared: runner_badge is built inside the
+        # `if self.game:` branch and does not exist in the Add flow.
+        _nw_lt = _current_theme() == "light"
+        self._nwjs_pill.setStyleSheet(
+            f"color: {'#0f766e' if _nw_lt else '#5eead4'};"
+            f"background: {'#ccfbf1' if _nw_lt else '#0d2f33'};"
+            f"border-radius: 5px; padding: 2px 9px;"
+            f"font-size: 11px; font-weight: 700;"
+        )
+        self._nwjs_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._nwjs_pill.setVisible(False)
         if self.game:
             # Badge floats top-right; name is centered to the full card width.
             # Use a container with QGridLayout so both occupy the same cell —
@@ -12138,8 +15589,11 @@ class GameDialog(_NAGODialog):
             _hg.setContentsMargins(0, 0, 0, 0)
             _hg.setSpacing(0)
             ip.addWidget(_header_container)
+            # Runner badges and the NW.js pill live in the runner row at the
+            # bottom of this card (built after the stats row) — see there.
         else:
-            ip.addWidget(_seg_frame)
+            # The runner picker moved to the runner row at the bottom of this
+            # card (built after the stats row), with the NW.js pill beside it.
             if self._as_tool:
                 # Runner locked to Proton in tool mode — the pills stay built
                 # (handlers/state shared with the normal Add flow) but hidden.
@@ -12219,13 +15673,57 @@ class GameDialog(_NAGODialog):
         if self.game:
             # Fill full cell width — AlignHCenter would shrink to sizeHint.
             # Text centering is handled by the document's defaultTextOption.
-            # Right margin reserves space so the text never flows under the badge.
-            self.name_input.setViewportMargins(0, 0, 72, 0)
+            # No right margin: the runner badges no longer overlay this cell
+            # (they moved to the runner row), so the name centres across the
+            # full card width.
             _hg.addWidget(self.name_input, 0, 0,
                           Qt.AlignmentFlag.AlignVCenter)
-            # Badge overlaid top-right in the same cell
-            _hg.addWidget(runner_badge, 0, 0,
-                          Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+            # Badge overlaid top-right in the same cell. When the NW.js
+            # override is live the two badges share that corner in a row —
+            # runner first, NW.js second, reading left to right as "a Proton
+            # game, currently executed by NW.js". A container keeps the
+            # existing single-cell overlay geometry unchanged: name_input's
+            # 72px viewport margin was measured against one badge, and a second
+            # top-level grid widget in the same cell would stack rather than
+            # sit beside it.
+            # Built UNCONDITIONALLY, then shown or hidden. An earlier build
+            # only constructed it when the saved row had the flag, which meant
+            # toggling the checkbox in an open Edit dialog left a stale badge
+            # until save-and-reopen. Rebuilding this row on every toggle would
+            # mean tearing down a fixed grid cell; a visibility switch plus the
+            # matching viewport margin does the same job with one moving part.
+            if True:
+                _badge_box = QWidget()
+                _badge_box.setObjectName("transparentBg")
+                _bb = QHBoxLayout(_badge_box)
+                _bb.setContentsMargins(0, 0, 0, 0)
+                _bb.setSpacing(5)
+                _bb.addWidget(runner_badge)
+                _nw_badge = QLabel("NW.js")
+                self._nwjs_edit_badge = _nw_badge
+                _nw_badge.setStyleSheet(
+                    f"color: {'#0f766e' if _is_lt2 else '#5eead4'};"
+                    f"background: {'#ccfbf1' if _is_lt2 else '#0d2f33'};"
+                    f"border-radius: 5px; padding: 2px 9px;"
+                    f"font-size: 11px; font-weight: 700;"
+                )
+                _nw_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                _nw_badge.setToolTip(
+                    "Running through the NW.js runtime instead of Proton.\n"
+                    "The Proton settings still apply as the fallback: if the\n"
+                    "runtime is missing or the checkbox is cleared, this game\n"
+                    "launches under Proton with its prefix as normal.\n"
+                    "\n"
+                    "Toggle: Advanced \u25b8 Run through the NW.js runtime.")
+                _bb.addWidget(_nw_badge)
+                _nw_badge.setVisible(_show_nwjs_badge)
+                # Same height as the category badges they now share a row
+                # with (catBadge is fixed at 24), so the row reads as one strip.
+                for _b in (runner_badge, _nw_badge):
+                    _b.setFixedHeight(24)
+                    _b.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                # Placed in the runner row below, not over the name.
+                self._runner_badge_box = _badge_box
         else:
             ip.addWidget(self.name_input)
             ip.addStretch()
@@ -12308,32 +15806,65 @@ class GameDialog(_NAGODialog):
         ip.addStretch()
         ip.addWidget(stats_row)
 
-        # Rating + category badges — separator + combined row.
-        # StarRating (22 px) on the left; category badges right-aligned.
-        # Row always shown for saved games so the user can set/clear the rating.
-        if self.game and self.game.get("id"):
-            _cat_ids = db_get_game_categories(self.game["id"])
-            _all_cats = {c["id"]: c["name"] for c in db_get_categories()} if _cat_ids else {}
-            _sep = QFrame()
-            _sep.setFrameShape(QFrame.Shape.HLine)
-            _sep.setObjectName("dialogSep")
-            ip.addWidget(_sep)
-            _rating_cat_row = QWidget()
-            _rc_h = QHBoxLayout(_rating_cat_row)
-            _rc_h.setContentsMargins(0, 0, 0, 0)
-            _rc_h.setSpacing(6)
-            self._rating_widget = StarRating(self.game.get("rating") or 0, star_px=22)
-            _rc_h.addWidget(self._rating_widget)
-            _rc_h.addStretch()
-            for _cid in _cat_ids[:7]:
-                _cname = _all_cats.get(_cid)
-                if not _cname:
-                    continue
-                cat_badge = QLabel(_cname)
-                cat_badge.setObjectName("catBadge")
-                cat_badge.setFixedHeight(24)
-                _rc_h.addWidget(cat_badge)
-            ip.addWidget(_rating_cat_row)
+        # Runner row — separator + one strip at the bottom of the card.
+        #   Edit: category badges … │ runner badge (+ NW.js badge)
+        #   Add:  runner picker (+ NW.js pill)
+        # This row used to hold the star rating. The rating is set on the
+        # library card's hover stars instead — one control, not two. With
+        # Settings ▸ Show rating off there is deliberately no way to rate:
+        # off means "I don't use ratings". The Edit save passes the stored
+        # rating through untouched (see _save), so removing the widget can't
+        # zero it.
+        _sep = QFrame()
+        _sep.setFrameShape(QFrame.Shape.HLine)
+        _sep.setObjectName("dialogSep")
+        ip.addWidget(_sep)
+        _runner_row = QWidget()
+        _rr = QHBoxLayout(_runner_row)
+        _rr.setContentsMargins(0, 0, 0, 0)
+        _rr.setSpacing(6)
+        if self.game:
+            _cat_names = []
+            if self.game.get("id"):
+                _cat_ids = db_get_game_categories(self.game["id"])
+                _all_cats = {c["id"]: c["name"] for c in db_get_categories()} if _cat_ids else {}
+                _cat_names = [_all_cats[c] for c in _cat_ids[:7] if _all_cats.get(c)]
+            # Categories left, runner badges pinned right. The strip takes
+            # the row's spare width and does its own shrinking/eliding (and
+            # hover-expand) — see CategoryPillStrip.
+            if _cat_names:
+                _rr.addWidget(CategoryPillStrip(_cat_names), 1,
+                              Qt.AlignmentFlag.AlignVCenter)
+            else:
+                _rr.addStretch()
+            if _cat_names:
+                # Divider leads the runner group, so it stays next to the
+                # badges however many categories there are — and only appears
+                # when there is something on its other side.
+                _vsep = QFrame()
+                _vsep.setFrameShape(QFrame.Shape.VLine)
+                _vsep.setObjectName("dialogSepV")
+                _vsep.setFixedHeight(16)
+                _rr.addWidget(_vsep, 0, Qt.AlignmentFlag.AlignVCenter)
+                _rr.addSpacing(4)
+            # Fixed: the runner badges never give up width to categories
+            # (a crowded row used to squeeze "Proton" into "roton").
+            self._runner_badge_box.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                                 QSizePolicy.Policy.Fixed)
+            _rr.addWidget(self._runner_badge_box, 0, Qt.AlignmentFlag.AlignVCenter)
+            # Add-flow pill: never shown in Edit (_refresh_nwjs_pill gates it
+            # on `not self.game`) but parented here so it isn't a stray
+            # top-level widget. Edit's NW.js fact is the badge on the left.
+            _rr.addWidget(self._nwjs_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        else:
+            _rr.addWidget(_seg_frame, 1)
+            _rr.addWidget(self._nwjs_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+            if self._as_tool:
+                # Tool mode: runner locked to Proton, picker hidden above —
+                # drop the empty row and its separator with it.
+                _sep.setVisible(False)
+                _runner_row.setVisible(False)
+        ip.addWidget(_runner_row)
 
         right_col_v.addWidget(merged_card)
         info_h.addWidget(right_col)
@@ -12560,6 +16091,13 @@ class GameDialog(_NAGODialog):
             _r2_install_v.addLayout(_r2_install_row)
             _r2_exe_v.addWidget(_r2_install_widget)
             self._install_dir_widget = _r2_install_widget
+            # Destination for the NW.js checkbox — see _adopt_nwjs_checkbox.
+            # The exe/paths card is built once per flow (here for Add, in the
+            # Edit branch below), so the checkbox is constructed ONCE in the
+            # Advanced block and adopted into whichever card this flow made.
+            # Same pattern as vn_frame and _upscale_frame adopting into
+            # _compat_layout: one widget, one state, no cross-flow drift.
+            self._exe_card_layout = _r2_exe_v
             # Wine Prefix dropdown — tools only, replaces the install-folder
             # row above (nothing reads install_dir for a tool). Visible in
             # BOTH Browse and Install sub-modes, unlike install_dir which
@@ -12780,6 +16318,7 @@ class GameDialog(_NAGODialog):
             self._gog_install_dir_input = QLineEdit()
             self._gog_stack.addWidget(self._gog_browse_widget)
             _pgg_v.addWidget(self._gog_stack)
+
             self._src_stack.addWidget(_pg_gog)   # index 2
 
             self.steam_widget       = _pg_steam
@@ -12840,6 +16379,8 @@ class GameDialog(_NAGODialog):
                 _inst_wrap.setVisible(False)
             sv.addWidget(_inst_wrap)
             self._install_dir_widget = _inst_wrap
+            # Edit-flow destination for the NW.js checkbox (see the Add branch).
+            self._exe_card_layout = sv
             # Wine Prefix dropdown — Edit Tool only, added below the (hidden)
             # install-dir row in the same card, per the Add-flow's equivalent.
             if self._entity == "tool":
@@ -12971,7 +16512,12 @@ class GameDialog(_NAGODialog):
         )
         pv = QVBoxLayout(self.proton_frame)
         pv.setSpacing(10)
-        pv.addWidget(self._section_label("Proton / umu"))
+        # Title differs by entity — Tools only get "Proton/Wine" (this card
+        # now genuinely offers both runners for them); games keep the
+        # original "Proton / umu" unchanged. self._entity is already set by
+        # this point in __init__, so no forward-reference risk.
+        _proton_card_title = "Proton/Wine" if self._entity == "tool" else "Proton / umu"
+        pv.addWidget(self._section_label(_proton_card_title))
 
         # Browse/Install toggle now lives on the exe path card above (see
         # source_frame construction) — kept this comment as a pointer since
@@ -13004,10 +16550,15 @@ class GameDialog(_NAGODialog):
         self._run_in_prefix_btn.setFixedSize(36, 36)
         self._run_in_prefix_btn.clicked.connect(lambda: self._run_exe_in_prefix())
 
+        # show_wine: Tools only — Add-Tool flow (self._as_tool) or editing an
+        # existing tool (stored is_tool=1). The Settings default-Proton picker
+        # (separate ProtonComboBox instantiation) never passes this.
         self.proton_selector = ProtonComboBox(
             default_proton,
             extra_buttons=[self._winecfg_btn, self._winetricks_btn, self._run_in_prefix_btn],
             config=self.config,
+            compact_rescan=not self.game.get("id"),
+            show_wine=(self._as_tool or bool(self.game.get("is_tool"))),
         )
 
         pv.addWidget(self.proton_selector, 1)
@@ -13025,15 +16576,28 @@ class GameDialog(_NAGODialog):
             lambda: self._sync_winetricks_for_proton()
         )
 
-        # Disable Winetricks/Winecfg for unsaved games — they need a Wine install inside
-        # the prefix which requires umu to initialise it first.  Run in Prefix is allowed
-        # because it IS the tool used to set the prefix up before first launch.
+        # ── Add flow: hide all three prefix tools ─────────────────────────────
+        # Winecfg/Winetricks need an initialised prefix that doesn't exist yet,
+        # and Run in Prefix is fully superseded here by the exe card's
+        # Browse/Install toggle (same _run_exe_in_prefix engine, plus the
+        # Scale / Japanese-locale options, installer-vs-game classification and
+        # exe auto-fill). Tools and launchers now have the dedicated Tools flow,
+        # which was the original reason Run in Prefix lived on this row.
+        #
+        # HIDE, not disable: these are unavailable for the whole Add flow, not
+        # momentarily. A permanently greyed button reads as "try again later"
+        # and teaches nothing. The widgets are still constructed and kept alive
+        # (build-but-hide) because _run_exe_in_prefix falls back to
+        # `self._run_in_prefix_btn` for its running/Stop visual state.
+        # _sync_winetricks_for_proton only ever touches setEnabled(), never
+        # setVisible(), so it cannot un-hide these behind our back.
+        #
+        # Edit flow is untouched — that's where prefix maintenance lives
+        # (reinstall, repair, winetricks a saved tool's prefix).
         if not self.game.get("id"):
-            self._winetricks_btn.setEnabled(False)
-            self._winecfg_btn.setEnabled(False)
-            _tip = "Save the game, or use Run in Prefix, to create its prefix first"
-            self._winetricks_btn.setToolTip(_tip)
-            self._winecfg_btn.setToolTip(_tip)
+            for _b in (self._winecfg_btn, self._winetricks_btn, self._run_in_prefix_btn):
+                _b.setVisible(False)
+                _b.setEnabled(False)
         else:
             # Saved game: prefix exists, so apply the Proton-capability gate to winetricks.
             self._sync_winetricks_for_proton()
@@ -13071,9 +16635,17 @@ class GameDialog(_NAGODialog):
             "GNOME 48+:  uses gdctl.\n"
             "Silently skipped if the required tool is not found.\n"
             "\n"
-            "Applies to all game types (native, Proton, GOG) — flips the monitor at\n"
-            "the OS level regardless. For Proton/GOG also sets PROTON_ENABLE_WAYLAND=1\n"
-            "and PROTON_ENABLE_HDR=1 so the runtime emits HDR signals."
+            "Applies to all game types, Steam included — flips the monitor at the\n"
+            "OS level regardless of who starts the game. For Proton/GOG it also sets\n"
+            "PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1 so the runtime emits\n"
+            "HDR signals.\n"
+            "\n"
+            "STEAM ENTRIES: this switches the MONITOR only. NAGO hands the game to\n"
+            "Steam and cannot set the game\u2019s environment, so it cannot make the game\n"
+            "OUTPUT HDR. For that use the second HDR box, on the Advanced tab, which\n"
+            "generates a line to paste into Steam \u25b8 Properties \u25b8 Launch Options.\n"
+            "You normally want BOTH ticked: this one for the display, that one for\n"
+            "the game."
         )
         self._hdr_cb.setToolTip(self._hdr_tooltip_base)
 
@@ -13166,6 +16738,7 @@ class GameDialog(_NAGODialog):
             "Unchecked: existing MANGOHUD settings (or none) apply as normal.\n"
             "Requires MangoHud to be installed."
         )
+        self._mh_tooltip = self._mangohud_cb.toolTip()  # restored by _sync_mangohud_state
         if not shutil.which("mangohud"):
             self._mh_missing_pref = _mh_enabled
             self._mangohud_cb.setChecked(False)
@@ -13175,6 +16748,41 @@ class GameDialog(_NAGODialog):
                 "Install via your distro's package manager.\n"
                 "Then reopen this dialog."
             )
+
+        # ── FPS limit dropdown — sets MANGOHUD_CONFIG=fps_limit=N at launch.
+        # Per-launch env var, takes priority over MangoHud.conf, and doesn't
+        # touch the global config file at all. Only meaningful when MangoHud
+        # is actually loaded, so it's disabled whenever the checkbox above is
+        # unchecked (mirrors the upscale-model combo's enable-follows-checkbox
+        # pattern). This replaces manually cycling Shift+L+F1 in-game through
+        # a fixed fps_limit=... preset list in MangoHud.conf.
+        _FPS_LIMITS = [
+            (0,   "Unlimited"),
+            (30,  "30 FPS"),
+            (60,  "60 FPS"),
+            (90,  "90 FPS"),
+            (120, "120 FPS"),
+            (144, "144 FPS"),
+            (165, "165 FPS"),
+            (240, "240 FPS"),
+        ]
+        self._fps_limit_combo = NAGOComboBox()
+        self._fps_limit_combo.setObjectName("dlgCombo")
+        for _fv, _fl in _FPS_LIMITS:
+            self._fps_limit_combo.addItem(_fl, userData=_fv)
+        _saved_fps = int((self.game.get("fps_limit", 0) if self.game else 0) or 0)
+        for _i in range(self._fps_limit_combo.count()):
+            if self._fps_limit_combo.itemData(_i) == _saved_fps:
+                self._fps_limit_combo.setCurrentIndex(_i)
+                break
+        self._fps_limit_combo.setEnabled(_mh_enabled and self._mangohud_cb.isEnabled())
+        self._fps_limit_combo.setToolTip(
+            "Caps the frame rate via MangoHud for this game only.\n"
+            "Sent as MANGOHUD_CONFIG=fps_limit=N at launch — does not modify\n"
+            "your global MangoHud.conf. Only active while MangoHud is on above."
+        )
+        self._fps_tooltip = self._fps_limit_combo.toolTip()  # restored by _sync_mangohud_state
+        self._mangohud_cb.toggled.connect(self._fps_limit_combo.setEnabled)
 
         # ── Bottom cards row ─────────────────────────────────────────────
         # Edit: Display (+ Save Backups). Add: Proton/umu card instead —
@@ -13203,19 +16811,42 @@ class GameDialog(_NAGODialog):
         compat_layout.setContentsMargins(0, 8, 0, 0)
         compat_layout.setSpacing(14)
 
-        # Proton / umu card on Edit (unchanged). Add gets the Display card
-        # here instead — swapped with the General tab's Bottom cards row.
-        if self.game:
+        # Proton / umu card on Edit — but NOT for tools anymore. Tools get it
+        # relocated to General, right after the Browse card (store_exe_row),
+        # so the whole Compatibility tab can be disabled outright when System
+        # Wine is selected (see _sync_wine_toggle_state) instead of disabling
+        # a pile of individual checkboxes one at a time. Games are completely
+        # unchanged — same widget, same compat_layout placement as always;
+        # only where a TOOL's card lives is different.
+        if self.game and not (self._as_tool or self.game.get("is_tool")):
             compat_layout.addWidget(self._proton_row_widget, 0, Qt.AlignmentFlag.AlignTop)
+        elif self.game:
+            # store_exe_row is defined near the top of this method (Browse
+            # card's row) and is still in scope. insertWidget at its index+1
+            # rather than addWidget, so the card lands directly under it
+            # regardless of what's been added to general_layout since —
+            # addWidget here would tack it onto the very bottom, below
+            # Display/Save Backups, which is not "under Browse".
+            _browse_idx = general_layout.indexOf(store_exe_row)
+            general_layout.insertWidget(_browse_idx + 1, self._proton_row_widget,
+                                        0, Qt.AlignmentFlag.AlignTop)
+            # No _build_display_card call here — Display is already built
+            # unconditionally in General's card row (_cards_row) for any
+            # self.game, tools included. Calling it again here would build
+            # a second, orphaned Display card instance.
         else:
             self._build_display_card(compat_layout)
 
-        # Compatibility card and AI Upscaling card are appended below
+        # Compatibility card and the comet/rt-upscaler row are appended below
         # after they are constructed in the Advanced block (they need
         # widgets built there first). See _compat_layout ref below.
         self._compat_layout = compat_layout  # used below to adopt cards
 
         self._tabs.addTab(compat_page, "Compatibility")
+        # Captured for the System Wine tab-disable further down: computed here
+        # rather than hardcoded, so reordering the tabs later can't silently
+        # point the disable logic at the wrong one.
+        self._compat_tab_index = self._tabs.indexOf(compat_page)
 
         # ── Advanced tab page ──────────────────────────────────────────────
         advanced_page = QWidget()
@@ -13238,6 +16869,587 @@ class GameDialog(_NAGODialog):
         self._adv_steam_info_card.setVisible(False)
         adv_layout.addWidget(self._adv_steam_info_card)
 
+        # ── Steam Launch Options generator (Steam entries only) ───────────────
+        # Translators, not control panels. Nothing on these three cards changes
+        # how NAGO launches anything — every widget's only job is to compose
+        # the one-line string in the last card, which the user pastes into
+        # Steam > Properties > General > Launch Options.
+        #
+        # NAGO cannot inject into a Steam launch: the launch is
+        # `steam://rungameid/<appid>`, so Steam owns the process and there is
+        # nothing to attach an environment to. That is why the args/env/hooks
+        # cards are hidden for Steam. These give back the subset Steam itself
+        # can act on.
+        #
+        # INCLUSION RULE: a control appears only if Steam (or the wrapper named
+        # in the string) actually reads what it emits. Deliberately absent,
+        # with reasons, so nobody "restores" them later:
+        #   PROTONPATH               Steam picks the runner from its own
+        #                            compatibility dropdown; the var is ignored.
+        #   WINEPREFIX /
+        #   STEAM_COMPAT_DATA_PATH   Steam owns compatdata and sets these.
+        #   GAMEID / STORE /
+        #   PROTONFIXES_DISABLE      umu-only. Valve's Proton never reads them.
+        #   PROTON_VERB /
+        #   STEAM_COMPAT_LIBRARY_PATHS  set by Steam itself.
+        #   pre/post-launch hooks    no mechanism exists in a launch-options
+        #                            string.
+        # FSR4 Upgrade and OptiScaler were on this exclusion list until
+        # 06-09 on the belief that they emit WINEDLLOVERRIDES and need DLLs
+        # placed inside compatdata by hand. They do not: PROTON_FSR4_UPGRADE
+        # and PROTON_USE_OPTISCALER are read by the Proton build itself, which
+        # does the fetching and injecting. Confirmed by grep across installed
+        # builds (see the OptiScaler tooltip in the Proton/umu card): parsed by
+        # Proton-CachyOS and GE-Proton 11+, absent from GE-Proton 10-14,
+        # UMU-Proton and upstream Valve Proton. Select one of the two in
+        # Steam's compatibility dropdown and the launch-options route works.
+
+        def _so_card():
+            _f = QFrame()
+            _f.setObjectName("settingsSection")
+            _f.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            _v = QVBoxLayout(_f)
+            _v.setContentsMargins(0, 0, 0, 0)
+            _v.setSpacing(0)
+            return _f, _v
+
+        def _so_row():
+            _w = QWidget()
+            _w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+            _h = QHBoxLayout(_w)
+            _h.setContentsMargins(12, 10, 12, 10)
+            _h.setSpacing(10)
+            _h.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            return _w, _h
+
+        def _so_sep():
+            _f = QFrame()
+            _f.setFrameShape(QFrame.Shape.HLine)
+            _f.setObjectName("settingsSep")
+            _f.setFixedHeight(1)
+            return _f
+
+        def _so_lbl(text):
+            _l = self._section_label(text)
+            _l.setFixedWidth(100)
+            return _l
+
+        # Checkbox column widths, shared by every row across all three cards so
+        # the boxes line up vertically. NAGOCheckBox sizes itself to its label,
+        # so left to their own devices the columns stagger (measured: column 2
+        # at x=224 on the Sync row and x=219 on Runtime). Values are the widest
+        # natural width in each column — MangoHud 103, No Fsync 92, No NTsync
+        # 100 — so nothing is ever truncated by the pin.
+        _CB1, _CB2, _CB3 = 103, 92, 100
+
+        def _so_vsep(height=22):
+            # settingsVSep, NOT settingsSep: the horizontal rule pins
+            # max-height:1px, which collapses a vertical line to a 1x1 dot
+            # regardless of setFixedSize. The QSS clamps the other axis.
+            _c = QWidget()
+            _c.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+            _b = QHBoxLayout(_c)
+            _b.setContentsMargins(4, 0, 4, 0)
+            _b.setSpacing(0)
+            _f = QFrame()
+            _f.setFrameShape(QFrame.Shape.VLine)
+            _f.setObjectName("settingsVSep")
+            _f.setFixedWidth(1)
+            _f.setFixedHeight(height)
+            _b.addWidget(_f)
+            return _c
+
+        def _so_cb(label, width, tip=""):
+            _c = NAGOCheckBox(label)
+            _c.setPinnedWidth(width)
+            if tip:
+                _c.setToolTip(tip)
+            return _c
+
+        # ══ Card 1: Gamescope ═════════════════════════════════════════════════
+        # Its own card, and first, because it is the one control here that is
+        # NOT a Proton environment variable — it is a wrapper command that
+        # brackets %command%. Grouping it with the PROTON_* toggles implied a
+        # kinship that does not exist.
+        self._adv_steam_gs_frame, _gs_v = _so_card()
+        _so_gs_w_, _so_gs = _so_row()
+        # Spacing 6 for this row rather than the usual 10. At 80px fields and
+        # spacing 10 the row needs 550 of the 552 available, and a 2px margin is
+        # how this exact row ended up overflowing and having Qt shift its
+        # widgets earlier today. The 4px is added straight back after the
+        # section label so the first checkbox still lands at x=122 with every
+        # other first-column checkbox in these cards.
+        _so_gs.setSpacing(6)
+        _so_gs.addWidget(_so_lbl("Gamescope"))
+        _so_gs.addSpacing(4)
+        # Pinned to _CB2 (92), not _CB1 (103): this shifts the W field left from
+        # x=231 to x=220 so it lines up with MangoHud on the Display row below.
+        # "Enable" is 76px natural, so 92 still holds it comfortably, and the
+        # checkbox's own left edge is unaffected at x=122.
+        self._st_gamescope = _so_cb(
+            "Enable", _CB2,
+            "Wraps the command: gamescope -W <w> -H <h> -r <hz> -f -- %command%")
+        _so_gs.addWidget(self._st_gamescope)
+
+        # Resolution is BAKED IN, unlike NAGO's own launch path which re-reads
+        # it from the display every time. A launch-options string is static
+        # text — it cannot probe anything — so these three fields prefill from
+        # the current display once and are then the user's to edit. Without
+        # that, changing monitor would silently leave a wrong resolution
+        # pasted in Steam.
+        #
+        # The probe is LAZY (_prefill_steam_gs_res, called from _on_type_change
+        # once the cards are actually shown). Doing it during _build() cost a
+        # `kscreen-doctor -o` subprocess — on the UI thread, with a 3s timeout —
+        # every time ANY Add/Edit dialog was constructed, including native and
+        # Proton entries that never display these cards.
+        #
+        # 88px fields, which is the ceiling: the row costs 279 + 3W, so 88 lands
+        # at 543 of the 552 available and 90 would leave 3px — the margin that
+        # twice today let Qt compress this row and shift its widgets. A 4-digit
+        # value measures 36px and the dlgInput QSS adds 26 of padding and
+        # border, so 62 is the floor and 88 leaves 26 spare inside each field.
+        # The Display row's FPS dropdown is pinned to this same width and left
+        # edge, so changing it here means re-measuring _ST_FPS_INDENT below. Worth keeping an eye on — when this row also
+        # carried HDR and a trailing "Hz" label it came to 570, and Qt paid for
+        # the 18px overflow by compressing the spacing, which dragged the row's
+        # checkbox to x=104 while every other row sat at x=122.
+        def _st_num(val, width=88, tip=""):
+            _e = QLineEdit(str(val))
+            _e.setObjectName("dlgInput")
+            _e.setFixedWidth(width)
+            _e.setValidator(QIntValidator(1, 32767, self))
+            if tip:
+                _e.setToolTip(tip)
+            return _e
+
+        self._st_gs_prefilled = False
+        # "<w>x<h>@<r>" that the display probe last wrote into the three fields.
+        # Persisted in the blob; see _prefill_steam_gs_res for what it is for.
+        self._st_gs_probed = ""
+        self._st_gs_w = _st_num("", tip="gamescope -W (output width in physical pixels)")
+        self._st_gs_h = _st_num("", tip="gamescope -H (output height in physical pixels)")
+        self._st_gs_r = _st_num("", tip="gamescope -r (refresh rate in Hz)")
+        _so_gs.addWidget(self._st_gs_w)
+        # Fixed width, like every other element on these two rows. These
+        # separators are one glyph wide and their natural size is font-metric
+        # derived, so on a system whose font rasterises even a pixel differently
+        # every widget to their right shifts — and the Display row below shifts
+        # by a DIFFERENT amount, because it sits behind HDR rather than behind
+        # these. That is what broke the FPS dropdown's alignment: it measured
+        # exact here and 5px out on the user's machine.
+        _st_x = QLabel("\u00d7")
+        _st_x.setObjectName("fieldHintSm")
+        _st_x.setFixedWidth(13)
+        _st_x.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        _so_gs.addWidget(_st_x)
+        _so_gs.addWidget(self._st_gs_h)
+        # "@" ahead of the refresh rate instead of "Hz" after it: same meaning
+        # in 11px rather than 16, reads as 2560 × 1440 @ 144, and the field's
+        # own tooltip still spells out that it is -r in Hz.
+        _st_at = QLabel("@")
+        _st_at.setObjectName("fieldHintSm")
+        _st_at.setFixedWidth(13)
+        _st_at.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        _so_gs.addWidget(_st_at)
+        _so_gs.addWidget(self._st_gs_r)
+        _so_gs.addStretch(1)
+        _gs_v.addWidget(_so_gs_w_)
+        _gs_v.addWidget(_so_sep())
+
+        # MangoHud shares this card rather than the Proton one: it is a wrapper
+        # /overlay like gamescope, not a Proton compatibility flag. It also
+        # keeps the FPS combo beside its own checkbox — on a row of its own the
+        # combo filled 231px of 552 and read as an empty row.
+        _so_mh_w, _so_mh = _so_row()
+        # "Display", not "Overlay": the row stopped being only MangoHud when HDR
+        # moved here, and HDR is a colour/output property rather than an
+        # overlay. Reads naturally under the Gamescope row above it, which is
+        # the other half of how the game reaches the screen.
+        _so_mh.addWidget(_so_lbl("Display"))
+
+        # HDR is NOT gated on gamescope. It was, on the belief that gamescope's
+        # --hdr-enabled is the only thing that can put the display into HDR from
+        # a pasted string. That is wrong: a Proton build carrying the Wayland
+        # driver (Proton-CachyOS, TKG, GE with it enabled) reaches HDR directly
+        # through the compositor with PROTON_ENABLE_WAYLAND=1.
+        #
+        # The two routes need DIFFERENT and mutually exclusive variables, which
+        # is why _rebuild_steam_opts branches on the gamescope box rather than
+        # emitting one fixed set:
+        #   with gamescope     DXVK_HDR=1 + --hdr-enabled
+        #   without gamescope  PROTON_ENABLE_WAYLAND=1 PROTON_USE_WAYLAND=1
+        #                      PROTON_ENABLE_HDR=1 PROTON_USE_HDR=1
+        # Both sets are copied from build_umu_env's HDR branch so a Steam entry
+        # asks for HDR exactly the way a Proton entry does. ENABLE_HDR_WSI is
+        # NOT emitted at all: it belongs to the vk-hdr-layer, which is now only
+        # needed by NVIDIA users on drivers older than 595.58.03 — on anything
+        # current it is dead weight, and gamescope's own docs say the layer must
+        # not be used alongside it.
+        # Not pinned to a shared column: nothing to the right of it needs to
+        # line up (the next item is a separator), and at 103 this row comes to
+        # 551 of 552. Its LEFT edge still lands at 122 with every other
+        # first-column checkbox, which is the alignment that reads.
+        # Pinned, for the same reason as the separators above: MangoHud, the
+        # FPS label and the FPS dropdown all sit to the right of this checkbox,
+        # so its font-derived natural width was silently deciding their x.
+        self._st_hdr = _so_cb("HDR", 64)
+        self._st_hdr.setToolTip(
+            "Generates launch-option text for the GAME to output HDR. It does NOT\n"
+            "switch your monitor into HDR \u2014 that is the other HDR box, on the\n"
+            "Display card, which NAGO applies itself via kscreen-doctor/gdctl.\n"
+            "You normally want BOTH ticked.\n"
+            "\n"
+            "With Gamescope ticked:\n"
+            "  DXVK_HDR=1 + gamescope --hdr-enabled\n"
+            "  (gamescope owns the pipeline; PROTON_ENABLE_HDR would pull in\n"
+            "   the wine-wayland driver and conflict with it)\n"
+            "Without Gamescope (wine-wayland route):\n"
+            "  PROTON_ENABLE_WAYLAND=1 PROTON_USE_WAYLAND=1\n"
+            "  PROTON_ENABLE_HDR=1 PROTON_USE_HDR=1\n"
+            "PROTON_ENABLE_HDR does not bring the Wayland driver up by itself,\n"
+            "so both are required. Needs a Proton build with the driver\n"
+            "(GE, Proton-EM, TKG) and an HDR-capable compositor.\n"
+            "NVIDIA below driver 595.58.03 also needs the vk-hdr-layer and\n"
+            "ENABLE_HDR_WSI=1 — put that in the Env field if it applies.")
+        _so_mh.addWidget(self._st_hdr)
+        _so_mh.addWidget(_so_vsep())
+        # MangoHud sits at x=244 — deliberately not aligned with anything on the
+        # Gamescope row above. It was level with the first resolution field
+        # until 07-09; that alignment was dropped on request because it left the
+        # checkbox crowded against the separator.
+        _so_mh.addSpacing(29)
+
+        self._st_mangohud = _so_cb("MangoHud", 0, "Emits MANGOHUD=1")
+        _so_mh.addWidget(self._st_mangohud)
+
+        _st_fps_lbl = QLabel("FPS limit")
+        _st_fps_lbl.setObjectName("fieldHintSm")
+        # Puts the FPS dropdown directly beneath the Gamescope row's refresh
+        # field. Achieved with a FIXED label width rather than a spacer plus a
+        # naturally-sized label: the label's natural width is font-metric
+        # derived, so a spacer after it put the dropdown wherever the text
+        # happened to measure. With every element on both rows pinned, the
+        # dropdown's x is arithmetic and identical on any system.
+        # 79, paired with the 29px spacer before MangoHud above: the two are a
+        # seesaw. Every element on this row is pinned, so moving MangoHud right
+        # by N pushes the dropdown right by N unless this label loses the same
+        # N. Change one without the other and the dropdown stops lining up with
+        # the refresh field on the Gamescope row. "FPS limit" measures 61, so
+        # there is ~21px of headroom here for a wider font.
+        #
+        # 82 rather than the 79 the arithmetic gives: offscreen this puts the
+        # dropdown 3px RIGHT of the refresh field, but on the user's display
+        # (2560x1440, 1.25 fractional scaling) the two land level. The residual
+        # is not reproducible here — every element on both rows is pinned, so
+        # the layout is identical on paper — which points at fractional-scale
+        # rounding of the two rows' device positions. Empirical, and correct for
+        # the machine this is built for; if it ever looks 3px right on some
+        # other setup, this constant is the one to move.
+        _st_fps_lbl.setFixedWidth(82)
+        _st_fps_lbl.setAlignment(Qt.AlignmentFlag.AlignRight
+                                 | Qt.AlignmentFlag.AlignVCenter)
+        _so_mh.addWidget(_st_fps_lbl)
+        self._st_fps_combo = NAGOComboBox()
+        self._st_fps_combo.setObjectName("dlgCombo")
+        for _fl, _fv in (("Off", 0), ("30", 30), ("60", 60), ("72", 72),
+                         ("90", 90), ("120", 120), ("144", 144), ("165", 165), ("240", 240)):
+            self._st_fps_combo.addItem(_fl, userData=_fv)
+        # Matches the resolution fields above it, not the other combos on this
+        # card: the alignment is the point. Widest entry is "240" (~27px) and
+        # the dlgCombo chrome adds ~55, so 88 clears it.
+        self._st_fps_combo.setFixedWidth(88)
+        self._st_fps_combo.setToolTip(
+            "Emits MANGOHUD_CONFIG=read_cfg,fps_limit=N. Requires MangoHud\n"
+            "ticked — the config var does nothing on its own.\n"
+            "read_cfg is not optional: MangoHud honours it only as the first\n"
+            "parameter, and without it MANGOHUD_CONFIG replaces your config\n"
+            "file rather than adding to it.")
+        _so_mh.addWidget(self._st_fps_combo)
+        _so_mh.addStretch(1)
+        _gs_v.addWidget(_so_mh_w)
+        self._adv_steam_gs_frame.setVisible(False)
+        adv_layout.addWidget(self._adv_steam_gs_frame)
+
+        # ══ Card 2: Proton Compatibility ══════════════════════════════════════
+        # TWO rows, not one. Six checkboxes on a single row was tried and
+        # reverted: inside this dialog they measure 534px total (Inter 14), and
+        # with the smallest sane spacing of 6 the row needs 588 against the 552
+        # available — the dialog is width-locked at 620 + shadow. Qt does not
+        # refuse an overflowing row, it overlaps the widgets (measured x
+        # positions 12, 103, 193 for 92px-wide boxes), so it LOOKS like it fits
+        # until you notice the collisions.
+        #
+        # Do not re-measure this with standalone NAGOCheckBox instances: a
+        # checkbox that has never been parented into the styled dialog reports
+        # Sans Serif at the default size and sums to 483, understating the real
+        # figure by 51px. Measure the widgets in the dialog.
+        self._adv_steam_proton_frame, _pc_v = _so_card()
+
+        # ONE row, and the only row in these cards WITHOUT a section label.
+        # Deliberate: measured in-dialog, the dropdown plus four checkboxes plus
+        # a 100px label overruns the 552 available (the dialog is width-locked
+        # at 620 + shadow). Do not "restore" the label without splitting the row
+        # again. wined3d used to sit here and was dropped — rare enough that
+        # PROTON_USE_WINED3D=1 in the Env field below covers it.
+        _so_sync_w, _so_sync = _so_row()
+        # Spacing 6, not the usual 10: at 10 the row measured 549 of 552, and a
+        # 3px margin is how the Gamescope row ended up overflowing and having
+        # its widgets shifted by Qt earlier today. At 6 it sits at 533.
+        _so_sync.setSpacing(6)
+
+        # Dropdown, not a checkbox, and first in the row. On the Proton builds
+        # that carry ntsync it is OPT-IN (PROTON_USE_NTSYNC=1 turns it on,
+        # PROTON_NO_NTSYNC=1 forces it off), so a lone "No NTsync" box could
+        # only ever disable something already disabled. NAGO's own card offers
+        # just the disable because NAGO pins its own runners; Steam's runner is
+        # whatever the user picked in Steam, so both directions are meaningful.
+        #
+        # "Force off" emits BOTH vars. Not redundancy: the usual way to enable
+        # ntsync is exporting PROTON_USE_NTSYNC=1 from a shell profile, and
+        # Steam inherits the shell it was started from — so a leftover USE=1
+        # can re-enable it straight after NO=1 asked for it off, depending on
+        # which name the build checks.
+        self._st_ntsync_combo = NAGOComboBox()
+        self._st_ntsync_combo.setObjectName("dlgCombo")
+        for _lbl_t, _val in (("ntsync auto", ""), ("ntsync on", "on"),
+                             ("ntsync off", "off")):
+            self._st_ntsync_combo.addItem(_lbl_t, userData=_val)
+        self._st_ntsync_combo.setFixedWidth(138)
+        self._st_ntsync_combo.setToolTip(
+            "auto — emit nothing, let the selected Proton decide.\n"
+            "on   — PROTON_USE_NTSYNC=1 (needs a 6.14+ or patched kernel and\n"
+            "       a Proton build carrying the ntsync patches).\n"
+            "off  — PROTON_NO_NTSYNC=1 and PROTON_USE_NTSYNC=0.")
+        _so_sync.addWidget(self._st_ntsync_combo)
+        # Breathing room between the dropdown and the checkbox group — the row's
+        # base spacing is 6, so this makes the divide 14 while the boxes stay 6
+        # apart from each other. Paid for out of the row's 19px of slack, not
+        # out of the combo: its natural size hint is 137 against the 138 it is
+        # pinned at, so there is nothing to reclaim there.
+        _so_sync.addSpacing(8)
+
+        self._st_no_esync = _so_cb("No Esync", 0, "Emits PROTON_NO_ESYNC=1")
+        self._st_no_fsync = _so_cb("No Fsync", 0, "Emits PROTON_NO_FSYNC=1")
+        self._st_wow64 = _so_cb(
+            "wow64", 0,
+            "Emits PROTON_USE_WOW64=1 — new wow64 path for 32-bit games.")
+        self._st_jp_locale = _so_cb("JP locale", 0)
+        # HOST_LC_ALL, not LC_ALL or a bare LANG. Modern Proton starts Wine
+        # with LC_ALL=C, which swallows a LANG set in launch options;
+        # HOST_LC_ALL is the documented way to have Proton set the locale
+        # itself. LANG rides along for the non-Wine side of the container.
+        self._st_jp_locale.setToolTip(
+            "Emits HOST_LC_ALL=ja_JP.UTF-8 and LANG=ja_JP.UTF-8.\n"
+            "HOST_LC_ALL is required: current Proton starts Wine with\n"
+            "LC_ALL=C, which ignores a bare LANG set in launch options.\n"
+            "The ja_JP.UTF-8 locale must exist on the host.")
+
+        for _w in (self._st_no_esync, self._st_no_fsync,
+                   self._st_wow64, self._st_jp_locale):
+            _so_sync.addWidget(_w)
+        _so_sync.addStretch(1)
+        _pc_v.addWidget(_so_sync_w)
+        _pc_v.addWidget(_so_sep())
+
+        # ── Upscaling ─────────────────────────────────────────────────────────
+        # Both of these are handled by the Proton build itself when it sees the
+        # variable — nothing has to be staged in the prefix first — so they
+        # travel in a launch-options string exactly like the sync flags above.
+        # Needs Proton-CachyOS or GE-Proton 11+ selected as the game's
+        # compatibility tool in Steam; the vars are inert on anything else.
+        #
+        # COMBOS, not the checkbox+combo pair the Proton/umu card uses for the
+        # same two settings. Measured: checkbox + version combo + separator +
+        # checkbox + DLL combo needs 571 of the 552 available, and the DLL combo
+        # cannot be trimmed to fit — "dbghelp.dll" needs 133px and anything less
+        # clips the name. Folding the enable into the combo as an "Off" entry
+        # removes both checkboxes and lands at 522 with 30px spare. It also
+        # reads better: the value IS the enable, so there is no way to leave a
+        # ticked box pointing at nothing.
+        _so_up_w, _so_up = _so_row()
+        _so_up.addWidget(_so_lbl("Upscaling"))
+
+        _st_fsr4_lbl = QLabel("FSR4")
+        _st_fsr4_lbl.setObjectName("fieldHintSm")
+        _so_up.addWidget(_st_fsr4_lbl)
+        self._st_fsr4_combo = NAGOComboBox()
+        self._st_fsr4_combo.setObjectName("dlgCombo")
+        self._st_fsr4_combo.addItem("Off", userData="")
+        # "Auto" emits PROTON_FSR4_UPGRADE=1, which is the variable's original
+        # boolean form — Proton-CachyOS's docs state the version may be supplied
+        # as a value ("4.0.1") *instead of* 1, and that 1 fetches the latest
+        # known-good DLL. Worth preferring: recent builds restrict the pinned
+        # versions they will download (4.0.0 and 4.1.1 at the time of writing),
+        # and AMD has delisted several of the 4.0.x DLLs from its symbol server,
+        # so a specific version can simply fail to fetch where Auto succeeds.
+        self._st_fsr4_combo.addItem("Auto", userData="1")
+        # Same version list as the Proton/umu card's _FSR4_VERSIONS, newest
+        # first, so the two cards offer identical choices.
+        for _fv in ("4.1.0", "4.0.3", "4.0.2", "4.0.1", "4.0.0"):
+            self._st_fsr4_combo.addItem(_fv, userData=_fv)
+        self._st_fsr4_combo.setFixedWidth(91)
+        self._st_fsr4_combo.setToolTip(
+            "Auto — PROTON_FSR4_UPGRADE=1, fetches the latest known-good DLL.\n"
+            "A version — PROTON_FSR4_UPGRADE=<version>, pins that DLL instead.\n"
+            "Upgrades FSR 3.1+ games to FSR 4. No effect on FSR 1/2, and may\n"
+            "break games that already implement FSR 4 natively.")
+        _so_up.addWidget(self._st_fsr4_combo)
+
+        _so_up.addWidget(_so_vsep())
+
+        _st_opti_lbl = QLabel("OptiScaler")
+        _st_opti_lbl.setObjectName("fieldHintSm")
+        _so_up.addWidget(_st_opti_lbl)
+        self._st_opti_combo = NAGOComboBox()
+        self._st_opti_combo.setObjectName("dlgCombo")
+        self._st_opti_combo.addItem("Off", userData="")
+        # "Auto" emits PROTON_USE_OPTISCALER=1 and NO name, leaving protonfixes
+        # on its own default — upscalers.py reads
+        # env.get('PROTON_OPTISCALER_NAME', 'dxgi.dll'), so omitting the name is
+        # not "no hijack", it is dxgi.dll chosen by the thing that knows which
+        # symlinks it installed.
+        #
+        # Prefer it here. The Proton/umu card can grey out names the prefix
+        # doesn't have (_optiscaler_names_in_prefix) and warn when the game
+        # folder shadows one; this card can do NEITHER, because a Steam entry
+        # has no prefix path for NAGO to read and Steam owns compatdata. Naming
+        # a symlink the installed package didn't ship fails silently — no error,
+        # no log line, OptiScaler simply never loads — so an explicit name is a
+        # guess here in a way it is not over there.
+        self._st_opti_combo.addItem("Auto", userData="auto")
+        for _dll in OPTISCALER_DLL_NAMES:
+            self._st_opti_combo.addItem(_dll, userData=_dll)
+        # 133, not less: that is the widest entry ("dbghelp.dll", 78px of text)
+        # plus the 55px of arrow and padding the dlgCombo style adds.
+        self._st_opti_combo.setFixedWidth(133)
+        self._st_opti_combo.setToolTip(
+            "Auto — PROTON_USE_OPTISCALER=1 only. protonfixes then uses its own\n"
+            "       default of dxgi.dll. Start here.\n"
+            "A name — also emits PROTON_OPTISCALER_NAME=<dll>, overriding it.\n"
+            "Redirects in-game upscaler calls (DLSS/XeSS/FSR); pulls DLSS and\n"
+            "XeSS into the prefix (~300 MB).\n"
+            "Only pick a name if dxgi.dll is shadowed by a dxgi.dll shipped in\n"
+            "the game's own folder — that one wins on DLL search order and\n"
+            "OptiScaler never initialises. A name whose symlink the installed\n"
+            "package doesn't have fails silently the same way, and unlike the\n"
+            "Proton card this one cannot check: a Steam entry has no prefix\n"
+            "path for NAGO to read.")
+        _so_up.addWidget(self._st_opti_combo)
+        _so_up.addStretch(1)
+        _pc_v.addWidget(_so_up_w)
+
+        self._adv_steam_proton_frame.setVisible(False)
+        adv_layout.addWidget(self._adv_steam_proton_frame)
+
+        # ══ Card 3: the generated line ════════════════════════════════════════
+        self._adv_steam_opts_frame, _sog = _so_card()
+
+        _so_head_w, _so_head = _so_row()
+        _so_title = QLabel(
+            "Builds a line to paste into Steam \u2192 Properties \u2192 Launch "
+            "Options. Changes nothing in NAGO.")
+        _so_title.setObjectName("asiLabel")
+        _so_title.setWordWrap(True)
+        _so_head.addWidget(_so_title, 1)
+        _sog.addWidget(_so_head_w)
+        _sog.addWidget(_so_sep())
+
+        _so_env_w, _so_env = _so_row()
+        _so_env.addWidget(_so_lbl("Env"))
+        self._st_env_input = QLineEdit()
+        self._st_env_input.setObjectName("dlgInputMono")
+        self._st_env_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps")
+        self._st_env_input.setToolTip(
+            "Extra VAR=value pairs, space separated. Emitted after the\n"
+            "generated vars, so a duplicate here wins.")
+        _so_env.addWidget(self._st_env_input, 1)
+        _sog.addWidget(_so_env_w)
+        _sog.addWidget(_so_sep())
+
+        _so_arg_w, _so_arg = _so_row()
+        _so_arg.addWidget(_so_lbl("Args"))
+        self._st_args_input = QLineEdit()
+        self._st_args_input.setObjectName("dlgInputMono")
+        self._st_args_input.setPlaceholderText("e.g. -novid +exec user.cfg")
+        self._st_args_input.setToolTip(
+            "Appended after %command%, so the game receives them as argv.")
+        _so_arg.addWidget(self._st_args_input, 1)
+        _sog.addWidget(_so_arg_w)
+        _sog.addWidget(_so_sep())
+
+        _so_out_w, _so_out = _so_row()
+        _so_out.setAlignment(Qt.AlignmentFlag.AlignTop)
+        _so_out_w.setSizePolicy(QSizePolicy.Policy.Preferred,
+                                QSizePolicy.Policy.Expanding)
+        _so_out.addWidget(_so_lbl("Result"))
+        # Read-only, two rows tall so a long string stays readable — but the
+        # CONTENT is a single logical line with no newline in it. The wrap is
+        # WidgetWidth (visual only), so both the copy button and a manual
+        # Ctrl+A/Ctrl+C hand Steam exactly one line, which is all its Launch
+        # Options field accepts.
+        self._st_output = QTextEdit()
+        self._st_output.setObjectName("dlgInputMono")
+        self._st_output.setReadOnly(True)
+        self._st_output.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        self._st_output.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._st_output.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # NOT setFixedHeight: the box takes whatever height the Advanced page
+        # has spare, so raising EDIT_STEAM_H shows more of a long line rather
+        # than more empty space under the cards. 56 stays as the floor (two
+        # rows), which is what it was pinned at.
+        self._st_output.setMinimumHeight(56)
+        self._st_output.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                      QSizePolicy.Policy.Expanding)
+        self._st_output.setToolTip(
+            "One line. Paste into Steam \u2192 Properties \u2192 General \u2192 Launch Options.")
+        _so_out.addWidget(self._st_output, 1)
+        self._st_copy_btn = QPushButton()
+        self._st_copy_btn.setIcon(ph_icon("copy", 22))
+        self._st_copy_btn.setObjectName("secondary")
+        self._st_copy_btn.setFixedWidth(52)
+        self._st_copy_btn.setToolTip(self._STEAM_OPTS_COPY_TIP)
+        self._st_copy_btn.clicked.connect(self._on_steam_opts_copy)
+        _so_out.addWidget(self._st_copy_btn, 0, Qt.AlignmentFlag.AlignTop)
+        _sog.addWidget(_so_out_w)
+
+        self._adv_steam_opts_frame.setVisible(False)
+        # Stretch 1: this card absorbs the Advanced page's spare height, so the
+        # Result box gets it instead of the trailing addStretch() at the end of
+        # the page. Hidden widgets are skipped by QBoxLayout, so non-Steam
+        # entries are unaffected — for them this card never participates.
+        self._adv_steam_opts_frame.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                                 QSizePolicy.Policy.Expanding)
+        adv_layout.addWidget(self._adv_steam_opts_frame, 1)
+
+        # Every frame the three cards live in, for the one visibility switch.
+        self._steam_opts_cards = (self._adv_steam_gs_frame,
+                                  self._adv_steam_proton_frame,
+                                  self._adv_steam_opts_frame)
+
+        # Restore saved state, then wire every control to the regenerator.
+        self._load_steam_opts_state(
+            (self.game or {}).get("steam_opts", "") if self.game else "")
+        for _w in (self._st_no_esync, self._st_no_fsync,
+                   self._st_wow64, self._st_jp_locale,
+                   self._st_mangohud, self._st_gamescope, self._st_hdr):
+            _w.toggled.connect(self._rebuild_steam_opts)
+        for _c in (self._st_fps_combo, self._st_ntsync_combo,
+                   self._st_fsr4_combo, self._st_opti_combo):
+            _c.currentIndexChanged.connect(self._rebuild_steam_opts)
+        for _w in (self._st_gs_w, self._st_gs_h, self._st_gs_r,
+                   self._st_env_input, self._st_args_input):
+            _w.textChanged.connect(self._rebuild_steam_opts)
+        # Gate the two dependent controls in the UI as well as in the emitter.
+        # _rebuild_steam_opts already refuses to emit HDR without gamescope and
+        # a fps_limit without MangoHud; without these the widgets would still
+        # look tickable, which is the "it saved so it must have applied"
+        # failure this whole card exists to avoid.
+        self._st_fps_combo.setEnabled(self._st_mangohud.isChecked())
+        self._st_mangohud.toggled.connect(self._st_fps_combo.setEnabled)
+
+        self._rebuild_steam_opts()
+
         # Card: Launch Arguments — appended to the game's executable as argv
         args_frame = QFrame()
         args_frame.setObjectName("settingsSection")
@@ -13249,6 +17461,51 @@ class GameDialog(_NAGODialog):
         self.launch_args_input.setPlaceholderText("e.g. -windowed -novid -skipintro")
         self.launch_args_input.setToolTip("Appended to the game's executable as command-line arguments.\nIgnored for Steam-type games (Steam manages launch options itself).")
         af.addWidget(self.launch_args_input)
+
+        # NW.js override checkbox. Lives on this card because that is what it
+        # is — a launch option, not a runner. Single construction site (the
+        # Advanced tab is built once for both Add and Edit), unlike the exe
+        # card which is built separately per flow.
+        #
+        # Shown only when the folder beside the exe actually has the MV/MZ
+        # layout, so it never appears on a game it cannot apply to. Add ticks
+        # it from the detection prompt; this is how you change your mind later,
+        # or tick it on an entry added before the feature existed.
+        self._use_nwjs_cb = NAGOCheckBox("Run through the NW.js runtime")
+        self._use_nwjs_cb.setChecked(bool((self.game or {}).get("use_nwjs", 0)))
+        self._use_nwjs_cb.setToolTip(
+            "RPG Maker MV/MZ games are NW.js apps, so a Windows-only build can\n"
+            "run on a Linux NW.js runtime — no Wine prefix, and markedly faster.\n"
+            "\n"
+            "exe_path is unchanged — this only redirects what gets executed. If\n"
+            "the runtime is missing or cleared, the game falls back to Proton on\n"
+            "its own, prefix and all — nothing to fix.\n"
+            "\n"
+            "Runtime path: Settings \u25b8 Integrations.\n"
+            "MangoHud is unavailable while this is on (it hangs NW.js).\n"
+            "Roughly one game in five fails on case-sensitive asset paths; untick\n"
+            "this if the game shows a black screen or 'Failed to load: img/...'.")
+        self._use_nwjs_cb.toggled.connect(lambda _c: self._refresh_nwjs_pill())
+        # Compatibility tab tracks this box — see _sync_wine_toggle_state.
+        # getattr because _sync_wine_toggle_state is assigned further down in
+        # _build than this card; the connection fires only on user interaction,
+        # long after both exist.
+        self._use_nwjs_cb.toggled.connect(
+            lambda _c: (getattr(self, "_sync_wine_toggle_state", lambda: None)()))
+        # Re-home rt-upscaler too: this box hides the Compatibility tab, so the
+        # card must be on Advanced before that happens or it goes with it.
+        self._use_nwjs_cb.toggled.connect(lambda _c: self._sync_upscale_home_current())
+        # MangoHud can't run inside NW.js — grey it out with the box.
+        self._use_nwjs_cb.toggled.connect(lambda _c: self._sync_mangohud_state())
+        # NOT added to this card. Constructed here because the Advanced block
+        # is the one place built for both flows, then adopted onto the exe/paths
+        # card at the end — it belongs beside the executable it redirects, not
+        # with the launch arguments, which it does not touch (the user's args
+        # are passed through to NW.js unchanged).
+        if getattr(self, "_exe_card_layout", None) is not None:
+            self._exe_card_layout.addWidget(self._use_nwjs_cb)
+        else:
+            af.addWidget(self._use_nwjs_cb)  # fallback: no paths card in this flow
         adv_layout.addWidget(args_frame)
         self._adv_args_frame = args_frame
 
@@ -13299,9 +17556,9 @@ class GameDialog(_NAGODialog):
         self._adv_hooks_frame = hooks_frame
 
         # Card: Game Store Page — direct URL to the game's store/product page
-        # (Steam, GOG, itch.io, Ren'Py page, …). Auto-filled once at game-add
-        # for Steam games from the AppID; always editable here. Shown for ALL
-        # game types — deliberately not part of the is_steam hide group.
+        # (GOG, itch.io, Ren'Py page, …). HIDDEN for Steam: that URL is a pure
+        # function of the appid and is computed in GameCard's context menu
+        # instead, so there is nothing here for a Steam entry to hold.
         store_frame = QFrame()
         store_frame.setObjectName("settingsSection")
         sf = QVBoxLayout(store_frame)
@@ -13395,18 +17652,20 @@ class GameDialog(_NAGODialog):
         self._use_gstreamer_cb = NAGOCheckBox("Force GStreamer")
         self._use_gstreamer_cb.setChecked(_vd_saved == "winegstreamer")
         self._use_gstreamer_cb.setToolTip(
-            "Sets PROTON_MEDIA_USE_GST=1 — use winegstreamer instead of the default winedmo backend.\n"
-            "Useful for games with video that worked in Proton 9 but broke in Proton 10+."
+            "Sets PROTON_MEDIA_FORCE_GST=1 — use winegstreamer instead of the default winedmo backend.\n"
+            "Useful for games with video that worked in Proton 9 but broke in Proton 10+.\n\n"
+            "Confirmed present only on Proton-CachyOS builds — GE-Proton and\n"
+            "UMU-Proton have no equivalent, so this has no effect there."
         )
-        self._use_wined3d_cb = NAGOCheckBox("Use wined3d")
+        self._use_wined3d_cb = NAGOCheckBox("wined3d")
         self._use_wined3d_cb.setChecked(_wined3d_active)
         self._use_wined3d_cb.setToolTip("Sets PROTON_USE_WINED3D=1 — use OpenGL-based wined3d\ninstead of Vulkan/DXVK for d3d11/d3d10")
 
-        self._use_wow64_cb = NAGOCheckBox("Use wow64")
+        self._use_wow64_cb = NAGOCheckBox("wow64")
         self._use_wow64_cb.setChecked(_wow64_active)
         self._use_wow64_cb.setToolTip("Sets PROTON_USE_WOW64=1 — enables wow64 for running\n32-bit games on 64-bit Wine")
 
-        self._use_wayland_cb = NAGOCheckBox("Use Wayland")
+        self._use_wayland_cb = NAGOCheckBox("Wayland")
         self._use_wayland_cb.setChecked(_wayland_active)
         self._use_wayland_cb.setToolTip("Sets PROTON_ENABLE_WAYLAND=1 — use the native Wayland backend\ninstead of X11/XWayland")
         # Remember the user's intended Wayland state. When AI upscaling is enabled it
@@ -13436,9 +17695,25 @@ class GameDialog(_NAGODialog):
         self._vn_jp_locale_cb.setChecked(_jp_active)
         self._vn_jp_locale_cb.setToolTip("Appends LANG=ja_JP.UTF-8  HOST_LC_ALL=ja_JP.UTF-8  LANGUAGE=ja_JP\nto environment at launch")
 
+        # The "*" legacy marker was removed 02-09-2026. It was added on the
+        # strength of Valve's proton_11.0 README (which does list
+        # PROTON_NO_ESYNC among the obsoleted options), but that README only
+        # describes UPSTREAM Proton. Hardware grep of the actual installed
+        # Proton-CachyOS script shows it fully live:
+        #     check_environment("PROTON_NO_ESYNC", "noesync")   → compat flag
+        #     if "noesync" in compat_config: env["WINEESYNC"] = "0"
+        # GE-Proton parses it too (grep-confirmed in an earlier session). So on
+        # every runner NAGO actually targets the option works, and an asterisk
+        # reading "this does nothing" was actively misleading. Do not re-add it
+        # without re-grepping the runner in question.
         self._no_esync_cb = NAGOCheckBox("No esync")
         self._no_esync_cb.setChecked(_no_esync)
-        self._no_esync_cb.setToolTip("Sets PROTON_NO_ESYNC=1 — disable eventfd-based in-process synchronization.\nTry if games hang or crash on launch.")
+        self._no_esync_cb.setToolTip(
+            "Sets PROTON_NO_ESYNC=1 — disable eventfd-based in-process synchronization.\n"
+            "Try if games hang or crash on launch.\n\n"
+            "Live on GE-Proton and Proton-CachyOS, which both parse it and force\n"
+            "WINEESYNC=0. Upstream Valve Proton obsoleted it in 11.0 and ignores it\n"
+            "there — inert, never harmful, so it is always safe to leave set.")
 
         self._no_fsync_cb = NAGOCheckBox("No fsync")
         self._no_fsync_cb.setChecked(_no_fsync)
@@ -13446,7 +17721,12 @@ class GameDialog(_NAGODialog):
 
         self._no_ntsync_cb = NAGOCheckBox("No ntsync")
         self._no_ntsync_cb.setChecked(_no_ntsync)
-        self._no_ntsync_cb.setToolTip("Sets PROTON_NO_NTSYNC=1 and PROTON_USE_NTSYNC=0 — disable\nntsync. Two vars because GE-Proton versions disagree on which\none they read.")
+        self._no_ntsync_cb.setToolTip(
+            "Sets PROTON_NO_NTSYNC=1 and PROTON_USE_NTSYNC=0 — disable ntsync.\n"
+            "Two vars because GE-Proton versions genuinely disagree on which one\n"
+            "they read (10-9 reads USE, 10-10+ reads NO; each ignores the other).\n\n"
+            "No effect on Proton-CachyOS, which doesn't implement the toggle\n"
+            "under either name.")
 
         _crow(2, self._no_ntsync_cb, self._no_esync_cb, self._no_fsync_cb, self._vn_jp_locale_cb)
 
@@ -13514,10 +17794,28 @@ class GameDialog(_NAGODialog):
         _dpi_row_h.addWidget(QLabel("Tool UI Scale"))
         _dpi_row_h.addWidget(self._tool_dpi_combo)
         _dpi_row_h.addStretch()
-        _grid.addWidget(_dpi_row, 3, 0)
+        # Separator above the row — same #dialogSepFlush style used elsewhere
+        # in this dialog. Built and hidden together with _dpi_row itself
+        # (not left unconditional): this card is shared with games, and an
+        # unconditional divider would dangle above nothing once _dpi_row is
+        # hidden for a game, which is exactly the "touch games" this session
+        # has been careful to avoid.
+        _dpi_sep = QFrame()
+        _dpi_sep.setFrameShape(QFrame.Shape.HLine)
+        _dpi_sep.setObjectName("dialogSepFlush")
+        _dpi_sep.setFixedHeight(1)
+        pv.addWidget(_dpi_sep)
+        self._tool_dpi_sep = _dpi_sep
+        # Lives at the end of the Proton/umu card (pv, defined at its
+        # construction ~line 13876) rather than in this Compatibility grid —
+        # DPI is a property of the Wine/Proton prefix the card already picks,
+        # so it reads as belonging there. `pv` is still valid here: nothing
+        # between its definition and this point reassigns the name.
+        pv.addWidget(_dpi_row)
         self._tool_dpi_row = _dpi_row
         if self._entity != "tool":
             _dpi_row.hide()
+            _dpi_sep.hide()
 
         vf.addWidget(_compat_grid)
 
@@ -13525,7 +17823,7 @@ class GameDialog(_NAGODialog):
         self._adv_vn_frame = vn_frame
 
         # ── Card: In-Game Upscaling (FSR4 / OptiScaler) ──────────────────
-        # Proton/GOG only — same visibility gating as the AI Upscaling card.
+        # Proton/GOG only — same visibility gating as the rt-upscaler card.
         self._ingame_upscale_frame = QFrame()
         self._ingame_upscale_frame.setObjectName("settingsSection")
         _iu_v = QVBoxLayout(self._ingame_upscale_frame)
@@ -13588,17 +17886,25 @@ class GameDialog(_NAGODialog):
         _saved_opti = (self.game.get("optiscaler_dll", "") if self.game else "") or ""
         self._opti_cb = NAGOCheckBox("OptiScaler")
         self._opti_cb.setChecked(bool(_saved_opti))
+        # Runner requirement corrected 02-09-2026. The old text said
+        # "Requires Proton-CachyOS"; a grep across every installed build showed
+        # PROTON_USE_OPTISCALER parsed by Proton-CachyOS (both variants) AND by
+        # GE-Proton 11-6, whose utilities.py also passes PROTON_OPTISCALER_NAME
+        # and WINE_OPTISCALER_NAME through. GE-Proton 10-14 and UMU-Proton have
+        # no hits at all, so it is a version boundary within GE, not a distro.
         self._opti_cb.setToolTip(
             "Injects OptiScaler to redirect in-game upscaler calls (DLSS/XeSS/FSR).\n"
-            "Requires Proton-CachyOS — will have no effect on other Proton builds.\n"
-            "Combine with FSR4 Upgrade to use FSR 4 via OptiScaler."
+            "Requires Proton-CachyOS or GE-Proton 11+ — no effect on older GE,\n"
+            "UMU-Proton or upstream Valve Proton.\n"
+            "Combine with FSR4 Upgrade to use FSR 4 via OptiScaler.\n\n"
+            "Enabling this also pulls DLSS and XeSS into the prefix (~300 MB),\n"
+            "since OptiScaler's job is translating between them."
         )
         _iu_row.addWidget(self._opti_cb)
 
-        _OPTI_DLLS = ["dxgi.dll", "d3d12.dll", "dbghelp.dll"]
         self._opti_dll_combo = NAGOComboBox()
         self._opti_dll_combo.setObjectName("dlgCombo")
-        for _dll in _OPTI_DLLS:
+        for _dll in OPTISCALER_DLL_NAMES:
             self._opti_dll_combo.addItem(_dll, userData=_dll)
         _opti_dll_val = _saved_opti if _saved_opti else "dxgi.dll"
         for _i in range(self._opti_dll_combo.count()):
@@ -13609,35 +17915,57 @@ class GameDialog(_NAGODialog):
         _iu_row.addWidget(self._opti_dll_combo, 1)
         _iu_v.addLayout(_iu_row)
 
+        # Shadow warning — hidden unless _refresh_opti_dll_states() finds a
+        # same-named DLL sitting next to the game exe. Word-wrapped: the path
+        # is not shown but the message can still exceed one line at narrow
+        # dialog widths.
+        self._opti_warn_lbl = QLabel("")
+        self._opti_warn_lbl.setObjectName("fieldHint")
+        self._opti_warn_lbl.setWordWrap(True)
+        self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
+        self._opti_warn_lbl.setVisible(False)
+        _iu_v.addWidget(self._opti_warn_lbl)
+
         self._fsr4_cb.toggled.connect(self._fsr4_combo.setEnabled)
         self._fsr4_cb.toggled.connect(self._on_fsr4_toggled)
         self._fsr_scan_done: bool = False  # guard: scan runs once per exe path
         self._opti_cb.toggled.connect(self._opti_dll_combo.setEnabled)
+        self._opti_cb.toggled.connect(self._refresh_opti_dll_states)
+        self._opti_dll_combo.currentIndexChanged.connect(
+            lambda _i: self._refresh_opti_dll_states())
 
         # Scan once on dialog open if FSR4 was already saved for this game.
         if self.game and self._fsr4_cb.isChecked():
             QTimer.singleShot(0, self._run_fsr_scan)
+        # Availability greying + shadow check. Deferred like the FSR scan: both
+        # read self.game/exe_path, and _on_type_change fires during Edit init
+        # and would otherwise race this.
+        if self.game:
+            QTimer.singleShot(0, self._refresh_opti_dll_states)
 
         self._compat_layout.addWidget(self._ingame_upscale_frame)
         self._upscale_frame = QFrame()
         self._upscale_frame.setObjectName("settingsSection")
+        # Both cards on this row are Preferred-width so the row splits between
+        # them; rt-upscaler no longer spans the dialog on its own.
+        self._upscale_frame.setSizePolicy(QSizePolicy.Policy.Preferred,
+                                          QSizePolicy.Policy.Minimum)
         _upscale_v = QVBoxLayout(self._upscale_frame)
         _upscale_v.setSpacing(8)
-        _upscale_v.addWidget(self._section_label("AI Upscaling"))
+        _upscale_v.addWidget(self._section_label("Real-Time Upscaler"))
 
         _upscale_row = QHBoxLayout()
-        _upscale_row.setSpacing(12)
+        _upscale_row.setSpacing(10)
         _upscale_row.setContentsMargins(0, 0, 0, 0)
 
         _upscale_enabled = bool(self.game.get("upscale_enabled", 0) if self.game else 0)
-        self._upscale_cb = NAGOCheckBox("Enable AI upscaling")
+        self._upscale_cb = NAGOCheckBox("rt-upscaler")
         self._upscale_cb.setChecked(_upscale_enabled)
         self._upscale_cb.setToolTip(
             "Launches linux-rt-upscaler alongside this game.\n"
             "Requires 'upscale' command to be installed (pip install linux-rt-upscaler).\n"
             "For Proton/GOG games, PROTON_ENABLE_WAYLAND=0 is injected automatically.")
         _upscale_row.addWidget(self._upscale_cb)
-        _upscale_row.addSpacing(16)
 
         _UPSCALE_MODELS = [
             ("veryfast", "veryfast — fastest, lowest quality"),
@@ -13652,6 +17980,15 @@ class GameDialog(_NAGODialog):
         ]
         self._upscale_model_combo = NAGOComboBox()
         self._upscale_model_combo.setObjectName("dlgCombo")
+        # The closed combo would otherwise demand the width of its longest item
+        # ("veryfast — fastest, lowest quality", 290px), which does not fit now
+        # that this card shares a row with the comet card. NAGO's combo popup
+        # sizes itself from its contents independently of the closed control,
+        # so narrowing the box loses nothing — the full label is still readable
+        # when open, and the selected text elides only in the narrowest case.
+        self._upscale_model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._upscale_model_combo.setMinimumContentsLength(12)
         for _mv, _ml in _UPSCALE_MODELS:
             self._upscale_model_combo.addItem(_ml, userData=_mv)
         _saved_model = (self.game.get("upscale_model", "fast") if self.game else "fast") or "fast"
@@ -13668,12 +18005,176 @@ class GameDialog(_NAGODialog):
         self._upscale_cb.toggled.connect(lambda _=False: self._sync_upscale_conflicts())
         _upscale_v.addLayout(_upscale_row)
 
-        self._compat_layout.addWidget(self._upscale_frame)
+        # ── comet card — sits LEFT of rt-upscaler on the same row ─────────────
+        # GOG-only: comet is the Galaxy Communication Service, so it is
+        # meaningless for native/Proton/Steam/VN entries and for Tools. Unlike
+        # its previous home inside the GOG source page, this card is NOT
+        # type-scoped by its container, so visibility is set explicitly here
+        # AND in _on_type_change — that handler fires during Edit init and
+        # overrides construction-time state, so both sites are required.
+        self._comet_frame = QFrame()
+        self._comet_frame.setObjectName("settingsSection")
+        # Fixed width: this card holds one title and one checkbox, so it takes
+        # only what that content needs and hands the rest of the row to the
+        # upscaler card, whose model combo is the width-hungry control.
+        self._comet_frame.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                        QSizePolicy.Policy.Minimum)
+        _comet_v = QVBoxLayout(self._comet_frame)
+        _comet_v.setSpacing(8)
+        _comet_v.addWidget(self._section_label("Networking"))
+        self.use_comet_chk = NAGOCheckBox("Use Comet")
+        self.use_comet_chk.setChecked(bool((self.game or {}).get("use_comet", 0)))
+        self.use_comet_chk.setToolTip(
+            "comet is an open-source replacement for GOG Galaxy's\n"
+            "Communication Service. GOG games built on the Galaxy SDK expect\n"
+            "that service to be listening locally; without it they fall back to\n"
+            "LAN-only multiplayer and cannot record achievements.\n"
+            "\n"
+            "NAGO starts comet just before this game launches and it shuts\n"
+            "itself down once the game exits.\n"
+            "\n"
+            "Enables: online lobbies (hosting and joining), achievements,\n"
+            "statistics, leaderboards and friend presence.\n"
+            "\n"
+            "Requires comet installed and a GOG sign-in under\n"
+            "Settings > Integrations. If either is missing the game still\n"
+            "launches — only the online features are unavailable.")
+        _comet_v.addWidget(self.use_comet_chk)
+        _comet_v.addStretch()
+
+        _cards_row = QHBoxLayout()
+        _cards_row.setContentsMargins(0, 0, 0, 0)
+        _cards_row.setSpacing(12)
+        _cards_row.addWidget(self._comet_frame, 0)
+        _cards_row.addWidget(self._upscale_frame, 1)
+        self._compat_layout.addLayout(_cards_row)
+        # Handles for _sync_upscale_home(): the rt-upscaler card moves to the
+        # Advanced tab for Native entries, so the Compatibility tab can be
+        # hidden there (everything else on it — the Proton row, JP locale, the
+        # in-game upscaler and comet — is Proton/GOG-only, leaving this card
+        # alone in an otherwise empty tab).
+        #
+        # ONE widget that gets re-parented, never a second instance. A cloned
+        # card would need bidirectional sync on the checkbox, the model combo,
+        # _sync_upscale_conflicts and the enable-follows-checkbox rule, each a
+        # place the two could silently diverge — and the comment above
+        # _build_display_card records that a duplicated card was already tried
+        # once and produced an orphan whose controls did nothing.
+        #
+        # The index is captured rather than assumed: putting the card back has
+        # to restore comet-then-upscaler, and a bare addWidget on the way back
+        # would swap them on the second runner switch.
+        self._upscale_cards_row = _cards_row
+        self._upscale_row_index = 1
         _tool = self._entity == "tool"
+        self._comet_frame.setVisible(cur == "gog" and not _tool)
         self._upscale_frame.setVisible(cur != "steam" and not _tool)
         self._ingame_upscale_frame.setVisible(cur in ("proton", "gog") and not _tool)
         self._compat_layout.addStretch()
 
+        # ── System Wine: disable the Proton-only toggles it can't honour ──────
+        # Upscaling is already hidden for every Tool regardless of runner (see
+        # _upscale_frame above), so it needs no handling here. HDR, FSR4, and
+        # esync/fsync/ntsync are NOT tool-gated — they're ordinary Compatibility
+        # toggles a Tool row carries the same as a game — so without this they'd
+        # sit checkable-but-inert once Wine is picked (disable+tooltip was the
+        # chosen treatment over hiding or leaving them silently active).
+        # Original tooltips are saved once so re-selecting a real Proton build
+        # restores them exactly, rather than leaving the Wine-explanation text
+        # stuck on a control that's usable again.
+        self._wine_gated_toggles = [
+            (self._hdr_cb,       self._hdr_cb.toolTip()),
+            (self._no_esync_cb,  self._no_esync_cb.toolTip()),
+            (self._no_fsync_cb,  self._no_fsync_cb.toolTip()),
+            (self._no_ntsync_cb, self._no_ntsync_cb.toolTip()),
+            (self._fsr4_cb,      self._fsr4_cb.toolTip()),
+        ]
+        _WINE_TOOLTIP = ("Not available under System Wine — this only applies to "
+                         "the Proton runtime.")
+
+        def _sync_wine_toggle_state():
+            _is_wine = self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL
+            for _cb, _orig_tip in self._wine_gated_toggles:
+                _cb.setEnabled(not _is_wine)
+                _cb.setToolTip(_WINE_TOOLTIP if _is_wine else _orig_tip)
+            # fsr4_combo has its own enablement rule (tied to _fsr4_cb.isChecked())
+            # that a blanket setEnabled(not _is_wine) would fight the next time
+            # fsr4_cb toggles — so let its own handler own it, and only override
+            # to force-disable under Wine.
+            if _is_wine:
+                self._fsr4_combo.setEnabled(False)
+            else:
+                self._fsr4_combo.setEnabled(self._fsr4_cb.isChecked())
+
+            # Whole-tab HIDE, tools only for the Wine half of this condition.
+            # Games can never reach _is_wine=True (the sentinel is structurally
+            # unreachable for them — see ProtonComboBox's show_wine gating), so
+            # that half is a no-op for games even though the check runs
+            # unconditionally. Everything left on Compatibility for a tool,
+            # after the card moved out above, is genuinely Proton-only
+            # (confirmed by reading every addWidget on that tab) — nothing
+            # runner-agnostic gets caught by this. Advanced is deliberately
+            # NOT touched: Launch Arguments/Hooks/Env Vars there apply to any
+            # runner and would be a real regression to hide.
+            #
+            # Also folds in the PRE-EXISTING steam-type hide (previously a
+            # separate, independent setTabVisible(1, not is_steam) call inside
+            # _on_type_change) — that call ran AFTER this one during dialog
+            # construction and unconditionally overwrote the Wine-based hide
+            # back to visible=True for any non-Steam type, which is exactly
+            # why a Tool saved with System Wine showed Compatibility again on
+            # reopen until the combo was touched by hand. Computed fresh here
+            # from type_combo rather than trusting a stale is_steam captured
+            # elsewhere, so whichever handler fires last always sees both
+            # conditions rather than clobbering the other's decision.
+            #
+            # setTabVisible, not setTabEnabled — greying it out still left it
+            # clickable-but-dead in the tab bar; hiding removes it outright.
+            # Confirmed (offscreen): hiding the CURRENTLY ACTIVE tab auto-moves
+            # currentIndex to the next one rather than leaving a blank view, so
+            # no explicit setCurrentIndex is needed here even if the user is
+            # sitting on Compatibility at the moment Wine gets picked.
+            _idx = getattr(self, "_compat_tab_index", -1)
+            if _idx >= 0:
+                _is_steam = (hasattr(self, "type_combo")
+                            and self.type_combo.currentData() == "steam")
+                # NW.js is the third hide condition, alongside Steam and System
+                # Wine, and folded into this same function for the reason the
+                # comment above gives: whichever handler fires last has to see
+                # every condition, or it clobbers another's decision.
+                #
+                # Safe to hide only because declining the runtime-unavailable
+                # dialog UNTICKS the flag — so the tab reappears at exactly the
+                # moment Proton becomes the thing actually running the game.
+                # These settings are never hidden while they are in use.
+                _is_nwjs = (hasattr(self, "_use_nwjs_cb")
+                            and self._use_nwjs_cb.isChecked())
+                # Native is the fourth hide condition. Safe only because the
+                # rt-upscaler card moves to Advanced for native (see
+                # _sync_upscale_home) — it was the one thing on this tab a
+                # native entry could use. Everything else here is Wine/Proton
+                # runtime configuration that cannot apply.
+                #
+                # The Display card is NOT at risk: in the Edit flow it is built
+                # into General's card row, not this tab, and the Add flow hides
+                # both Compatibility and Advanced outright.
+                _is_native = (hasattr(self, "type_combo")
+                              and self.type_combo.currentData() == "native")
+                self._tabs.setTabVisible(_idx, not _is_wine and not _is_steam
+                                               and not _is_nwjs and not _is_native)
+
+        self._sync_wine_toggle_state = _sync_wine_toggle_state
+        self.proton_selector.combo.currentIndexChanged.connect(
+            lambda _idx: self._sync_wine_toggle_state())
+        # Run once now — an existing Tool already saved with Wine selected must
+        # open with these correctly disabled, not just after the next change.
+        self._sync_wine_toggle_state()
+
+        # Destination for the rt-upscaler card on Native entries. Captured
+        # before the stretch so _sync_upscale_home can insert ahead of it —
+        # appending after a stretch would pin the card to the bottom of the
+        # tab with all the empty space above it.
+        self._adv_layout = adv_layout
         adv_layout.addStretch()
         self._tabs.addTab(advanced_page, "Advanced")
 
@@ -13819,6 +18320,11 @@ class GameDialog(_NAGODialog):
         v.addWidget(self._hdr_cb)
         v.addWidget(self._gamescope_cb)
         v.addWidget(self._mangohud_cb)
+        _fps_row = QHBoxLayout()
+        _fps_row.setContentsMargins(20, 0, 0, 0)  # indent under MangoHud checkbox
+        _fps_row.setSpacing(0)
+        _fps_row.addWidget(self._fps_limit_combo)
+        v.addLayout(_fps_row)
         v.addStretch()
 
         _is_steam = (self.game.get("game_type") if self.game else None) == "steam"
@@ -13851,47 +18357,92 @@ class GameDialog(_NAGODialog):
         title_row.setSpacing(8)
         title_row.addWidget(self._section_label("Save Backups"))
         title_row.addStretch()
-        self._bk_use_ludusavi_cb = NAGOCheckBox("Use Ludusavi")
-        self._bk_use_ludusavi_cb.setChecked(bool(self.game.get("use_ludusavi", 1)))
-        self._bk_use_ludusavi_cb.setToolTip(
-            "On: detect saves with Ludusavi, fall back to manual paths.\n"
-            "Off: skip detection and use this game's manual paths directly."
-        )
-        title_row.addWidget(self._bk_use_ludusavi_cb)
-        self._bk_auto_cb = NAGOCheckBox("Auto-backup")
-        self._bk_auto_cb.setChecked(bool(self.game.get("auto_backup", 0)))
-        self._bk_auto_cb.setToolTip("Automatically back up saves when the game exits.")
-        title_row.addWidget(self._bk_auto_cb)
+        # Ludusavi availability reads as state, not as an event, so it lives in
+        # a pill rather than consuming the status line (which the busy text
+        # needs). Hidden while ludusavi is present — the normal case.
+        self._bk_lud_pill = QLabel("")
+        self._bk_lud_pill.setObjectName("settingsPill")
+        self._bk_lud_pill.hide()
+        title_row.addWidget(self._bk_lud_pill)
         v.addLayout(title_row)
-        v.addStretch()
 
-        # Manual / Auto backup status labels, plus the busy/prompt status —
-        # all on one shared row. _bk_status is hidden while idle, so the manual
-        # label sits at the left as before; when busy it shows here (and the
-        # idle labels hide via _bk_show_status) instead of crowding the title row.
-        info_row = QHBoxLayout()
-        info_row.setSpacing(12)
         # Count cache for the backup card: root-path str -> version count. Filled
         # async by _bk_kick_count (via `backups --api`, the authoritative source)
         # and invalidated after a backup, so the card doesn't spawn a ludusavi
         # subprocess on every refresh.
         self._bk_counts: dict = {}
+        # Full version lists from the same `backups --api` call that feeds the
+        # count label, keyed (title, root). The restore flow reuses these
+        # instead of issuing an identical query seconds later. Cleared wherever
+        # _bk_counts is cleared, so they never outlive their validity.
+        self._bk_versions: dict = {}
         self._bk_count_workers: dict = {}
-        self._bk_status = QLabel("")
-        self._bk_status.setObjectName("bkInfo")
-        self._bk_status.hide()
+
+        # Manual / on-exit backup state as two stat tiles. Deliberately the same
+        # two QLabel objects as before (_bk_manual_lbl / _bk_auto_lbl) so
+        # _bk_flash, _bk_show_status and _refresh_backup_card keep writing to
+        # the widgets they already know — only the framing around them changed.
         self._bk_manual_lbl = QLabel("")
         self._bk_manual_lbl.setObjectName("bkInfo")
-        self._bk_manual_lbl.hide()
         self._bk_auto_lbl = QLabel("")
         self._bk_auto_lbl.setObjectName("bkInfo")
-        self._bk_auto_lbl.hide()
-        info_row.addWidget(self._bk_status)
-        info_row.addWidget(self._bk_manual_lbl)
-        info_row.addStretch()
-        info_row.addWidget(self._bk_auto_lbl)
-        v.addLayout(info_row)
-        v.addStretch()
+        # Timestamps get their own line. Measured: count + date on one line is
+        # 169px against a 156px tile at the 409px card width — it clips. The
+        # tile is caption / value / timestamp, which is how the mockup drew it
+        # anyway, and it keeps both readable instead of eliding one.
+        self._bk_manual_sub = QLabel("")
+        self._bk_manual_sub.setObjectName("fieldHint")
+        self._bk_auto_sub = QLabel("")
+        self._bk_auto_sub.setObjectName("fieldHint")
+
+        def _bk_tile(caption: str, value_lbl: QLabel, sub_lbl: QLabel) -> QFrame:
+            t = QFrame()
+            # Same frame style as the Playtime / Last session stats in the
+            # header: filled background, 6px radius, no border. Reusing
+            # #statWidget rather than #settingsSection keeps these reading as
+            # stats instead of as nested cards.
+            t.setObjectName("statWidget")
+            t.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            tv = QVBoxLayout(t)
+            tv.setContentsMargins(10, 7, 10, 8)
+            tv.setSpacing(1)
+            cap = QLabel(caption)
+            cap.setObjectName("fieldHint")
+            tv.addWidget(cap)
+            tv.addWidget(value_lbl)
+            tv.addWidget(sub_lbl)
+            return t
+
+        # Tiles and busy-status are two pages of one stack rather than two
+        # widgets that show/hide. Hiding the 59px tiles row to reveal a 20px
+        # status label collapsed the card 195 -> 158 mid-backup and threw the
+        # button row 37px up the dialog. A plain QStackedWidget sizes to its
+        # tallest page, so the slot holds its geometry and only the content
+        # swaps. (Deliberately NOT _AdaptiveStack — that sizes to the current
+        # page, which is exactly the jump being fixed.)
+        self._bk_state_stack = QStackedWidget()
+        self._bk_state_stack.setObjectName("bkStateStack")
+
+        self._bk_tiles_row = QWidget()
+        _tiles = QHBoxLayout(self._bk_tiles_row)
+        _tiles.setContentsMargins(0, 0, 0, 0)
+        _tiles.setSpacing(8)
+        _tiles.addWidget(_bk_tile("Manual", self._bk_manual_lbl,
+                                  self._bk_manual_sub), 1)
+        _tiles.addWidget(_bk_tile("On exit", self._bk_auto_lbl,
+                                  self._bk_auto_sub), 1)
+        self._bk_state_stack.addWidget(self._bk_tiles_row)
+
+        # Busy/prompt status — page 2 of the stack.
+        self._bk_status = QLabel("")
+        self._bk_status.setObjectName("bkInfo")
+        self._bk_status.setWordWrap(True)
+        self._bk_status.setAlignment(Qt.AlignmentFlag.AlignLeft
+                                     | Qt.AlignmentFlag.AlignVCenter)
+        self._bk_state_stack.addWidget(self._bk_status)
+
+        self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
+        v.addWidget(self._bk_state_stack)
 
         # Title-match picker (hidden until needed)
         gt = (self.game.get("game_type") or "").strip()
@@ -13902,27 +18453,73 @@ class GameDialog(_NAGODialog):
         else:
             _bk_tip = "Backs up save files found in your Linux home directories."
 
-        # Buttons row
+        # ── Toggles ──────────────────────────────────────────────────────────
+        # Off the title row: three elements competing for one line is what made
+        # the header cramped. The detail lives in tooltips — the subtitle under
+        # each box read as noise once the labels were made self-explanatory.
+        # No divider above these: the layout spacing already separates state
+        # (tiles) from settings (toggles) without spending a rule on it.
+        # Both toggles share one row. The labels are short because two full
+        # sentences don't fit 377px side by side — the detail moved into the
+        # tooltips. Left-packed at natural width rather than stretched into
+        # equal halves: NAGOCheckBox toggles on a click anywhere in its own
+        # rect, so padding them out would create a wide dead zone that flips
+        # the box.
+        _cb_row = QHBoxLayout()
+        _cb_row.setContentsMargins(0, 0, 0, 0)
+        _cb_row.setSpacing(0)
+
+        self._bk_use_ludusavi_cb = NAGOCheckBox("Use Ludusavi")
+        self._bk_use_ludusavi_cb.setChecked(bool(self.game.get("use_ludusavi", 1)))
+        self._bk_use_ludusavi_cb.setToolTip(
+            "On: detect saves with Ludusavi, fall back to manual paths.\n"
+            "Off: skip detection and use this game's manual paths directly."
+        )
+        _cb_row.addWidget(self._bk_use_ludusavi_cb)
+        _cb_row.addSpacing(24)
+
+        self._bk_auto_cb = NAGOCheckBox("Back up on exit")
+        self._bk_auto_cb.setChecked(bool(self.game.get("auto_backup", 0)))
+        self._bk_auto_cb.setToolTip(
+            "Back up saves automatically when the game exits.\n"
+            "Runs silently, no prompt."
+        )
+        _cb_row.addWidget(self._bk_auto_cb)
+        _cb_row.addStretch()
+        v.addLayout(_cb_row)
+
+        # Buttons row — three labelled buttons sharing the row in equal thirds.
+        # Their natural sizeHints total more than the ~377px available inside a
+        # 409px card, so each is added with stretch 1 (equal share, allowed to
+        # shrink) and the QSS horizontal padding is overridden to a compact
+        # value. Measured against fontMetrics so no label clips at that width.
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
+        btn_row.setSpacing(6)
+        _BK_BTN_CSS = "padding-left: 8px; padding-right: 8px;"
         self._bk_backup_btn = QPushButton("  Back up")
         self._bk_backup_btn.setIcon(ph_icon("floppy-disk", 18))
         self._bk_backup_btn.setIconSize(QSize(18, 18))
-        self._bk_backup_btn.setObjectName("secondary")
+        self._bk_backup_btn.setObjectName("primary")
+        self._bk_backup_btn.setStyleSheet(_BK_BTN_CSS)
+        self._bk_backup_btn.setMinimumWidth(0)
         self._bk_backup_btn.setToolTip(_bk_tip)
         self._bk_backup_btn.clicked.connect(self._on_backup_now)
         self._bk_restore_btn = QPushButton("  Restore…")
         self._bk_restore_btn.setIcon(ph_icon("arrows-counter-clockwise", 18))
         self._bk_restore_btn.setIconSize(QSize(18, 18))
         self._bk_restore_btn.setObjectName("secondary")
+        self._bk_restore_btn.setStyleSheet(_BK_BTN_CSS)
+        self._bk_restore_btn.setMinimumWidth(0)
         self._bk_restore_btn.setToolTip("Restores save files from the most recent backup.")
         self._bk_restore_btn.clicked.connect(self._on_restore)
-        btn_row.addWidget(self._bk_backup_btn)
-        btn_row.addWidget(self._bk_restore_btn)
+        btn_row.addWidget(self._bk_backup_btn, 1)
+        btn_row.addWidget(self._bk_restore_btn, 1)
         self._bk_edit_paths_btn = QPushButton("  Save paths")
         self._bk_edit_paths_btn.setIcon(ph_icon("folder-simple", 18))
         self._bk_edit_paths_btn.setIconSize(QSize(18, 18))
         self._bk_edit_paths_btn.setObjectName("secondary")
+        self._bk_edit_paths_btn.setStyleSheet(_BK_BTN_CSS)
+        self._bk_edit_paths_btn.setMinimumWidth(0)
         self._bk_edit_paths_btn.setToolTip("Edit the manually selected save paths for this game.")
         self._bk_edit_paths_btn.clicked.connect(self._on_edit_manual_paths)
         # Re-run the card's visibility logic when Use Ludusavi is toggled, so the
@@ -13931,9 +18528,7 @@ class GameDialog(_NAGODialog):
         # setChecked above, so it never fires during construction. The manifest-
         # miss auto-disable rides the same toggled signal.
         self._bk_use_ludusavi_cb.toggled.connect(lambda _: self._refresh_backup_card())
-        self._bk_edit_paths_btn.hide()
-        btn_row.addWidget(self._bk_edit_paths_btn)
-        btn_row.addStretch()
+        btn_row.addWidget(self._bk_edit_paths_btn, 1)
         v.addLayout(btn_row)
 
         # Title-match picker (hidden until needed)
@@ -13970,6 +18565,15 @@ class GameDialog(_NAGODialog):
 
         self._bk_worker = None
         self._refresh_backup_card()
+        # A QStackedWidget sizes to its TALLEST page, so one long word-wrapped
+        # status message would permanently inflate the slot (measured 59 -> 80)
+        # and the card would never shrink back. Pin the slot to the tiles page,
+        # whose structure is fixed (caption + value + timestamp) and whose
+        # height therefore doesn't vary with the text it holds. Measured AFTER
+        # the refresh above, because an unpopulated tile hints 1px shorter than
+        # a populated one and pinning to that clips it. Derived from the widget
+        # rather than hardcoded, so it follows font and theme changes.
+        self._bk_state_stack.setFixedHeight(self._bk_tiles_row.sizeHint().height())
 
     def _bk_db_read(self) -> tuple:
         """Return (ludusavi_title, last_manual, backup_location, manual_summary,
@@ -14023,15 +18627,23 @@ class GameDialog(_NAGODialog):
     def _refresh_backup_card(self):
         installed = bool(LUDUSAVI_BIN.exists() or shutil.which("ludusavi"))
         if not installed:
-            self._bk_status.setText("Ludusavi not installed -- Settings -> Ludusavi")
-            self._bk_status.show()
-            self._bk_manual_lbl.hide()
-            self._bk_auto_lbl.hide()
+            # State, not an event — say it once in the header pill and let the
+            # status line carry the actionable part.
+            self._bk_lud_pill.setText("Not installed")
+            self._bk_lud_pill.setProperty("pillState", "warn")
+            self._bk_lud_pill.style().unpolish(self._bk_lud_pill)
+            self._bk_lud_pill.style().polish(self._bk_lud_pill)
+            self._bk_lud_pill.setFixedHeight(20)
+            self._bk_lud_pill.show()
+            self._bk_status.setText("Install Ludusavi from Settings to back up saves.")
+            self._bk_state_stack.setCurrentWidget(self._bk_status)
             self._bk_backup_btn.setEnabled(False)
             self._bk_restore_btn.setEnabled(False)
             if hasattr(self, "_bk_auto_cb"):
                 self._bk_auto_cb.setEnabled(False)
             return
+        self._bk_lud_pill.hide()
+        self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
         self._bk_backup_btn.setEnabled(True)
         if hasattr(self, "_bk_auto_cb"):
             self._bk_auto_cb.setEnabled(True)
@@ -14045,73 +18657,163 @@ class GameDialog(_NAGODialog):
             p = root / _ludusavi_sanitize_title(title)
             return p.is_dir() and (p / "mapping.yaml").exists()
 
-        manual_exists = bool(last_manual) and _folder_exists(LUDUSAVI_MANUAL_BACKUPS)
-        auto_exists   = bool(last_auto)   and _folder_exists(LUDUSAVI_AUTO_BACKUPS)
+        # Disk is the source of truth for "can restore". The DB timestamp
+        # (last_manual/last_auto) is only for the date label — and it isn't
+        # preserved across delete+reinstall, so gating the button on it wrongly
+        # greys out Restore when the backup folder is sitting right there.
+        manual_on_disk = _folder_exists(LUDUSAVI_MANUAL_BACKUPS)
+        auto_on_disk   = _folder_exists(LUDUSAVI_AUTO_BACKUPS)
+        manual_exists = bool(last_manual) and manual_on_disk
+        auto_exists   = bool(last_auto)   and auto_on_disk
 
-        # Hide operation status label, show info labels.
-        self._bk_status.hide()
+        # Idle state: the stack goes back to the tiles page. (.hide() on a
+        # page would leave the stack showing nothing at all.)
+        self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
+
+        # The tile caption already says "Manual", so the value line drops the
+        # prefix it used to carry — that width is what lets count + date share
+        # one line inside a ~188px tile. Per-version file/size still lives in
+        # the Restore picker, so this never grows with the backup count.
+        # Size rides the sub line beside the timestamp: both describe the LAST
+        # backup, so they belong together. The count on the value line spans all
+        # versions — keeping them on separate lines stops the size reading as if
+        # it covered every backup.
+        _m_size = self._bk_size_from_summary(manual_summary)
+        _a_size = self._bk_size_from_summary(auto_summary)
 
         if manual_exists:
-            # Card stays short: date + backup count only. Per-version file/size
-            # lives in the Restore picker now, so the line doesn't crop as the
-            # backup count grows.
-            _m = f"Last manual backup  ·  {last_manual}"
             _n = self._bk_counts.get(str(LUDUSAVI_MANUAL_BACKUPS))
-            if _n:
-                _m += f"  ·  {_n} backup{'s' if _n != 1 else ''}"
-            self._bk_manual_lbl.setText(_m)
+            self._bk_manual_lbl.setText(
+                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Backed up")
+            self._bk_manual_sub.setText(
+                f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
             self._bk_manual_lbl.show()
+            self._bk_manual_sub.show()
+            self._bk_kick_count(title, LUDUSAVI_MANUAL_BACKUPS)
+        elif manual_on_disk:
+            # Folder present but no stored date (e.g. after delete+reinstall):
+            # still restorable, so say so instead of blanking the tile.
+            _n = self._bk_counts.get(str(LUDUSAVI_MANUAL_BACKUPS))
+            self._bk_manual_lbl.setText(
+                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Available")
+            self._bk_manual_sub.setText("on disk")
+            self._bk_manual_lbl.show()
+            self._bk_manual_sub.show()
             self._bk_kick_count(title, LUDUSAVI_MANUAL_BACKUPS)
         elif last_manual:
-            self._bk_manual_lbl.setText("No backup on disk")
+            self._bk_manual_lbl.setText("No backup")
+            self._bk_manual_sub.setText("not on disk")
             self._bk_manual_lbl.show()
+            self._bk_manual_sub.show()
         else:
-            self._bk_manual_lbl.hide()
+            # Tiles are a fixed frame, so the empty state is a word, not a hide.
+            self._bk_manual_lbl.setText("None yet")
+            self._bk_manual_sub.setText("")
+            self._bk_manual_lbl.show()
+            self._bk_manual_sub.show()
 
         if auto_exists:
-            _a = f"Last auto-backup  ·  {last_auto}"
             _n = self._bk_counts.get(str(LUDUSAVI_AUTO_BACKUPS))
-            if _n:
-                _a += f"  ·  {_n} backup{'s' if _n != 1 else ''}"
-            self._bk_auto_lbl.setText(_a)
+            self._bk_auto_lbl.setText(
+                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Backed up")
+            self._bk_auto_sub.setText(
+                f"{last_auto}  ·  {_a_size}" if _a_size else last_auto)
             self._bk_auto_lbl.show()
+            self._bk_auto_sub.show()
+            self._bk_kick_count(title, LUDUSAVI_AUTO_BACKUPS)
+        elif auto_on_disk:
+            _n = self._bk_counts.get(str(LUDUSAVI_AUTO_BACKUPS))
+            self._bk_auto_lbl.setText(
+                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Available")
+            self._bk_auto_sub.setText("on disk")
+            self._bk_auto_lbl.show()
+            self._bk_auto_sub.show()
             self._bk_kick_count(title, LUDUSAVI_AUTO_BACKUPS)
         elif last_auto:
-            self._bk_auto_lbl.setText("No backup on disk")
+            self._bk_auto_lbl.setText("No backup")
+            self._bk_auto_sub.setText("not on disk")
             self._bk_auto_lbl.show()
+            self._bk_auto_sub.show()
         else:
-            self._bk_auto_lbl.hide()
+            self._bk_auto_lbl.setText("None yet")
+            self._bk_auto_sub.setText("")
+            self._bk_auto_lbl.show()
+            self._bk_auto_sub.show()
 
         # Restore only makes sense when at least one backup exists on disk.
         _manual_root = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title(
             (self.game.get("name") or "").strip()
         )
         _manual_raw_exists = _manual_root.is_dir() and any(_manual_root.iterdir())
-        self._bk_restore_btn.setEnabled(manual_exists or auto_exists or _manual_raw_exists)
+        self._bk_restore_btn.setEnabled(manual_on_disk or auto_on_disk or _manual_raw_exists)
 
-        # Show the manual-paths button when manual paths are actually in play:
-        # Show the manual-paths button when manual paths are in play:
-        # either some are stored, or Use Ludusavi is off (manual is then the
-        # only backup mode and needs paths). Hidden for a ludusavi-on game with
-        # no paths, where the manual picker is irrelevant.
+        # The manual-paths button stays in the row at all times and is disabled
+        # rather than hidden — showing/hiding it made the three-button row
+        # re-split its width underneath the user. It's live when manual paths
+        # are in play: either some are stored, or Use Ludusavi is off (manual
+        # is then the only backup mode and needs paths).
         if hasattr(self, "_bk_edit_paths_btn"):
             has_paths = bool(self._load_custom_paths())
             _lud_on = (self._bk_use_ludusavi_cb.isChecked()
                        if hasattr(self, "_bk_use_ludusavi_cb") else True)
-            if has_paths or not _lud_on:
-                self._bk_edit_paths_btn.setText("  Save paths")
+            _paths_live = has_paths or not _lud_on
+            self._bk_edit_paths_btn.setEnabled(_paths_live)
+            # The label is width-constrained (equal thirds), so it stays
+            # constant and the contextual wording lives in the tooltip.
+            if _paths_live:
                 self._bk_edit_paths_btn.setToolTip(
-                    "Edit the manually selected save paths for this game."
+                    "Edit this game's save paths." if has_paths
+                    else "Set this game's save paths."
                 )
-                self._bk_edit_paths_btn.show()
             else:
-                self._bk_edit_paths_btn.hide()
+                self._bk_edit_paths_btn.setToolTip(
+                    "Ludusavi is detecting saves for this game — "
+                    "turn it off to set paths manually."
+                )
 
         # Show manual backup status if last backup was manual
         if manual_summary and "manual" in (manual_summary or "").lower():
-            _m = f"Last manual backup (raw copy)  ·  {last_manual}"
-            self._bk_manual_lbl.setText(_m)
+            self._bk_manual_lbl.setText("Raw copy")
+            self._bk_manual_sub.setText(
+                f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
             self._bk_manual_lbl.show()
+            self._bk_manual_sub.show()
+
+        # A flash owns the manual tile until its timer expires, so re-assert it
+        # last — after every branch above has had its say. Without this, any
+        # refresh landing mid-flash reverts the tile to its idle text and the
+        # result message vanishes early no matter how long BK_FLASH_MS is.
+        # Guarded at the end rather than wrapped around each branch so future
+        # refresh paths can't reintroduce the clobber.
+        _ft = getattr(self, "_bk_flash_timer", None)
+        if _ft is not None and _ft.isActive():
+            self._bk_manual_lbl.setText(getattr(self, "_bk_flash_text", ""))
+            self._bk_manual_lbl.setStyleSheet(
+                f"color: {getattr(self, '_bk_flash_col', '')}; font-weight: 600;")
+            self._bk_manual_lbl.show()
+            self._bk_manual_sub.hide()
+
+    @staticmethod
+    def _bk_size_from_summary(summary: str) -> str:
+        """Extract a compact size from a stored backup summary.
+
+        Summaries are written as 'N file(s) (X.Y MB)' (plus ' — manual' for the
+        raw-copy path). Returns 'X.Y MB', rolling over to GB past 1024 so the
+        string can't outgrow the tile — '1234.5 MB' measures 175px against 164px
+        of room, where '1.2 GB' measures well under. Empty string when absent.
+        """
+        if not summary:
+            return ""
+        m = re.search(r"\(([\d.]+)\s*MB\)", summary)
+        if not m:
+            return ""
+        try:
+            mb = float(m.group(1))
+        except ValueError:
+            return ""
+        if mb >= 1024:
+            return f"{mb / 1024:.1f} GB"
+        return f"{mb:.1f} MB"
 
     def _bk_kick_count(self, title: str, root):
         """Fetch the version count for one backup root (async, cached).
@@ -14130,8 +18832,9 @@ class GameDialog(_NAGODialog):
         w = LudusaviBackupsListWorker(title, key)
         self._bk_count_workers[key] = w
 
-        def _done(versions, key=key):
+        def _done(versions, key=key, title=title):
             self._bk_counts[key] = len(versions)
+            self._bk_versions[(title, key)] = list(versions)
             self._bk_count_workers[key] = None
             self._refresh_backup_card()
 
@@ -14145,13 +18848,12 @@ class GameDialog(_NAGODialog):
         w.start()
 
     def _bk_show_status(self, msg: str):
-        """Show busy/prompt status on the shared info row, hiding the idle
-        manual/auto lines so the status owns the row instead of sitting beside
-        them. Idle labels are restored by _refresh_backup_card."""
-        self._bk_manual_lbl.hide()
-        self._bk_auto_lbl.hide()
+        """Show busy/prompt status in the tiles' slot. Hiding the whole tiles
+        row (rather than the two labels inside it) is what keeps the card from
+        showing two empty captioned frames while an operation runs. The row is
+        restored by _refresh_backup_card."""
         self._bk_status.setText(msg)
-        self._bk_status.show()
+        self._bk_state_stack.setCurrentWidget(self._bk_status)
 
     def _bk_set_busy(self, busy: bool, msg: str = ""):
         if busy:
@@ -14160,14 +18862,33 @@ class GameDialog(_NAGODialog):
             if msg:
                 self._bk_show_status(msg)
         else:
-            self._bk_status.hide()
+            # _refresh_backup_card owns the page choice (tiles when ludusavi is
+            # present, status when it isn't), so don't pre-empt it here.
             self._refresh_backup_card()
 
+    # How long a backup/restore result stays on the card before the tile
+    # reverts to its normal contents. One named constant so the duration is
+    # tunable in one place instead of buried in a QTimer.start() call.
+    BK_FLASH_MS = 9000
+
     def _bk_flash(self, text: str, ok: bool = True):
-        """Flash the backup-info line green (success) or red (failure) for 5s
-        with a result summary, replacing it in place, then restore the real line.
-        Theme-aware."""
+        """Flash the backup-info line green (success) or red (failure) with a
+        result summary, replacing it in place for BK_FLASH_MS, then restore the
+        real line. Theme-aware."""
         col = _t("#4ade80", "#16a34a") if ok else _t("#f87171", "#dc2626")
+        # The flash lands in the manual tile, so the row must be back from
+        # whatever _bk_show_status did before the result can be seen.
+        self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
+        # The flash message owns the manual tile while it shows, so the
+        # timestamp line steps aside rather than sitting under an unrelated
+        # result.
+        self._bk_manual_sub.hide()
+        # Remembered so _refresh_backup_card can re-assert the message: the
+        # async count worker fires a refresh a second or two after every
+        # backup, which used to overwrite the result while the timer still had
+        # seconds to run.
+        self._bk_flash_text = text
+        self._bk_flash_col  = col
         self._bk_manual_lbl.setText(text)
         self._bk_manual_lbl.setStyleSheet(f"color: {col}; font-weight: 600;")
         self._bk_manual_lbl.show()
@@ -14177,9 +18898,15 @@ class GameDialog(_NAGODialog):
         self._bk_flash_timer = QTimer(self)
         self._bk_flash_timer.setSingleShot(True)
         self._bk_flash_timer.timeout.connect(self._bk_flash_clear)
-        self._bk_flash_timer.start(5000)
+        self._bk_flash_timer.start(self.BK_FLASH_MS)
 
     def _bk_flash_clear(self):
+        # Stop the timer FIRST. The refresh below re-asserts the flash while the
+        # timer is active, so an explicit clear (rather than the timeout, where
+        # a single-shot timer is already inactive) would otherwise restore the
+        # very message it was called to remove.
+        if getattr(self, "_bk_flash_timer", None) is not None:
+            self._bk_flash_timer.stop()
         # Drop the inline color (back to the #fieldHint QSS rule) and let the
         # normal refresh restore the real backup-info line.
         self._bk_manual_lbl.setStyleSheet("")
@@ -14344,6 +19071,7 @@ class GameDialog(_NAGODialog):
         # A new backup changes the version count — drop the cache so the refresh
         # below re-queries it.
         self._bk_counts.clear()
+        self._bk_versions.clear()
         self._refresh_backup_card()
         self._bk_flash(f"Backed up — {_summary}", ok=True)
 
@@ -14819,8 +19547,18 @@ class GameDialog(_NAGODialog):
         # versions we show the picker; with 0/1 we restore latest as before.
         # The list call may fail (e.g. `backups --path` unsupported) → degrade
         # to the prior latest-restore behavior, never a broken picker.
-        self._bk_set_busy(True, "Reading versions...")
         root = getattr(self, "_bk_restore_root", "")
+        # The backup card already ran this exact query to render its count
+        # label. Reuse that result rather than spawning an identical ~600ms
+        # subprocess. Cache is cleared on every backup, so a stale list can't
+        # survive a change to the backup set.
+        _cached = getattr(self, "_bk_versions", {}).get((title, root))
+        if _cached is not None:
+            _lud_dbg("versions", f"reusing cached version list for {title!r} "
+                                 f"({len(_cached)} version(s)) — skipping duplicate query")
+            self._on_restore_versions_listed(list(_cached))
+            return
+        self._bk_set_busy(True, "Reading versions...")
         self._rs_list_worker = LudusaviBackupsListWorker(title, root)
         self._rs_list_worker.listed.connect(self._on_restore_versions_listed)
         self._rs_list_worker.failed.connect(lambda _m: self._rs_proceed(""))
@@ -14828,11 +19566,42 @@ class GameDialog(_NAGODialog):
         self._rs_list_worker.start()
 
     def _on_restore_versions_listed(self, versions: list):
+        # Probe what this restore would actually overwrite before deciding
+        # whether to ask anything. The confirm used to fire unconditionally,
+        # which is simply false in the common post-reinstall case (fresh prefix,
+        # no save files, nothing to clobber). Async — it shells out to ludusavi.
+        # Probes with the default backup: whether a target file EXISTS is
+        # version-independent, which is what the warning is about.
+        self._rs_versions = list(versions)
         title = getattr(self, "_rs_current_title", "")
+        if not title:
+            self._restore_next_in_queue()
+            return
+        self._bk_set_busy(True, "Checking saves...")
+        self._rs_probe_worker = LudusaviRestorePreviewWorker(
+            self.game, title, restore_root=getattr(self, "_bk_restore_root", "")
+        )
+        self._rs_probe_worker.probed.connect(self._on_restore_probed)
+        self._rs_probe_worker.finished.connect(self._rs_probe_worker.deleteLater)
+        self._rs_probe_worker.start()
+
+    def _on_restore_probed(self, n_overwrite: int, n_total: int, ctx: dict = None):
+        """Gate the restore confirm on the overwrite probe.
+
+        n_overwrite < 0 → inconclusive (no preview / ludusavi error): ask
+        exactly as before. 0 with files resolved → nothing gets clobbered, so
+        no dialog at all. > 0 → ask, with the real count instead of a blanket
+        warning."""
+        # Stash the probe's plan so _rs_proceed can hand it to the restore
+        # worker instead of paying for an identical preview a second time.
+        self._rs_probe_ctx = dict(ctx) if ctx else {}
+        versions = getattr(self, "_rs_versions", [])
+        title    = getattr(self, "_rs_current_title", "")
         if len(versions) >= 2:
             root = getattr(self, "_bk_restore_root", "")
             dlg = RestoreVersionPickerDialog(
-                self, self.game.get("name", ""), title, root, versions
+                self, self.game.get("name", ""), title, root, versions,
+                overwrite_count=n_overwrite,
             )
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # Cancelled this title — skip it and continue the batch.
@@ -14843,11 +19612,20 @@ class GameDialog(_NAGODialog):
         # 0 or 1 version → no picker. This is the ONLY place the overwrite is
         # confirmed for those cases, unless the source picker already confirmed
         # it (both-roots path). Restores the latest as before.
+        if n_overwrite == 0:
+            # Probe resolved files and none of them exist at the target — there
+            # is nothing to warn about, so don't interrupt.
+            self._rs_proceed("")
+            return
         if not getattr(self, "_rs_source_confirmed", False):
+            if n_overwrite > 0:
+                _msg = (f"Restore \"{self.game.get('name', '')}\" saves?\n\n"
+                        f"This replaces {n_overwrite} existing save file(s).")
+            else:
+                _msg = (f"Restore \"{self.game.get('name', '')}\" saves?\n\n"
+                        f"This overwrites current save files.")
             if NAGOMessageBox.question(
-                self, "Restore Saves",
-                f"Restore \"{self.game.get('name', '')}\" saves?\n\n"
-                f"This overwrites current save files."
+                self, "Restore Saves", _msg
             ) != QMessageBox.StandardButton.Yes:
                 self._restore_next_in_queue()   # declined — skip this title
                 return
@@ -14862,10 +19640,28 @@ class GameDialog(_NAGODialog):
             return
         n_done = len(self._rs_results) + 1
         self._bk_set_busy(True, f"Restoring ({n_done})...")
+        # Only hand the cached plan over for the version the probe actually
+        # looked at (it probes the default/latest). Picking a different version
+        # invalidates it, so the worker re-probes.
+        _ctx = getattr(self, "_rs_probe_ctx", {}) or {}
+        if backup_id and _ctx.get("backup_id", "") != backup_id:
+            # The probe ran with no --backup, i.e. against the latest. When the
+            # version picked IS the latest, that plan describes this exact
+            # restore, so relabel it rather than paying for an identical probe.
+            # Versions arrive newest-first from LudusaviBackupsListWorker.
+            _versions = getattr(self, "_rs_versions", []) or []
+            _latest = ""
+            if _versions and isinstance(_versions[0], dict):
+                _latest = str(_versions[0].get("name") or "")
+            if _latest and backup_id == _latest:
+                _ctx = dict(_ctx, backup_id=backup_id)
+            else:
+                _ctx = {}
         self._bk_worker = LudusaviRestoreWorker(
             self.game, title,
             restore_root=getattr(self, "_bk_restore_root", ""),
             backup_id=backup_id,
+            probe_ctx=_ctx,
         )
         self._bk_worker.progress.connect(lambda m: self._bk_show_status(m))
         self._bk_worker.done.connect(self._on_restore_one_done)
@@ -15178,6 +19974,420 @@ class GameDialog(_NAGODialog):
                     )
                 del self._gamescope_user_pref
 
+    # ── Steam Launch Options generator ────────────────────────────────────
+    # Three small methods, all inert with respect to launching: they read and
+    # write widgets and one JSON column, and nothing else in NAGO consults
+    # them. See the card's construction in _build() for the inclusion rule and
+    # the list of variables deliberately left out.
+
+    _STEAM_OPTS_COPY_TIP = "Copy the line to the clipboard"
+
+    _STEAM_OPTS_DEFAULTS = {
+        "no_esync": 0, "no_fsync": 0, "ntsync": "",
+        "wow64": 0, "jp_locale": 0,
+        "mangohud": 0, "fps_limit": 0,
+        "gamescope": 0, "gs_w": "", "gs_h": "", "gs_r": "", "gs_probed": "",
+        "hdr": 0,
+        "fsr4_ver": "", "opti_dll": "",
+        "env": "", "args": "",
+    }
+
+    def _load_steam_opts_state(self, raw: str):
+        """Restore the generator's controls from the stored JSON blob.
+
+        Tolerant by design: a missing, empty or corrupt value leaves the
+        widgets at their constructed defaults rather than raising inside
+        _build(). A half-restored generator is a cosmetic problem; an
+        exception here would take the whole Edit dialog down."""
+        try:
+            data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        # Distinguishes "never saved" from "saved, with these values" so the
+        # lazy resolution prefill can leave a saved entry alone.
+        self._st_opts_had_saved = bool(data)
+        d = {**self._STEAM_OPTS_DEFAULTS, **data}
+
+        # ntsync was briefly a "No NTsync" checkbox (06-09 07:40 - 18:15) and is
+        # a dropdown again. Fold the checkbox state back onto the dropdown.
+        if "ntsync" not in data and data.get("no_ntsync"):
+            d["ntsync"] = "off"
+        # wined3d was dropped from this card on 06-09: PROTON_USE_WINED3D is a
+        # rare enough need that the Env field covers it. A blob still carrying
+        # the key is simply ignored — the emitter no longer reads it.
+
+        for _w, _k in ((self._st_no_esync, "no_esync"), (self._st_no_fsync, "no_fsync"),
+                       (self._st_wow64, "wow64"),
+                       (self._st_jp_locale, "jp_locale"), (self._st_mangohud, "mangohud"),
+                       (self._st_gamescope, "gamescope"), (self._st_hdr, "hdr")):
+            _w.setChecked(bool(d.get(_k, 0)))
+
+        for _c, _k in ((self._st_ntsync_combo, "ntsync"),
+                       (self._st_fsr4_combo, "fsr4_ver"),
+                       (self._st_opti_combo, "opti_dll")):
+            for _i in range(_c.count()):
+                if _c.itemData(_i) == d.get(_k):
+                    _c.setCurrentIndex(_i)
+                    break
+
+        for _i in range(self._st_fps_combo.count()):
+            if self._st_fps_combo.itemData(_i) == d.get("fps_limit"):
+                self._st_fps_combo.setCurrentIndex(_i)
+                break
+
+        # Blank stored resolution means "never saved" — keep the detected
+        # prefill the fields were constructed with rather than blanking them.
+        for _e, _k in ((self._st_gs_w, "gs_w"), (self._st_gs_h, "gs_h"),
+                       (self._st_gs_r, "gs_r")):
+            _v = str(d.get(_k, "") or "").strip()
+            if _v:
+                _e.setText(_v)
+        self._st_gs_probed = str(d.get("gs_probed", "") or "")
+        self._st_env_input.setText(str(d.get("env", "") or ""))
+        self._st_args_input.setText(str(d.get("args", "") or ""))
+
+    def _prefill_steam_gs_res(self):
+        """Fill or refresh the gamescope resolution fields from the display.
+
+        Runs at most once per dialog, deferred until the cards are actually
+        shown (the probe is a `kscreen-doctor -o` subprocess on the UI thread,
+        and native/Proton entries never display these cards).
+
+        Three cases:
+          * no saved blob            -> probe and fill.
+          * fields still hold exactly what the probe last wrote -> probe again
+            and update. Without this, changing monitor or refresh rate leaves
+            every saved Steam entry pinned to the old mode, silently, because
+            a launch-options string is static text and cannot re-read anything
+            at launch the way NAGO's own gamescope path does.
+          * fields differ from that  -> hand-edited, or deliberately cleared so
+            the emitter omits -W/-H/-r. Left alone permanently.
+
+        The stored fingerprint is what makes the last two distinguishable. A
+        blob written before the fingerprint existed has none, so it falls into
+        the third case and is never touched — conservative, which is the right
+        way round for a value the user may have chosen on purpose (capping
+        gamescope below the panel's rate is a legitimate thing to want)."""
+        if self._st_gs_prefilled:
+            return
+        self._st_gs_prefilled = True
+        _cur = "{}x{}@{}".format(self._st_gs_w.text().strip(),
+                                 self._st_gs_h.text().strip(),
+                                 self._st_gs_r.text().strip())
+        if self._st_opts_had_saved and _cur != (self._st_gs_probed or ""):
+            return
+        try:
+            _w, _h, _r = _gamescope_resolution()
+        except Exception:
+            _w, _h, _r = (1920, 1080, 60)
+        for _e, _v in ((self._st_gs_w, _w), (self._st_gs_h, _h), (self._st_gs_r, _r)):
+            _e.setText(str(_v))
+        self._st_gs_probed = f"{_w}x{_h}@{_r}"
+        self._rebuild_steam_opts()
+
+    def _steam_opts_state(self) -> dict:
+        """Current control states, for serialisation into the steam_opts column."""
+        return {
+            "no_esync":  int(self._st_no_esync.isChecked()),
+            "no_fsync":  int(self._st_no_fsync.isChecked()),
+            "ntsync":    self._st_ntsync_combo.currentData() or "",
+            "wow64":     int(self._st_wow64.isChecked()),
+            "jp_locale": int(self._st_jp_locale.isChecked()),
+            "mangohud":  int(self._st_mangohud.isChecked()),
+            "fps_limit": int(self._st_fps_combo.currentData() or 0),
+            "gamescope": int(self._st_gamescope.isChecked()),
+            "gs_w":      self._st_gs_w.text().strip(),
+            "gs_h":      self._st_gs_h.text().strip(),
+            "gs_r":      self._st_gs_r.text().strip(),
+            "gs_probed": self._st_gs_probed,
+            "hdr":       int(self._st_hdr.isChecked()),
+            "fsr4_ver":  self._st_fsr4_combo.currentData() or "",
+            "opti_dll":  self._st_opti_combo.currentData() or "",
+            "env":       self._st_env_input.text().strip(),
+            "args":      self._st_args_input.text().strip(),
+        }
+
+    def _rebuild_steam_opts(self, *_):
+        """Compose the one-line launch-options string from the controls.
+
+        Emission order is fixed so the string doesn't reshuffle between opens:
+        generated vars (stable order) -> user's extra env -> wrapper ->
+        %command% -> game args. Only ticked options emit; nothing writes an
+        explicit "=0", because Steam's launch options start from a clean slate
+        rather than overriding an inherited value, so a zero would be noise.
+
+        MANGOHUD_CONFIG is the one exception to "user env is passed through
+        verbatim". It is lifted out of the Env field and merged, because
+        emitting it twice would let the user's copy win by rightmost-assignment
+        and silently drop both the FPS cap and read_cfg — and a MANGOHUD_CONFIG
+        without read_cfg first makes MangoHud discard the user's config file
+        entirely and fall back to its compiled-in defaults."""
+        env: "list[str]" = []
+
+        # Lift MANGOHUD_CONFIG out of the free-text env field so it can be
+        # merged below instead of duplicated. Everything else in that field is
+        # left byte-for-byte alone. Plain whitespace split, not shlex: rejoining
+        # a shlex-split string would have to re-quote, and quotes in Steam's
+        # launch-options field are exactly what we avoid emitting elsewhere.
+        _extra = self._st_env_input.text().strip()
+        _user_mh_cfg = ""
+        if _extra and "MANGOHUD_CONFIG=" in _extra.upper():
+            _kept = []
+            for _tok in _extra.split():
+                if _tok.upper().startswith("MANGOHUD_CONFIG="):
+                    _user_mh_cfg = _tok.split("=", 1)[1].strip("\"'")
+                else:
+                    _kept.append(_tok)
+            _extra = " ".join(_kept)
+
+        def _mh_cfg(existing: str, fps: int) -> str:
+            """MANGOHUD_CONFIG with read_cfg guaranteed first.
+
+            merge_mangohud_fps_limit already front-loads read_cfg, but it
+            returns `existing` untouched when fps is 0 — correct at the launch
+            path, where a 0 means NAGO isn't touching MANGOHUD_CONFIG at all.
+            Here NAGO is the one emitting the variable either way, so the
+            guarantee has to hold with no FPS limit set too."""
+            merged = merge_mangohud_fps_limit(existing or "", fps)
+            terms = [t.strip() for t in merged.split(",") if t.strip()]
+            terms = [t for t in terms if t.lower() != "read_cfg"]
+            return ",".join(["read_cfg"] + terms) if terms or existing else ""
+
+        if self._st_no_esync.isChecked():
+            env.append("PROTON_NO_ESYNC=1")
+        if self._st_no_fsync.isChecked():
+            env.append("PROTON_NO_FSYNC=1")
+        _nt = self._st_ntsync_combo.currentData() or ""
+        if _nt == "on":
+            env.append("PROTON_USE_NTSYNC=1")
+        elif _nt == "off":
+            env.append("PROTON_NO_NTSYNC=1")
+            env.append("PROTON_USE_NTSYNC=0")
+        if self._st_wow64.isChecked():
+            env.append("PROTON_USE_WOW64=1")
+        if self._st_jp_locale.isChecked():
+            # HOST_LC_ALL first: current Proton starts Wine with LC_ALL=C and
+            # ignores a bare LANG from launch options, so LANG alone is a
+            # no-op. LANG rides along for the non-Wine side of the container.
+            env.append("HOST_LC_ALL=ja_JP.UTF-8")
+            env.append("LANG=ja_JP.UTF-8")
+        if self._st_mangohud.isChecked():
+            env.append("MANGOHUD=1")
+            _fps = int(self._st_fps_combo.currentData() or 0)
+            _cfg = _mh_cfg(_user_mh_cfg, _fps)
+            if _cfg:
+                env.append("MANGOHUD_CONFIG=" + _cfg)
+                _user_mh_cfg = ""
+        _gs_on = self._st_gamescope.isChecked()
+        if self._st_hdr.isChecked():
+            # Mirrors build_umu_env's own HDR branch exactly (see the block
+            # around "Gamescope owns the HDR pipeline"), so a Steam entry and a
+            # Proton entry end up asking for HDR the same way.
+            if _gs_on:
+                # Gamescope owns the pipeline. DXVK_HDR only — PROTON_ENABLE_HDR
+                # implies the wine-wayland driver, which conflicts with running
+                # under gamescope.
+                env.append("DXVK_HDR=1")
+            else:
+                # Wayland route. PROTON_ENABLE_HDR does NOT bring the Wayland
+                # driver up on its own despite GE's docs saying it should, so
+                # PROTON_ENABLE_WAYLAND has to be set explicitly alongside it.
+                # *_USE_* are second accepted spellings of the same two compat
+                # flags, inert on builds that don't parse them.
+                env.append("PROTON_ENABLE_WAYLAND=1")
+                env.append("PROTON_USE_WAYLAND=1")
+                env.append("PROTON_ENABLE_HDR=1")
+                env.append("PROTON_USE_HDR=1")
+
+        _ver = self._st_fsr4_combo.currentData() or ""
+        if _ver:
+            env.append(f"PROTON_FSR4_UPGRADE={_ver}")
+        _dll = self._st_opti_combo.currentData() or ""
+        if _dll:
+            env.append("PROTON_USE_OPTISCALER=1")
+            # "auto" is a UI sentinel, never a value: omitting the name is the
+            # point, so protonfixes falls back to its own dxgi.dll default.
+            if _dll != "auto":
+                env.append(f"PROTON_OPTISCALER_NAME={_dll}")
+
+        # Typed MANGOHUD_CONFIG with the MangoHud box unticked: still emitted
+        # through _mh_cfg, so read_cfg is present and the user's config file
+        # survives. Cleared above when the MangoHud block already consumed it.
+        if _user_mh_cfg:
+            _cfg = _mh_cfg(_user_mh_cfg, 0)
+            if _cfg:
+                env.append("MANGOHUD_CONFIG=" + _cfg)
+
+        # User's remaining pairs last so a duplicate of a generated var wins —
+        # the shell applies the rightmost assignment.
+        if _extra:
+            env.append(_extra)
+
+        parts = list(env)
+
+        if _gs_on:
+            _gs = ["gamescope"]
+            for _flag, _widget in (("-W", self._st_gs_w), ("-H", self._st_gs_h),
+                                   ("-r", self._st_gs_r)):
+                _v = _widget.text().strip()
+                if _v.isdigit() and int(_v) > 0:
+                    _gs += [_flag, _v]
+            _gs.append("-f")
+            if self._st_hdr.isChecked():
+                _gs.append("--hdr-enabled")
+            _gs.append("--")
+            parts += _gs
+
+        parts.append("%command%")
+
+        _args = self._st_args_input.text().strip()
+        if _args:
+            # %command% must appear exactly once — Steam's substitution is
+            # undefined with two, and a user pasting an existing launch-options
+            # string into Args is the obvious way to end up with a second one.
+            _args = _args.replace("%command%", "").strip()
+            if _args:
+                parts.append(_args)
+
+        self._st_output.setPlainText(" ".join(p for p in parts if p))
+
+    def _on_steam_opts_copy(self):
+        """Copy the generated line and confirm it visibly.
+
+        A :pressed rule is not enough on its own here. Press feedback lasts
+        exactly as long as the mouse button is held — a few tens of ms — and it
+        says "you clicked", not "the clipboard now holds this". For an action
+        whose entire result is invisible, the confirmation has to outlive the
+        click, so the icon swaps to a tick for 1.5s."""
+        try:
+            _cb = QApplication.clipboard()
+            if _cb is None:
+                return
+            _cb.setText(self._st_output.toPlainText())
+        except Exception as e:
+            _NAGOLog.session(f"[warn] steam launch-options copy: {e}")
+            return
+        self._st_copy_btn.setIcon(ph_icon("check", 22))
+        self._st_copy_btn.setToolTip("Copied")
+
+        def _restore():
+            # The dialog can be closed inside this 1.5s window. Touching a
+            # deleted C++ wrapper raises RuntimeError, which is the check to
+            # make here — `sip` is NOT a module-level import in this file (it
+            # is pulled in locally at each of the three call sites that need
+            # it), so reaching for sip.isdeleted() from a deferred lambda
+            # raises NameError instead of guarding anything.
+            try:
+                self._st_copy_btn.setIcon(ph_icon("copy", 22))
+                self._st_copy_btn.setToolTip(self._STEAM_OPTS_COPY_TIP)
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(1500, _restore)
+
+    def _sync_upscale_home(self, kind: str):
+        """Re-parent the rt-upscaler card between Compatibility and Advanced.
+
+        Native  -> Advanced. Everything else on the Compatibility tab is
+                   Proton/GOG-only, so leaving this card there meant a native
+                   entry opened a tab holding one card and a screen of empty
+                   space.
+        Proton/GOG -> back into _cards_row beside comet, at its original index
+                   so the pair keeps its comet-then-upscaler order. Both cards
+                   are Preferred-width and split that row; restoring by
+                   addWidget instead of insertWidget would swap them the second
+                   time the runner is switched.
+
+        Runs on every runner change, so the card's location is live state. That
+        is the cost of leaving the Proton layout exactly as it was — the
+        alternative (move it to Advanced for every runner) is one line and no
+        state, but changes where Proton users find it.
+        """
+        if not hasattr(self, "_upscale_cards_row") or not hasattr(self, "_adv_layout"):
+            return
+        # NW.js counts as well as native. An NW.js entry keeps runner=proton, so
+        # the card would stay parented to the Compatibility tab — which that
+        # same checkbox hides, taking the card down with it. rt-upscaler is a
+        # companion PROCESS launched alongside the game (like gamescope and
+        # MangoHud), not Wine runtime config, so it has to stay reachable when
+        # NW.js is running the game.
+        _want_adv = (kind == "native"
+                     or (hasattr(self, "_use_nwjs_cb") and self._use_nwjs_cb.isChecked()))
+        _in_adv = self._adv_layout.indexOf(self._upscale_frame) >= 0
+        if _want_adv == _in_adv:
+            return
+        try:
+            if _want_adv:
+                self._upscale_cards_row.removeWidget(self._upscale_frame)
+                # Ahead of the trailing stretch, so it sits with the other cards.
+                self._adv_layout.insertWidget(self._adv_layout.count() - 1,
+                                              self._upscale_frame)
+            else:
+                self._adv_layout.removeWidget(self._upscale_frame)
+                self._upscale_cards_row.insertWidget(self._upscale_row_index,
+                                                     self._upscale_frame, 1)
+            self._upscale_frame.setVisible(kind != "steam" and self._entity != "tool")
+        except Exception:
+            pass
+
+    def _sync_mangohud_state(self, kind: str | None = None):
+        """MangoHud + FPS dropdown: hidden for Steam, disabled for NW.js.
+
+        Steam hides them (see _on_type_change): Steam users get MangoHud from
+        the Launch Options generator, so a greyed box would point nowhere.
+
+        NW.js greys them out instead, keeping the tick visible so the stored
+        choice stays legible, with the reason in the tooltip (Qt still shows
+        tooltips on disabled widgets). NW.js is Chromium: measured on
+        hardware (id 227, NW.js 0.116.0), `mangohud nw …` hangs before NW.js
+        prints a single line — with dlsym hooking off, and with
+        --in-process-gpu, alike — so the LD_PRELOAD itself is the problem.
+        MANGOHUD=1 alone (Vulkan layer) starts the game but draws no HUD,
+        even with --use-angle=vulkan. MangoHud's own blacklist already
+        excludes Chromium/CEF front-ends (steamwebhelper, EpicWebHelper,
+        UplayWebCore…); `nw` just isn't on it.
+
+        Keyed on the checkbox, not on a usable runtime — same rule as the
+        Compatibility tab. The stored mangohud_enabled is deliberately NOT
+        zeroed at save (unlike Steam): a disabled QCheckBox keeps its checked
+        state, the save path reads it as usual, and if the runtime is
+        unusable the launch falls back to Proton, where MangoHud works. The
+        launch path gates on _nwjs_active, which is what protects the process.
+
+        A missing mangohud binary wins over NW.js: the build-time stash
+        (_mh_missing_pref) keeps the box disabled with its install hint."""
+        if kind is None:
+            kind = self.type_combo.currentData()
+        cb    = getattr(self, "_mangohud_cb", None)
+        combo = getattr(self, "_fps_limit_combo", None)
+        if cb is None or combo is None:
+            return
+        _nwjs = (hasattr(self, "_use_nwjs_cb")
+                 and self._use_nwjs_cb.isChecked())
+        _installed = not hasattr(self, "_mh_missing_pref")
+        _steam = (kind == "steam")
+        cb.setVisible(not _steam)
+        combo.setVisible(not _steam)
+        cb.setEnabled(_installed and not _nwjs)
+        combo.setEnabled(_installed and not _nwjs and cb.isChecked())
+        if _installed:
+            _why = ("Not available through the NW.js runtime \u2014 MangoHud hangs\n"
+                    "NW.js on launch. Untick \u201cRun through the NW.js runtime\u201d\n"
+                    "to use it; your setting here is kept.")
+            cb.setToolTip(_why if _nwjs else getattr(self, "_mh_tooltip", ""))
+            combo.setToolTip(_why if _nwjs else getattr(self, "_fps_tooltip", ""))
+
+    def _sync_upscale_home_current(self):
+        """_sync_upscale_home for the runner currently selected — used by the
+        NW.js checkbox, which changes the destination without changing the
+        runner."""
+        try:
+            self._sync_upscale_home(self.type_combo.currentData())
+        except Exception:
+            pass
+
     def _on_type_change(self, idx):
         kind = self.type_combo.itemData(idx)
         is_proton = (kind == "proton")
@@ -15185,6 +20395,11 @@ class GameDialog(_NAGODialog):
         is_gog    = (kind == "gog")
         is_manual = kind in ("native", "proton")  # types with a manual exe path
 
+        self._sync_upscale_home(kind)
+        # Tab visibility depends on the runner now (native hides Compatibility),
+        # so the sync has to run on a runner change too — previously it only
+        # fired from the Proton-combo handler and on build.
+        getattr(self, "_sync_wine_toggle_state", lambda: None)()
         self._proton_row_widget.setVisible(is_proton or is_gog)
         # Clear any stale store hint from a previous browse — switching runner
         # means whatever was detected is no longer relevant.
@@ -15255,17 +20470,39 @@ class GameDialog(_NAGODialog):
             if not self._active_exe_input().text().strip():
                 self.name_input.setPlainText("")
 
-        # Compatibility tab: hidden entirely for Steam (nothing there applies).
-        # In Add flow both Compatibility and Advanced are always hidden.
+        # Compatibility tab: hidden entirely for Steam (nothing there applies),
+        # and also for a Tool with System Wine selected (see
+        # _sync_wine_toggle_state, which is the single source of truth for
+        # this tab's visibility — combines both conditions so this handler
+        # and the Wine-combo handler can't clobber each other's decision).
+        # Guarded: _sync_wine_toggle_state is defined later in _build() and
+        # doesn't exist yet on the very first _on_type_change call some
+        # widgets fire during their own construction.
         if self.game:
-            self._tabs.setTabVisible(1, not is_steam)
+            if hasattr(self, "_sync_wine_toggle_state"):
+                self._sync_wine_toggle_state()
+            else:
+                self._tabs.setTabVisible(1, not is_steam)
             if is_steam and self._tabs.currentIndex() == 1:
                 self._tabs.setCurrentIndex(0)
             self._tabs.setTabEnabled(2, True)
-        self._adv_steam_info_card.setVisible(is_steam)
+        # Superseded by the generator card's own header row, which says the
+        # same thing and also names where to paste. Kept (disabled, not
+        # removed) so the wording is still in one place if the generator is
+        # ever gated off.
+        self._adv_steam_info_card.setVisible(False)
+        # The generator card replaces the args/env/hooks cards for Steam. It is
+        # the only place a Steam entry has anything to configure, so it follows
+        # is_steam exactly.
+        if hasattr(self, "_steam_opts_cards"):
+            for _c in self._steam_opts_cards:
+                _c.setVisible(is_steam)
+            if is_steam:
+                self._prefill_steam_gs_res()
         self._adv_args_frame.setVisible(not is_steam)
         self._adv_env_frame.setVisible(not is_steam)
         self._adv_hooks_frame.setVisible(not is_steam)
+        self._adv_store_frame.setVisible(not is_steam)
         self._adv_vn_frame.setVisible(is_proton or is_gog)
         self._vn_jp_locale_cb.setEnabled(is_proton or is_gog)
         self._use_wined3d_cb.setEnabled(is_proton or is_gog)
@@ -15282,6 +20519,12 @@ class GameDialog(_NAGODialog):
         self._steam_general_info_card.setVisible(False)  # moved to Advanced tab
         if hasattr(self, "_upscale_frame"):
             self._upscale_frame.setVisible(not is_steam and self._entity != "tool")
+        # comet is GOG-only. This site is load-bearing, not belt-and-braces:
+        # _on_type_change fires during Edit dialog init and overrides whatever
+        # the construction-time setVisible() decided, so omitting it here would
+        # leave the card showing for every type.
+        if hasattr(self, "_comet_frame"):
+            self._comet_frame.setVisible(is_gog and self._entity != "tool")
         if hasattr(self, "_ingame_upscale_frame"):
             self._ingame_upscale_frame.setVisible((is_proton or is_gog)
                                                   and self._entity != "tool")
@@ -15291,13 +20534,33 @@ class GameDialog(_NAGODialog):
             # Steam's own launcher. For native/Proton/GOG the kscreen-doctor mode
             # flip applies the same way; the PROTON_ENABLE_HDR env var only does
             # anything inside Proton but is harmless elsewhere.
-            self._hdr_cb.setVisible(not is_steam)
+            # Shown for Steam too: NAGO flips the display into HDR via
+            # kscreen-doctor regardless of who owns the process. _gamescope_cb
+            # below stays hidden — gamescope wraps the command, which NAGO
+            # never gets to do for a steam:// handoff.
+            self._hdr_cb.setVisible(True)
         if hasattr(self, "_gamescope_cb"):
             self._gamescope_cb.setVisible(not is_steam)
+        # MangoHud + its FPS dropdown are hidden for Steam for the same reason
+        # as gamescope: both need NAGO to wrap the command, and NAGO never gets
+        # to — it hands steam://rungameid to Steam and Steam spawns the game.
+        # mangohud_enabled is already forced to 0 at save for Steam, and the
+        # launch-path wrapper is gated on game_type != "steam", so the control
+        # could never do anything. It was invisible only as a side effect of
+        # the whole Display card being hidden for Steam; once the card had to
+        # stay visible for the HDR checkbox, this became a dead control sitting
+        # in plain sight. Steam users get MangoHud from the Advanced tab's
+        # Launch Options generator instead.
+        # NW.js disables the same pair instead — see _sync_mangohud_state.
+        self._sync_mangohud_state(kind)
         if hasattr(self, "_display_card_frame"):
-            # Card shows whenever any child is visible (gamescope ok for native).
-            self._display_card_frame.setVisible(not is_steam
-                                                 and self._entity != "tool")
+            # Card shows whenever any child is visible. Steam entries now keep
+            # the HDR checkbox (display-side, kscreen-doctor) while losing
+            # gamescope (command wrapper, impossible for a steam:// handoff),
+            # so the card is still needed for Steam — hiding it on is_steam
+            # left _hdr_cb visible inside an invisible parent, i.e. no HDR
+            # control at all. Tools keep no display controls either way.
+            self._display_card_frame.setVisible(self._entity != "tool")
         # Resize dialog to fit the new layout, then re-center if needed
         self._lock_height()
         QTimer.singleShot(0, self._snap_inside_screen)
@@ -15489,11 +20752,137 @@ class GameDialog(_NAGODialog):
             and getattr(self, "_proton_install_mode", "browse") == "install"
         )
 
-    def _resolve_installed_exe(self, pfx, pre_set):
-        """After an install completes: diff the prefix's exe set against the
-        pre-install snapshot to find what the installer added, then fill the exe
-        field. 0 new → leave alone (nothing to guess from); 1 → auto-fill;
-        many → let the user pick. Never raises into the finish handler."""
+    def _resolve_installed_exe(self, pfx, pre_set, pre_uninstall=None):
+        """After an install completes, resolve the launch exe + install folder
+        + name, filling the fields. Registry-first (works off-drive, gives the
+        installer's own manifest), falling back to the drive_c filesystem diff
+        when no usable Uninstall key was written (portable extracts).
+
+          1. Registry Uninstall diff → InstallLocation (folder, off-drive OK).
+          2. In that folder: GOG .info → exact exe+name; else clean DisplayIcon
+             exe; else bounded folder scan → auto-fill or picker.
+          3. No usable key → drive_c diff (the original Stage 3a path).
+
+        Never raises into the finish handler."""
+        try:
+            if self._resolve_from_registry(pfx, pre_uninstall or set()):
+                return
+        except Exception:
+            pass
+        self._resolve_installed_exe_diff(pfx, pre_set)
+
+    def _resolve_from_registry(self, pfx, pre_uninstall) -> bool:
+        """Resolve via the Uninstall key this install added. Returns True when
+        it took ownership of the outcome (adopted an exe, or the user cancelled
+        the picker for a folder we found) — meaning the diff fallback should be
+        skipped. False means the registry yielded nothing usable."""
+        keys = _scan_uninstall_keys(pfx)
+        if not keys:
+            return False
+        # Prefer keys not present before the install. If there was no baseline
+        # snapshot at all (it failed/was empty), consider every key as a best
+        # effort. But when we HAD a baseline and nothing is new, trust the diff:
+        # the install added no Uninstall key (portable extract) — don't re-adopt
+        # a stale pre-existing key; fall through to the drive_c diff instead.
+        pre_uninstall = pre_uninstall or set()
+        new_ids = [k for k in keys if k not in pre_uninstall]
+        if new_ids:
+            pool = new_ids
+        elif not pre_uninstall:
+            pool = list(keys)
+        else:
+            return False
+
+        chosen = None
+        for kid in pool:
+            fields = keys[kid]
+            name = (fields.get("DisplayName") or "").strip()
+            if _is_junk_uninstall_name(name):
+                continue
+            loc = (fields.get("InstallLocation") or "").strip()
+            folder = _translate_wine_path(loc, pfx) if loc else ""
+            if not folder or not Path(folder).is_dir():
+                continue
+            chosen = (fields, name, folder)
+            break
+        if not chosen:
+            return False
+        fields, name, folder = chosen
+
+        # GOG offline installer — the .info manifest is the richest source
+        # (exact exe + clean store title, ignores DLC manifests).
+        gog_exe, gog_name = _resolve_gog_info(folder)
+        if gog_exe:
+            self._adopt_resolved_exe(gog_exe, install_dir=folder,
+                                     name=(gog_name or name))
+            return True
+
+        # Non-GOG: DisplayIcon is the launch exe often enough to trust when it
+        # points at a real .exe (GOG's is a .ico, so this never fires there).
+        icon = (fields.get("DisplayIcon") or "").strip().strip('"')
+        m = _REG_ICON_SUFFIX_RE.match(icon)
+        if m:
+            icon = m.group(1)
+        if icon.lower().endswith(".exe"):
+            exe_abs = _translate_wine_path(icon, pfx)
+            if exe_abs and Path(exe_abs).is_file():
+                self._adopt_resolved_exe(exe_abs, install_dir=folder, name=name)
+                return True
+
+        # Folder known, exe not directly given → bounded scan of just this
+        # folder (fast, off-drive OK). Single survivor auto-fills; many → picker.
+        picked = self._pick_exe_in_folder(folder)
+        if picked:
+            self._adopt_resolved_exe(picked, install_dir=folder, name=name)
+            return True
+        # We had a real folder but no exe resolved (empty scan, or picker
+        # skipped). Owning the outcome here — the drive_c diff can't do better
+        # for an off-drive install, and re-running it would only surprise.
+        return True
+
+    def _pick_exe_in_folder(self, folder) -> str:
+        """Scan one install folder for the launch exe: junk-filter + rank, auto
+        a single survivor, else show the picker. Returns the chosen abs path or
+        '' (empty folder / picker skipped)."""
+        root = Path(folder)
+        exes = []
+        try:
+            for p in root.rglob("*.[eE][xX][eE]"):
+                try:
+                    if p.is_file():
+                        exes.append(str(p))
+                except OSError:
+                    pass
+        except Exception:
+            return ""
+        if not exes:
+            return ""
+
+        def _rel(p):
+            try:
+                return str(Path(p).relative_to(root))
+            except ValueError:
+                return p
+
+        all_sorted = sorted(exes, key=self._install_exe_rank)
+        cands = sorted((p for p in exes if not _is_junk_installed_exe(_rel(p))),
+                       key=self._install_exe_rank)
+        if not cands:
+            cands = all_sorted
+        if len(cands) == 1:
+            return cands[0]
+        dlg = _InstalledExePicker(cands, all_sorted, str(folder), self,
+                                  folder_mode=True)
+        if dlg.exec() and dlg.selected:
+            return dlg.selected
+        return ""
+
+    def _resolve_installed_exe_diff(self, pfx, pre_set):
+        """Fallback: diff the prefix's drive_c exe set against the pre-install
+        snapshot to find what the installer added, then fill the exe field.
+        0 new → leave alone (nothing to guess from); 1 → auto-fill; many → let
+        the user pick. Only reached when the registry yielded nothing usable
+        (portable extract with no Uninstall key). Never raises."""
         try:
             new = _scan_prefix_exes(pfx) - set(pre_set)
         except Exception:
@@ -15527,7 +20916,7 @@ class GameDialog(_NAGODialog):
         if dlg.exec() and dlg.selected:
             self._adopt_resolved_exe(dlg.selected)
 
-    def _adopt_resolved_exe(self, exe: str):
+    def _adopt_resolved_exe(self, exe: str, install_dir: str = "", name: str = ""):
         """Promote a detected exe to a first-class Browse selection. Writing it
         into exe_input alone is not enough, and worse, gets destroyed:
         - install_dir / store hint only populate on Browse-confirm or
@@ -15537,12 +20926,43 @@ class GameDialog(_NAGODialog):
           the PRE-install field content — overwriting the resolved exe.
         So: update the stash first, switch modes through the real handler
         (button states, hint visibility, one code path), then run the same
-        post-pick plumbing a hand-browsed exe gets."""
+        post-pick plumbing a hand-browsed exe gets.
+
+        install_dir/name (Stage 3b): when the registry gave the folder and/or a
+        clean title, pass them so the root field uses the installer's own
+        InstallLocation (not the _find_install_dir heuristic) and the name
+        fills from the manifest — both only when not already set by the user."""
+        # Capture the user's typed name BEFORE the plumbing runs.
+        # _scan_exe_for_store overwrites new-game names with an exe-stem
+        # fallback ("zero.exe" → "Zero"); we can't stop it, so we record the
+        # original here and reinstate the right value in _finalize_resolved_name.
+        _prev_name = self.name_input.toPlainText().strip()
         self._browse_exe_stash = exe
         self._on_proton_mode_picked("browse")
         self._active_exe_input().setText(exe)
-        self._auto_populate_install_dir(exe)
+        if install_dir and Path(install_dir).is_dir():
+            self._auto_populate_install_dir(exe, override_dir=install_dir)
+        else:
+            self._auto_populate_install_dir(exe)
         self._scan_exe_for_store(exe)
+        self._finalize_resolved_name(_prev_name, name)
+
+    def _finalize_resolved_name(self, prev_name: str, detected: str) -> None:
+        """Settle the name field after the exe-set plumbing ran. Priority:
+        a name the user typed themselves wins (reinstated if the plumbing's
+        exe-stem fallback overwrote it); otherwise the manifest/registry title
+        (richer than the exe stem); otherwise leave the fallback in place. Add
+        flow only — install mode requires no saved game."""
+        prev_name = (prev_name or "").strip()
+        detected = (detected or "").strip()
+        try:
+            if prev_name:
+                if self.name_input.toPlainText().strip() != prev_name:
+                    self.name_input.setPlainText(prev_name)
+            elif detected:
+                self.name_input.setPlainText(detected)
+        except Exception:
+            pass
 
     @staticmethod
     def _install_exe_rank(path: str):
@@ -15684,17 +21104,24 @@ class GameDialog(_NAGODialog):
             else:
                 self.umu_options.clear_match()
 
-    def _auto_populate_install_dir(self, exe_path: str) -> None:
+    def _auto_populate_install_dir(self, exe_path: str, override_dir: str = "") -> None:
         """Auto-populate the install_dir field after an exe is set.
         Uses _find_install_dir (GOG/Epic breadcrumb walk, falls back to
         exe.parent).  Called on Browse confirm and editingFinished.
         Silently skips if the exe doesn't exist or no field is present
         (Edit Game Steam, GOG import).
         Add Game always uses _install_dir_input regardless of kind —
-        _gog_install_dir_input only exists in Edit Game's GOG page."""
+        _gog_install_dir_input only exists in Edit Game's GOG page.
+
+        override_dir (Stage 3b): a registry InstallLocation the installer
+        recorded itself — ground truth, used verbatim instead of the heuristic
+        walk when it's a real directory."""
         if not exe_path or not Path(exe_path).is_file():
             return
-        detected = _find_install_dir(exe_path)
+        if override_dir and Path(override_dir).is_dir():
+            detected = str(override_dir)
+        else:
+            detected = _find_install_dir(exe_path)
         # Add and Edit both use the shared field now — the Edit-gog stub
         # (_gog_install_dir_input) is dead since the shared field moved below
         # the kind stack and serves every runner.
@@ -15963,6 +21390,32 @@ class GameDialog(_NAGODialog):
                 _NAGOLog.session(f"[prefix-dropdown] proton pre-fill failed: {_e}")
         self._update_prefix_hint()
 
+    def _dialog_prefix_override(self) -> str:
+        """The prefix the Tool dropdown currently points at, if it overrides
+        the saved/temp one; "" otherwise. Read live, so an unsaved dropdown
+        change is honoured by Run in Prefix / Winecfg / Winetricks — they act
+        on what the dialog shows, matching what Save will pin.
+
+          • an existing row's or browsed prefix → that path
+          • "New Prefix" on an Edit of a tool that currently SHARES a prefix →
+            the tool's own canonical path, which is exactly what Save reverts it
+            to (see _edit_game)
+          • anything else (games, "New Prefix" in Add, an owned tool) → ""
+        """
+        if self._entity != "tool" or not hasattr(self, "_prefix_combo"):
+            return ""
+        data = self._prefix_combo.currentData()
+        if data in (None, "__browse__"):
+            return ""
+        if data == "__new__":
+            gid = self.game.get("id") if self.game else None
+            if gid and self.game.get("prefix_owned") is not None \
+                    and not int(self.game.get("prefix_owned") or 0):
+                _nm = self.name_input.toPlainText().strip() or self.game.get("name", "")
+                return str(derive_prefix_path(_nm, gid))
+            return ""
+        return str(data)
+
     def _update_prefix_hint(self):
         """Explain the selection as a tooltip on the combo itself (was an
         always-visible hint label below it — removed to reclaim dialog space)."""
@@ -16133,6 +21586,64 @@ class GameDialog(_NAGODialog):
             lbl.setVisible(False)
         self._fsr_scan_done = True
 
+    def _refresh_opti_dll_states(self) -> None:
+        """Grey unavailable OptiScaler injection names, and warn on shadowing.
+
+        Two independent checks, both Edit-only (Add has no prefix and no exe
+        yet, so neither can say anything useful):
+
+        1. AVAILABILITY — protonfixes accepts whatever PROTON_OPTISCALER_NAME
+           says without validating it, so picking a name the installed package
+           didn't ship a symlink for fails silently. Names missing from the
+           prefix are disabled and suffixed. An empty result from
+           _optiscaler_names_in_prefix() means "no information" (no prefix yet,
+           or OptiScaler not installed there) — nothing is greyed in that case,
+           because greying everything on a fresh prefix would read as breakage.
+
+        2. SHADOWING — Windows DLL search order checks the executable's own
+           directory before system32, and OptiScaler lives under system32/umu.
+           A game shipping (or hand-modded to have) its own dxgi.dll therefore
+           wins, and OptiScaler never initialises. Warn only; the CachyOS
+           injector may or may not bypass search order, which is untested, so
+           this must not block saving.
+        """
+        combo = getattr(self, "_opti_dll_combo", None)
+        if combo is None:
+            return
+        model = combo.model()
+
+        present = _optiscaler_names_in_prefix(
+            _current_prefix_base(self.game) if self.game else "")
+        for row in range(combo.count()):
+            item = model.item(row)
+            if item is None:
+                continue
+            name = combo.itemData(row) or ""
+            ok = (not present) or (name in present)
+            item.setEnabled(ok)
+            # userData carries the value that gets saved, so retitling the row
+            # is safe — currentData() is unaffected.
+            item.setText(name if ok else f"{name}  — not in prefix")
+
+        lbl = getattr(self, "_opti_warn_lbl", None)
+        cb = getattr(self, "_opti_cb", None)
+        if lbl is None or cb is None:
+            return
+        msg = ""
+        if self.game and cb.isChecked():
+            sel = combo.currentData() or ""
+            exe = (self.game.get("exe_path") or "").strip()
+            if sel and exe:
+                try:
+                    if (Path(exe).parent / sel).exists():
+                        msg = (f"A file named {sel} already exists in the game folder. "
+                               f"It is likely to load instead of OptiScaler — pick a "
+                               f"different name, or remove it.")
+                except Exception:
+                    msg = ""
+        lbl.setText(msg)
+        lbl.setVisible(bool(msg))
+
     def _sync_winetricks_for_proton(self):
         """Enable/disable the Winetricks button based on the selected Proton.
 
@@ -16174,29 +21685,54 @@ class GameDialog(_NAGODialog):
         Works for both saved games (uses DB prefix path) and unsaved Add Game
         dialogs (uses self._tmp_prefix_path created by Run in Prefix).
         """
+        # Prefix resolution is identical either way — WINEPREFIX means the same
+        # thing to plain Wine as it does to Proton — so it happens before the
+        # umu/native fork, not duplicated inside it.
+        game_id = self.game.get("id")
+        _dlg_override = self._dialog_prefix_override()
+
+        if game_id or _dlg_override:
+            pfx, _pfx_err = prepare_prefix_for_run(self.game, override=_dlg_override)
+            if _pfx_err:
+                return {}, "", _pfx_err
+        elif self._tmp_prefix_path and self._tmp_prefix_path.exists():
+            pfx = str(self._tmp_prefix_path)
+        else:
+            return {}, "", "Run an executable in the prefix first to create it."
+
+        proton_path_str = self.proton_selector.selected_path()
+
+        # System Wine fork — Tools only, same sentinel as the launch path.
+        # The returned "exec_bin" is winecfg's own runner either way (umu_bin
+        # normally, wine_bin here), so _run_winecfg needs no change at all —
+        # it just wraps whatever comes back. Winetricks is the one caller that
+        # DOES branch on this, because a native winetricks script must run
+        # directly (it invokes wine itself) rather than being wrapped BY wine
+        # the way winecfg is — see the is_native check in _run_winetricks /
+        # _run_winetricks_preset.
+        if proton_path_str == SYSTEM_WINE_SENTINEL:
+            _sw = find_system_wine()
+            if not _sw:
+                return {}, "", ("This tool is set to System Wine, but no 'wine' "
+                                "binary was found on PATH.\n\nInstall Wine via "
+                                "your package manager.")
+            env = os.environ.copy()
+            env["WINEPREFIX"] = pfx
+            raw_env = self.env_vars_input.text().strip()
+            if raw_env:
+                # Filtered: a user WINEPREFIX/PROTONPATH here would point the
+                # tool at a prefix NAGO isn't tracking. See apply_user_env().
+                apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
+            return env, _sw["wine"], ""
+
         umu_bin = find_umu_run()
         if not umu_bin:
             return {}, "", ("umu-launcher is required to run Winetricks/Winecfg "
                             "against a Proton prefix.\n\nInstall it from "
                             "Settings → umu-launcher.")
 
-        game_id   = self.game.get("id")
-        game_name = self.game.get("name", "")
-
-        if game_id:
-            _pfx_override = (self.game.get("prefix_path") or "").strip()
-            if _pfx_override and Path(_pfx_override).exists():
-                pfx = _pfx_override
-            else:
-                pfx = str(get_game_prefix(game_id, game_name))
-        elif self._tmp_prefix_path and self._tmp_prefix_path.exists():
-            pfx = str(self._tmp_prefix_path)
-        else:
-            return {}, "", "Run an executable in the prefix first to create it."
-
         # Resolve the Proton selection to a directory (umu's PROTONPATH wants a dir,
         # not the 'proton' script). Same logic as _launch_game / _run_exe_in_prefix.
-        proton_path_str = self.proton_selector.selected_path()
         proton_arg = ""
         if proton_path_str in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
             # Auto options pass straight through; build_umu_env interprets them.
@@ -16226,8 +21762,9 @@ class GameDialog(_NAGODialog):
         # Apply per-game env vars from the dialog (DXVK_HUD, MANGOHUD, PROTON_LOG, etc.)
         raw_env = self.env_vars_input.text().strip()
         if raw_env:
-            for key, value in LibraryPage._parse_env_vars(raw_env).items():
-                env[key] = value
+            # Filtered — see apply_user_env(). WINEPREFIX/PROTONPATH here would
+            # send winetricks/winecfg at a different prefix than NAGO tracks.
+            apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
 
         return env, umu_bin, ""
 
@@ -16265,8 +21802,16 @@ class GameDialog(_NAGODialog):
             _NAGOLog.winetricks(_hl)
             _winetricks_bridge.line_ready.emit(_hl)
 
-        # Run winetricks through umu so it uses the same Proton prefix the game does.
-        cmd = [umu_bin, wt_bin, "--gui"]
+        # Run winetricks through umu so it uses the same Proton prefix the game
+        # does — UNLESS System Wine is selected, in which case umu_bin above is
+        # actually the wine binary (see _get_prefix_tool_env), and winetricks
+        # must run unwrapped: it's a Linux script that calls wine itself via
+        # WINEPREFIX (already set in env) and PATH, so wrapping it WITH wine
+        # would try to run the script as a Windows program.
+        if self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL:
+            cmd = [wt_bin, "--gui"]
+        else:
+            cmd = [umu_bin, wt_bin, "--gui"]
 
         class _WinetricksGUIWorker(_NAGOThread):
             finished_ok = pyqtSignal()
@@ -16349,7 +21894,9 @@ class GameDialog(_NAGODialog):
         spinner = _ButtonSpinner(btn)
         spinner.start()
 
-        worker = WinetricksPresetWorker(umu_bin, wt_bin, verbs.split(), env)
+        worker = WinetricksPresetWorker(
+            umu_bin, wt_bin, verbs.split(), env,
+            native=(self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL))
 
         def _on_done(verbs_done: str):
             try:
@@ -16506,15 +22053,14 @@ class GameDialog(_NAGODialog):
             self._run_in_prefix_worker.terminate_now()
             return
 
-        # Must have umu available
-        umu_bin = find_umu_run()
-        if not umu_bin:
-            NAGOMessageBox.warning(
-                self, "umu-launcher Not Found",
-                "umu-launcher is required to run executables in a Proton prefix.\n\n"
-                "Install it from Settings → umu-launcher."
-            )
+        # Runner first (before the file picker): umu for Proton, the system
+        # wine for System Wine entries. Uses the live selector, so an unsaved
+        # runner change is honoured.
+        _runner = _resolve_prefix_run_runner(self.proton_selector.selected_path())
+        if _runner["error"]:
+            NAGOMessageBox.warning(self, _runner["error_title"], _runner["error"])
             return
+        umu_bin = _runner["bin"]
 
         # Pick the exe — resume from last browsed location, fall back to
         # Downloads, then home (matches the exe/GOG browse pattern elsewhere).
@@ -16584,15 +22130,19 @@ class GameDialog(_NAGODialog):
 
         # ── Resolve prefix path ───────────────────────────────────────────────
         game_id   = self.game.get("id")
-        game_name = self.game.get("name", "")
+        # Tool prefix dropdown's current choice (may be unsaved). An explicit
+        # existing prefix wins over both the saved one and the Add-flow temp
+        # prefix: installing into a temp prefix and then pinning the shared one
+        # at save left the tool's exe in an orphaned folder.
+        _dlg_override = self._dialog_prefix_override()
 
-        if game_id:
-            # Saved game — respect stored prefix_path override, else derive
-            _pfx_override = (self.game.get("prefix_path") or "").strip()
-            if _pfx_override and Path(_pfx_override).exists():
-                pfx = _pfx_override
-            else:
-                pfx = str(get_game_prefix(game_id, game_name))
+        if game_id or _dlg_override:
+            # Saved entry, or an explicit prefix chosen in the dropdown —
+            # same resolution as the game launch (see prepare_prefix_for_run).
+            pfx, _pfx_err = prepare_prefix_for_run(self.game, override=_dlg_override)
+            if _pfx_err:
+                NAGOMessageBox.warning(self, "Prefix Not Available", _pfx_err)
+                return
         else:
             # Unsaved game — reuse existing tmp prefix or create a new one
             if self._tmp_prefix_path and self._tmp_prefix_path.exists():
@@ -16607,36 +22157,14 @@ class GameDialog(_NAGODialog):
                 self._tmp_prefix_path = tmp_dir
                 pfx = str(tmp_dir)
 
-        # Build umu env using the game's Proton selection
-        proton_path_str = self.proton_selector.selected_path()
-        proton_arg = ""
-        if proton_path_str in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
-            # Auto options pass straight through; build_umu_env interprets them.
-            proton_arg = proton_path_str
-        elif proton_path_str:
-            p = Path(proton_path_str).resolve()
-            if p.is_file() and p.name == "proton":
-                proton_arg = str(p.parent)
-            elif p.is_dir():
-                proton_arg = str(p)
-            else:
-                proton_arg = proton_path_str
-        if not proton_arg:
-            proton_arg = "GE-Proton"
-
-        env = build_umu_env(
-            os.environ.copy(),
-            wineprefix=pfx,
-            proton_path=proton_arg,
-            game_id="",   # empty → build_umu_env omits GAMEID → umu defaults to umu-default (same convention as game launches)
-            store="",
-            extra_share_paths=[exe_path],
-            disable_protonfixes=True,  # arbitrary exe, no fixes wanted — see build_umu_env
-        )
+        # Environment for the runner picked above (umu or system wine).
+        proton_arg = _runner["proton_arg"]
+        env = _prefix_run_env(_runner, pfx, exe_path)
         raw_env = self.env_vars_input.text().strip()
         if raw_env:
-            for key, value in LibraryPage._parse_env_vars(raw_env).items():
-                env[key] = value
+            # Filtered — see apply_user_env(). An installer must run in the
+            # prefix NAGO pinned, not one a stray env var redirects it to.
+            apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
 
         # ── Installer options ─────────────────────────────────────────────────
         _inst_scale = (self._inst_scale_cb is not None and
@@ -16657,7 +22185,12 @@ class GameDialog(_NAGODialog):
             # DPI directly (DE-agnostic, no scale-factor math) with a clamp +
             # scale-factor fallback for monitors whose EDID misreports size.
             _logical_dpi = _installer_dpi()
-            _dpi_set_ok = _set_prefix_dpi(umu_bin, env, _logical_dpi)
+            # Direct user.reg write when the prefix is idle (instant); the
+            # synchronous umu/wine `reg add` pair only when it's busy or has
+            # no user.reg yet (a brand-new temp prefix before its first run).
+            _inst_dpi_gen = _dpi_claim(pfx)
+            _dpi_set_ok = (bool(_apply_tool_dpi_direct(pfx, _logical_dpi))
+                           or _set_prefix_dpi(umu_bin, env, _logical_dpi))
             if _dpi_set_ok:
                 _NAGOLog.prefix_run(f"[installer] Scale ON — set Wine LogPixels={_logical_dpi}")
                 _prefix_run_bridge.line_ready.emit(
@@ -16668,6 +22201,7 @@ class GameDialog(_NAGODialog):
                     "[installer] Scale: reg write failed — running at default DPI")
         else:
             _dpi_set_ok = False
+            _inst_dpi_gen = None
         # Switch button into Stop mode — stays clickable so a hung installer
         # can be force-terminated (matches the wineserver -k + process-group
         # kill that Force Terminate uses for the main game launch).
@@ -16682,7 +22216,8 @@ class GameDialog(_NAGODialog):
         _banner_name = self.game.get("name") or self.name_input.toPlainText().strip() or "Unsaved Game"
 
         cwd = str(Path(exe_path).parent)
-        worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd)
+        worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd,
+                                    native_wine=_runner["native_wine"])
 
         # Stage 3a: snapshot the prefix's exe set so _on_done can diff it and
         # resolve the installed launch exe. Gated to Add-flow + Install-mode
@@ -16690,13 +22225,22 @@ class GameDialog(_NAGODialog):
         # running some other exe in a prefix never hijacks the exe field.
         _detect_install_exe = self._exe_browse_is_install_mode()
         _pre_install_exes = _scan_prefix_exes(pfx) if _detect_install_exe else set()
+        # Stage 3b: snapshot the Uninstall keys too, so the resolver can find
+        # the key THIS install added (off-drive installs the exe diff misses).
+        _pre_uninstall = set(_scan_uninstall_keys(pfx)) if _detect_install_exe else set()
 
         def _restore_dpi_log():
+            # Off the UI thread: the restore waits for the prefix to go idle,
+            # and its umu fallback takes seconds — this runs from Qt slots.
             if _dpi_set_ok:
-                _restore_prefix_dpi(umu_bin, env)
-                _NAGOLog.prefix_run("[installer] Scale OFF — Wine LogPixels key deleted")
+                threading.Thread(
+                    target=_restore_tool_dpi,
+                    args=(umu_bin, env, "", pfx, _inst_dpi_gen),
+                    kwargs={"log_fn": _NAGOLog.prefix_run},
+                    daemon=True).start()
+                _NAGOLog.prefix_run("[installer] Scale OFF — restoring Wine LogPixels")
                 _prefix_run_bridge.line_ready.emit(
-                    "[installer] Scale OFF — Wine LogPixels key deleted")
+                    "[installer] Scale OFF — restoring Wine LogPixels")
 
         def _on_done():
             self._run_in_prefix_worker = None
@@ -16716,10 +22260,10 @@ class GameDialog(_NAGODialog):
                 # Stage 3a: the installer just finished — work out what it added
                 # and fill in the launch exe (auto-fill if unambiguous, else ask).
                 if _detect_install_exe:
-                    self._resolve_installed_exe(pfx, _pre_install_exes)
+                    self._resolve_installed_exe(pfx, _pre_install_exes, _pre_uninstall)
             except RuntimeError:
                 pass  # dialog closed while running
-            _prefix_run_log_footer(_banner_name, "finished ok")
+            _prefix_run_log_footer(_banner_name, _prefix_run_exit_status(worker.returncode))
 
         def _on_failed(err: str):
             self._run_in_prefix_worker = None
@@ -16793,13 +22337,26 @@ class GameDialog(_NAGODialog):
         switched_to_native = False
         if self._as_tool:
             pass  # runner locked to Proton in tool mode — no suffix auto-switch
-        elif suffix != ".exe" and hasattr(self, "_runner_btns"):
+        # WINDOWS_EXE_EXTS, not a bare ".exe" compare: .lnk is GOG's own launch
+        # target (see _gog_resolve_exe step 3, which returns the shortcut), and
+        # .bat/.cmd/.com turn up in older and modded installs. With an .exe-only
+        # test all of those took the native branch — so a Windows file was typed
+        # "native" and exec'd directly, and for a GOG install the store scan then
+        # flipped type_combo to "gog" with signals blocked, leaving the pill
+        # showing Native while the DB stored gog. Same set is used by the store
+        # gate in _scan_exe_for_store so the two can't disagree about what
+        # "Windows" means.
+        # NOTE: correct classification is not the same as a successful launch —
+        # wine runs .bat/.cmd via cmd.exe, but a .lnk needs `start` rather than
+        # being exec'd directly, and .msi needs msiexec. Those are launch-path
+        # concerns; this only decides which runner the entry is filed under.
+        elif suffix not in WINDOWS_EXE_EXTS and hasattr(self, "_runner_btns"):
             for _b in self._runner_btns:
                 if _b.property("runnerValue") == "native":
                     _b.setChecked(True)
                     switched_to_native = True
                     break
-        elif suffix == ".exe" and hasattr(self, "_runner_btns"):
+        elif suffix in WINDOWS_EXE_EXTS and hasattr(self, "_runner_btns"):
             current_runner = next(
                 (_b.property("runnerValue") for _b in self._runner_btns if _b.isChecked()), None
             )
@@ -16812,8 +22369,64 @@ class GameDialog(_NAGODialog):
         # If the scan detected a Steam-library game and took over (switched to
         # the Steam importer), stop here — the rest of this method is Proton/
         # Native follow-up (umu search) that doesn't apply to a Steam game.
-        if self._scan_exe_for_store(path):
-            return
+        # ── NW.js native offer ────────────────────────────────────────────────
+        # Runs AFTER the store scan so a GOG RPG Maker game still gets its
+        # store hint and gog_id, and only for a Windows binary — a file already
+        # heading for the Native runner needs no offer. Add-only (not self.game)
+        # so editing an entry never re-prompts and silently rewrites the exe the
+        # user set. Tool mode is excluded: tools are locked to Proton.
+        #
+        # Declining leaves everything exactly as the suffix logic set it, so
+        # "No" costs nothing and the entry stays a normal Proton game.
+        if (not self.game and not self._as_tool
+                and suffix in WINDOWS_EXE_EXTS
+                and detect_nwjs_engine(path)):
+            _nw_bin = (self.config.get("nwjs_path", "") or "").strip()
+            _engine = detect_nwjs_engine(path).upper()
+            # Name from the containing folder, on DETECTION rather than on
+            # accept: the folder name is the title in practice for RPG Maker
+            # releases whichever way the prompt is answered, and nothing else
+            # fills this field for a non-store game — the store scan is the
+            # only autofill NAGO has, and an itch or scene release has no
+            # breadcrumb. Only when empty, so typing always wins.
+            if not self.name_input.toPlainText().strip():
+                _nw_guess = Path(path).parent.name.replace("_", " ").strip()
+                if _nw_guess:
+                    self.name_input.setPlainText(_nw_guess)
+            if not _nw_bin or not Path(_nw_bin).is_file():
+                # Named rather than silently skipped: the whole point is that
+                # the user may not know this game CAN run natively.
+                self._set_store_hint(f"RPG Maker {_engine} (NW.js) — set an NW.js "
+                                     f"runtime in Settings \u25b8 Integrations to run it natively")
+            elif NAGOMessageBox.question(
+                    self, "Run natively?",
+                    f"This looks like an RPG Maker {_engine} game built on NW.js.\n\n"
+                    f"NAGO can run it natively with your NW.js runtime instead of "
+                    f"through Proton \u2014 faster, and with no Wine prefix.\n\n"
+                    f"Roughly one game in five fails this way on case-sensitive "
+                    f"asset paths; if it does, switch the entry back to Proton.\n\n"
+                    f"Run natively via NW.js?"
+                ) == QMessageBox.StandardButton.Yes:
+                # Sets the flag ONLY. Earlier builds rewrote exe_path to the
+                # runtime and launch_args to the game directory; that made every
+                # NW.js entry share one exe_path (so the second one was rejected
+                # as a duplicate), pointed the install-dir walk and ludusavi's
+                # library root at the NW.js folder, and left launch_args no
+                # longer the user's. The flag leaves every field as the user set
+                # it and changes only what happens at launch.
+                # The runner stays PROTON. An earlier build switched it to
+                # Native on accept; that was wrong in three ways — Edit has no
+                # runner picker at all (only a static badge), so the switch
+                # silently did nothing there; a Native entry loses the
+                # Compatibility tab, the prefix and the Proton right-click
+                # actions that the NW.js fallback needs; and it put a Windows
+                # .exe on a Native runner, which is the exact combination that
+                # produced Exec format error. The entry is a Proton game whose
+                # launch is redirected, not a different kind of entry.
+                if hasattr(self, "_use_nwjs_cb"):
+                    self._use_nwjs_cb.setChecked(True)
+                self._set_store_hint(f"\u2713 RPG Maker {_engine} \u2014 will run via NW.js")
+                self._refresh_nwjs_pill()
 
         self._auto_populate_install_dir(path)
         self._fsr_scan_done = False
@@ -16857,6 +22470,65 @@ class GameDialog(_NAGODialog):
             return
         self._store_hint_lbl.setText(text)
         self._store_hint_widget.setVisible(bool(text))
+
+    def _refresh_nwjs_pill(self):
+        """Show the NW.js pill when THIS entry is actually wired to run through
+        NW.js, and hide it otherwise.
+
+        Derived from the live fields rather than a stored column. The three
+        conditions together are what "set up for NW.js" means:
+          • runner is Native (NW.js entries always are)
+          • the first launch-arg token resolves to a directory
+          • that directory has the MV (www/) or MZ (js/+data/) layout
+
+        Deriving has one failure mode — hand-edit launch_args into something
+        unparseable and the pill goes quiet — and that is the cheaper error
+        for a label that changes nothing. A stored column would instead keep
+        asserting "NW.js" after the entry was repointed somewhere else, which
+        is a label that lies rather than one that abstains. Nothing launches
+        differently either way.
+
+        shlex.split so a game directory containing spaces — normal for RPG
+        Maker titles — parses as one token, matching how the launch path
+        itself tokenizes the field.
+        """
+        if not hasattr(self, "_nwjs_pill"):
+            return
+        _engine = ""
+        try:
+            _exe = self._active_exe_input().text().strip() if hasattr(self, "exe_input") else ""
+            if not _exe and self.game:
+                _exe = (self.game.get("exe_path") or "").strip()
+            _engine = detect_nwjs_engine(_exe) if _exe else ""
+            # The checkbox only exists for a game the override can apply to.
+            if hasattr(self, "_use_nwjs_cb"):
+                self._use_nwjs_cb.setVisible(bool(_engine))
+                # Untick only when we POSITIVELY know this is not an NW.js
+                # game — a non-empty exe that fails detection. An empty exe
+                # means "unknown", not "no", and unticking on it would undo a
+                # tick the prompt just made.
+                if _exe and not _engine:
+                    self._use_nwjs_cb.setChecked(False)
+            # Pill reflects what will ACTUALLY run: flag ticked AND a usable
+            # runtime. A ticked flag with no runtime falls back to Proton at
+            # launch, so showing NW.js there would be a lie.
+            if not (hasattr(self, "_use_nwjs_cb") and self._use_nwjs_cb.isChecked()
+                    and nwjs_runtime_ok((load_config().get("nwjs_path", "") or "").strip())):
+                _engine = ""
+        except Exception:
+            _engine = ""
+        # Add flow only: Edit shows this as the runner badge instead (built in
+        # _build from the saved row), so a second chip there would be the same
+        # fact twice.
+        # Edit badge tracks the same condition, live. self.game is the Edit
+        # flow; the Add flow has no badge and uses the pill below instead.
+        if getattr(self, "_nwjs_edit_badge", None) is not None:
+            self._nwjs_edit_badge.setVisible(bool(_engine))
+        if _engine:
+            self._nwjs_pill.setToolTip(
+                f"RPG Maker {_engine.upper()} \u2014 running through your NW.js runtime\n"
+                f"instead of Proton. Runtime path: Settings \u25b8 Integrations.")
+        self._nwjs_pill.setVisible(bool(_engine) and not self.game)
 
     def _scan_exe_for_store(self, path: str):
         """Scan the install directory for store markers; auto-fill name and store."""
@@ -16956,7 +22628,21 @@ class GameDialog(_NAGODialog):
             # Tool mode keeps the hint but never flips the type — kind must
             # stay "proton" or the is_tool gate fails at save and the tool
             # lands in the Library as a GOG game.
-            if not self.game and not self._as_tool:
+            #
+            # WINDOWS_EXE_EXTS gate: the goggame breadcrumb says which STORE,
+            # not which RUNTIME. GOG ships native Linux builds carrying the
+            # same file, so flipping on the breadcrumb alone classed a Linux
+            # binary as "gog" -> _is_proton_runtime -> launched under umu and
+            # failed. Worse, this flip runs with signals blocked so the runner
+            # pill kept showing "Native" while the DB stored "gog" — the UI
+            # disagreed with the saved value and gave no sign of it.
+            # _on_exe_picked has already set the pill from the same suffix a
+            # few lines earlier; this check just stops that decision being
+            # silently overwritten. The store hint below still fires either
+            # way, and gog_id is still captured at save (see _save) so a
+            # native GOG game keeps ludusavi --gog-id matching.
+            if (not self.game and not self._as_tool
+                    and Path(path).suffix.lower() in WINDOWS_EXE_EXTS):
                 self.type_combo.blockSignals(True)
                 self.type_combo.setCurrentIndex(2)  # gog
                 self.type_combo.blockSignals(False)
@@ -17132,6 +22818,20 @@ class GameDialog(_NAGODialog):
             _txt = _inp.text().strip() if _inp else ""
             _install_dir = _txt or (_find_install_dir(exe_value) if exe_value else "")
 
+        _stored_rating = 0.0
+        if self.game and self.game.get("id"):
+            _rcon = None
+            try:
+                _rcon = db_con()
+                _rrow = _rcon.execute("SELECT rating FROM games WHERE id=?",
+                                      (self.game["id"],)).fetchone()
+                _stored_rating = float((_rrow[0] if _rrow else 0) or 0)
+            except Exception:
+                _stored_rating = float(self.game.get("rating") or 0)
+            finally:
+                if _rcon is not None:
+                    _rcon.close()
+
         self.result_data = {
             "name":                name,
             "exe_path":            exe_value,
@@ -17143,6 +22843,29 @@ class GameDialog(_NAGODialog):
             "is_tool":             (int(bool(self.game.get("is_tool", 0))) if self.game
                                     else (1 if (kind == "proton" and self._as_tool)
                                           else 0)),
+            # use_comet: GOG-only. Gated at the save boundary as well as by the
+            # checkbox's placement, so switching a saved GOG game to another
+            # type can't leave a stale flag behind (same failure the Steam
+            # stale-flag cleanup migration exists to undo).
+            "use_comet":           (1 if (db_game_type == "gog"
+                                          and self.use_comet_chk.isChecked())
+                                    else 0),
+            # use_nwjs: launch-path override, not a runner. Not cleared on a
+            # type change like use_comet/steam_opts above — the checkbox only
+            # exists for an entry whose folder has the MV/MZ layout, and
+            # _refresh_nwjs_pill unticks it if that stops being true, so a
+            # stale 1 can't survive. A stale 1 would be harmless anyway: the
+            # launch path re-checks the runtime and falls back to Proton.
+            "use_nwjs":            (1 if (hasattr(self, "_use_nwjs_cb")
+                                          and self._use_nwjs_cb.isChecked()) else 0),
+            # steam_opts: JSON of the Launch Options generator's controls.
+            # Steam-only, and cleared on any other type so switching a Steam
+            # entry to Proton can't leave a stale blob behind (same stale-flag
+            # failure the Steam cleanup migration exists to undo). Inert either
+            # way — nothing but the generator reads this column.
+            "steam_opts":          (json.dumps(self._steam_opts_state(),
+                                               separators=(",", ":"), sort_keys=True)
+                                    if db_game_type == "steam" else ""),
             # Wine Prefix dropdown choice (Add/Edit Tool only). None when the
             # dropdown was never built (games) or is on its default "__new__"
             # — both cases mean "no explicit prefix-sharing choice was made,
@@ -17201,7 +22924,17 @@ class GameDialog(_NAGODialog):
                                    (1 if self._mh_missing_pref else 0)
                                    if hasattr(self, "_mh_missing_pref")
                                    else (1 if (hasattr(self, "_mangohud_cb") and self._mangohud_cb.isChecked()) else 0)),
-            "rating":              (self._rating_widget.value() if hasattr(self, "_rating_widget") else 0.0),
+            # Combo selection survives setEnabled(False) — no missing-binary
+            # stash needed the way mangohud_enabled above needs one, since
+            # only a checkbox's checked-state gets force-cleared when the
+            # MangoHud binary is missing, not the combo's currentData().
+            "fps_limit":           (self._fps_limit_combo.currentData()
+                                    if hasattr(self, "_fps_limit_combo") else 0) or 0,
+            # No rating control in this dialog any more (see the runner row in
+            # _build). Pass the stored value through so the UPDATE doesn't
+            # zero it — read fresh, since the card's hover stars write the DB
+            # directly and this dialog's game dict may predate that.
+            "rating":              _stored_rating,
             # Store page URL — prepend https:// when the user pasted a bare
             # domain. Empty stays empty (no store menu entry).
             "store_url":           (lambda _u: (f"https://{_u}" if _u and "://" not in _u else _u))(
@@ -17213,7 +22946,9 @@ class GameDialog(_NAGODialog):
             # stale dialog value.
             **({"playtime_minutes": self._pt_minutes_staged}
                if getattr(self, "_playtime_dirty", False) else {}),
-            "hdr_enabled":         0 if db_game_type == "steam" else (
+            # No longer forced to 0 for steam — the flag now drives the
+            # display-side HDR enable for Steam entries too (see _hdr_will_fire).
+            "hdr_enabled":         (
                                    (1 if getattr(self, "_hdr_user_pref", False) else 0)
                                    if (bool(getattr(self, "_upscale_cb", None) and self._upscale_cb.isChecked()))
                                    else (1 if (hasattr(self, "_hdr_cb") and self._hdr_cb.isChecked()) else 0)),
@@ -17229,11 +22964,56 @@ class GameDialog(_NAGODialog):
                                    if (hasattr(self, "_opti_cb") and self._opti_cb.isChecked()
                                        and hasattr(self, "_opti_dll_combo"))
                                    else ""),
+            # Not gated on db_game_type: a GOG *Linux* build saves as "native"
+            # (see the WINDOWS_EXE_EXTS gate in _scan_exe_for_store) but is
+            # still a GOG game, and the id is what lets ludusavi match by
+            # --gog-id instead of falling back to fuzzy name matching. The
+            # scan returns "" for any folder without a goggame breadcrumb, so
+            # non-GOG games are unaffected.
             "gog_id":              (scan_install_dir_for_store(exe_value).get("store_id", "")
-                                    if db_game_type == "gog" and exe_value else ""),
+                                    if exe_value else ""),
             "tmp_prefix_path":     str(self._tmp_prefix_path) if self._tmp_prefix_path else "",
             "install_dir":         _install_dir,
         }
+
+        # Add Tool: installed into a temp prefix, then picked an existing prefix
+        # in the dropdown. Run in Prefix now installs straight into a chosen
+        # prefix, so this only happens when the dropdown changed AFTER an
+        # install. Pinning the shared prefix silently used to orphan the temp
+        # one with the tool's exe still inside it.
+        _choice = self.result_data.get("_prefix_dropdown_choice")
+        _tmp = self._tmp_prefix_path
+        if (not self.game and _choice and _tmp is not None and Path(_tmp).exists()
+                and _norm_prefix_path(_tmp) != _norm_prefix_path(_choice)):
+            _exe_in_tmp = _path_within(exe_value, str(_tmp))
+            if _exe_in_tmp:
+                _box = NAGOMessageBox(
+                    "warning", "Prefix Mismatch",
+                    f"This tool was installed into a new prefix, but the Wine Prefix "
+                    f"menu now points at an existing one.<br><br>"
+                    f"Its executable is inside the new prefix, so it has to keep "
+                    f"that prefix:<br><code>{_tmp}</code>",
+                    parent=self, buttons=("Cancel", "Use New Prefix"),
+                    default_button="Use New Prefix")
+            else:
+                _box = NAGOMessageBox(
+                    "question", "Which Prefix?",
+                    f"Something was installed into a new prefix, but the Wine Prefix "
+                    f"menu now points at an existing one.<br><br>"
+                    f"<b>New</b>: <code>{_tmp}</code><br>"
+                    f"<b>Selected</b>: <code>{_choice}</code><br><br>"
+                    f"Choosing the selected prefix moves the new one to the trash.",
+                    parent=self, buttons=("Cancel", "Use New Prefix", "Use Selected"),
+                    default_button="Use Selected")
+            if not _box.exec() or _box.result_label() == "Cancel":
+                return
+            if _box.result_label() == "Use New Prefix":
+                self.result_data["_prefix_dropdown_choice"] = None
+            else:
+                _how = _trash_or_delete_path(_tmp)
+                _NAGOLog.session(f"[add-game] unused temp prefix removed ({_how}): {_tmp}")
+                self._tmp_prefix_path = None
+                self.result_data["tmp_prefix_path"] = ""
 
         # Commit pending cover to DB before accept()
         gid = self.game.get("id")
@@ -17346,7 +23126,8 @@ class GameDialog(_NAGODialog):
             box.exec()
             if box.result_label() == "Delete":
                 try:
-                    shutil.rmtree(self._tmp_prefix_path, ignore_errors=True)
+                    _how = _trash_or_delete_path(self._tmp_prefix_path)
+                    _NAGOLog.session(f"[add-game] cancelled Add: temp prefix removed ({_how}): {self._tmp_prefix_path}")
                 except Exception as e:
                     _NAGOLog.session(f"[warn] GameDialog.reject: failed to delete tmp prefix {self._tmp_prefix_path}: {e}")
         self._tmp_prefix_path = None
@@ -17574,15 +23355,34 @@ class CoverPickerDialog(_NAGODialog):
         layout.addLayout(footer)
 
     def _browse_local(self):
+        """Cover picker — dedicated last_cover_dir, NOT the shared
+        last_browse_dir.
+
+        Eight browse sites share last_browse_dir, and that is right for seven
+        of them: executables, install folders, the prefixes root and the NW.js
+        runtime all live in the same part of the filesystem, so inheriting each
+        other's last location is useful. Cover art does not — it comes from
+        ~/Pictures or a downloads folder. Sharing the key meant picking a cover
+        sent the next Add Game browse to ~/Pictures, and browsing for an exe
+        sent the next cover dialog into the games folder.
+
+        Same precedent as the dedicated Proton-install key (see _browse_proton_
+        archive): a browse whose natural directory is unrelated gets its own.
+
+        Falls back to last_browse_dir when last_cover_dir has never been set,
+        so the first use after upgrading is no worse than before; it never
+        writes back to the shared key.
+        """
         cfg = load_config()
-        start_dir = cfg.get("last_browse_dir", str(Path.home()))
+        start_dir = (cfg.get("last_cover_dir", "")
+                     or cfg.get("last_browse_dir", "")
+                     or str(Path.home()))
         path, _ = QFileDialog.getOpenFileName(
             self, "Select Cover Image", start_dir,
             "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"
         )
         if path:
-            cfg["last_browse_dir"] = str(Path(path).parent)
-            save_config(cfg)
+            merge_save_config({"last_cover_dir": str(Path(path).parent)})
             self.local_path_input.setText(path)
 
     def _update_selection_label(self):
@@ -17979,6 +23779,47 @@ class _ThumbLoader(_NAGOThread):
         except Exception as e:
             _NAGOLog.session(f"[warn] _ThumbLoader: failed to load thumbnail from {self.url}: {e}")
 # segment under the active tab button, creating a seamless connected look.
+class _ElidedLabel(QLabel):
+    """QLabel that elides with an ellipsis instead of clipping mid-word.
+
+    For labels that share one row with a stretchy sibling and therefore cannot
+    wrap — wrapping grows the row's height, not its width, which makes the
+    whole card jump every time the text changes. Keeps the untruncated string
+    and re-elides on every resize, so it is correct at any dialog width rather
+    than only at the width it happened to be measured at.
+
+    Horizontal size policy is Ignored so the label never pushes the row wider
+    than the layout allotted it; that is also what stops _apply_elide's
+    setText from re-triggering resizeEvent and recursing.
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self._full_text = text or ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored,
+                           QSizePolicy.Policy.Preferred)
+        self._apply_elide()
+
+    def setText(self, text: str):
+        self._full_text = text or ""
+        self._apply_elide()
+
+    def fullText(self) -> str:
+        return self._full_text
+
+    def _apply_elide(self):
+        w = self.width()
+        if w <= 0:
+            QLabel.setText(self, self._full_text)
+            return
+        QLabel.setText(self, QFontMetrics(self.font()).elidedText(
+            self._full_text, Qt.TextElideMode.ElideRight, w))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._apply_elide()
+
+
 class _IslandPanel(QWidget):
     """
     Contains:
@@ -18348,10 +24189,12 @@ class SettingsPage(QWidget):
         ap.addLayout(row3)
         _compat_btn_ss = "padding: 4px 10px;"
 
-        def _vsep():
+        def _vsep(height: int = 22):
+            # NOT settingsSep — that rule pins max-height:1px, which flattens a
+            # vertical separator to a 1x1 dot no matter what setFixedSize says.
             s = QFrame()
-            s.setFixedSize(1, 14)
-            s.setObjectName("settingsSep")
+            s.setObjectName("settingsVSep")
+            s.setFixedSize(1, height)
             return s
 
         def _muted_lbl(text):
@@ -18651,13 +24494,7 @@ class SettingsPage(QWidget):
         env_scroll.setFrameShape(QFrame.Shape.NoFrame)
         grid_outer.addWidget(env_scroll, 1)
         ev.addWidget(self._global_env_grid, 1)
-        saved_global = self.config.get("global_env", "")
-        saved_pairs = []
-        for line in saved_global.splitlines():
-            line = line.strip()
-            if "=" in line:
-                k, _, v = line.partition("=")
-                saved_pairs.append((k.strip(), v.strip()))
+        saved_pairs = list(parse_env_lines(self.config.get("global_env", "")).items())
         if not saved_pairs:
             saved_pairs = [("", "")]
         for k, v in saved_pairs:
@@ -18670,6 +24507,278 @@ class SettingsPage(QWidget):
         advp.addWidget(env_frame, 1)
 
         _add_tab("list", "Advanced", advanced_page)
+
+        # ── TAB 4: Integrations ───────────────────────────────────────────────
+        # Home for third-party services NAGO talks to on the user's behalf.
+        # ONE card following the Tools-card grammar exactly: rows of
+        # [section label fixed 100] + content, split by settingsSep, card
+        # padding 12/10 per row rather than on the frame. comet and the GOG
+        # account were two separate cards until 05-09; they are one feature
+        # (comet cannot run without a GOG token and a token is useless without
+        # comet), and two headings for one feature read as two features. comet
+        # did not fit the General tab's Tools card because that card sits
+        # beside the fixed-height Accent card and a fourth row unbalances the
+        # top row.
+        integrations_page = QWidget()
+        igp = QVBoxLayout(integrations_page)
+        igp.setContentsMargins(24, 14, 24, 20)
+        igp.setSpacing(12)
+        igp.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # ── Integrations card: comet binary + GOG account ─────────────────────
+        # ONE card following the Tools-card grammar: rows of [section label
+        # fixed 100] + content, split by settingsSep. comet and the GOG
+        # account were two separate cards until 05-09; they are one feature
+        # (comet cannot run without a GOG token and a token is useless without
+        # comet), and two headings for one feature read as two features. comet
+        # did not fit the General tab's Tools card because that card sits
+        # beside the fixed-height Accent card and a fourth row unbalances the
+        # top row.
+        #
+        # LAYOUT: a QGridLayout, not two QHBoxLayouts. The two rows must share
+        # a column grid so the player-name field and the GOG code field start
+        # at the same x. Fixed-width spacers cannot do that here — the version
+        # pill sits between the label and the name field and is elastic by
+        # design (70..180: it holds "0.3.2", "Not installed", "checking…" and
+        # "0.3.2 → 0.3.3"), so any hand-computed offset drifts the moment the
+        # pill's text changes. A grid derives the alignment instead of
+        # asserting it.
+        #
+        #   col:    0        1       2        3        4         5      6     7      8
+        #   row 0: comet   pill  install   vsep   Player name  [input ------------->]
+        #   row 1: <───────────────────── settingsSep ─────────────────────────────>
+        #   row 2: GOG    [status ───────────────────>]        [input] globe check logout
+        #
+        # Row 0's input spans 5..8 so its right edge finishes with the row; the
+        # GOG input occupies col 5 alone, so the two LEFT edges line up, which
+        # is the alignment that reads. Row 2's status spans 1..4 for the same
+        # reason from the other side.
+        intg_frame = QFrame()
+        intg_frame.setObjectName("settingsSection")
+        intg_frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        intg_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        intg_grid = QGridLayout(intg_frame)
+        intg_grid.setContentsMargins(12, 10, 12, 10)
+        intg_grid.setHorizontalSpacing(10)
+        # 10 reproduces the old two-QWidget rhythm exactly: each row carried
+        # its own 10px top/bottom padding, so the gap either side of the rule
+        # was 10. Keeping it means this change moves the fields into alignment
+        # and touches nothing else — the card stays 125px tall.
+        intg_grid.setVerticalSpacing(10)
+        # Only the input column absorbs slack; everything else keeps its
+        # natural width. Without this Qt spreads the extra evenly and the
+        # label/pill/button columns drift apart as the window grows.
+        intg_grid.setColumnStretch(5, 1)
+
+        _V = Qt.AlignmentFlag.AlignVCenter
+
+        # ── row 0: comet binary + player name ─────────────────────────────────
+        _lbl = self._section_label("comet")
+        _lbl.setFixedWidth(100)
+        _lbl.setToolTip(
+            "GOG Galaxy Communication Service. Required for online lobbies, "
+            "achievements and friends in GOG games — without it, multiplayer "
+            "titles fall back to LAN-only.")
+        intg_grid.addWidget(_lbl, 0, 0, _V)
+
+        self._comet_ver_pill = _pill_lbl(width=110)
+        self._comet_ver_pill.setMinimumWidth(70)
+        self._comet_ver_pill.setMaximumWidth(180)
+        self._comet_ver_pill.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        intg_grid.addWidget(self._comet_ver_pill, 0, 1, _V)
+
+        self._comet_install_btn = QPushButton()
+        self._comet_install_btn.setIcon(ph_icon("upload-simple", 20))
+        self._comet_install_btn.setObjectName("compatBtn")
+        self._comet_install_btn.setFixedWidth(36)
+        self._comet_install_btn.setToolTip("Install comet")
+        self._comet_install_btn.clicked.connect(self._on_comet_btn)
+        intg_grid.addWidget(self._comet_install_btn, 0, 2, _V)
+
+        # Divides the binary group (name + version + install) from the setting
+        # group (player name). Wrapped in a cell widget because a grid cell
+        # cannot carry the 4px breathing space on either side of the rule the
+        # way addSpacing() did in the old box layout.
+        _vsep_cell = QWidget()
+        _vsep_cell.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        _vsep_box = QHBoxLayout(_vsep_cell)
+        _vsep_box.setContentsMargins(4, 0, 4, 0)
+        _vsep_box.setSpacing(0)
+        _vsep_box.addWidget(_vsep())
+        intg_grid.addWidget(_vsep_cell, 0, 3, _V)
+
+        # Player name shares this row rather than sitting on one of its own —
+        # the binary row had a wide empty gap between the label and the pill.
+        # This is comet's --username argument, NOT a GOG account field: comet
+        # passes the string straight to the game's SDK as user_name
+        # (communication_service.rs:235) with no validation, no lookup, and no
+        # comparison against the account the tokens belong to. Staged like
+        # every other Settings field.
+        _name_lbl = QLabel("Player name")
+        _name_lbl.setObjectName("fieldHintSm")
+        _name_lbl.setFixedWidth(80)
+        intg_grid.addWidget(_name_lbl, 0, 4, _V)
+
+        self.comet_username_input = QLineEdit(self.config.get("comet_username", ""))
+        self.comet_username_input.setObjectName("dlgInput")
+        self.comet_username_input.setPlaceholderText("required by comet")
+        self.comet_username_input.setToolTip(
+            "Name comet reports to the game. Not verified against your GOG "
+            "account — comet accepts any string.")
+        intg_grid.addWidget(self.comet_username_input, 0, 5, 1, 4, _V)
+
+        # ── divider ───────────────────────────────────────────────────────────
+        _intg_sep = QFrame()
+        _intg_sep.setFrameShape(QFrame.Shape.HLine)
+        _intg_sep.setObjectName("settingsSep")
+        _intg_sep.setFixedHeight(1)
+        intg_grid.addWidget(_intg_sep, 1, 0, 1, 9)
+
+        # ── row 2: GOG account ────────────────────────────────────────────────
+        # ONE row carrying both states, not the two rows this was until 05-09.
+        # _refresh_gog_login_state already drove visibility per state, so the
+        # sign-in widgets and the logout button were never on screen together
+        # — the second row existed only to hold the status text.
+        #
+        # NOTE: login/logout are IMMEDIATE actions, not staged — they perform a
+        # network exchange and write COMET_CREDS on the spot. Save does not
+        # commit them and Cancel does not undo them. The player name above IS
+        # staged. Deliberate: staging a token exchange would mean holding a
+        # live credential in memory until Save, and the authorization code
+        # expires in about two minutes.
+        _gog_lbl = self._section_label("GOG")
+        _gog_lbl.setFixedWidth(100)
+        _gog_lbl.setToolTip(
+            "Sign-in happens on gog.com in your browser; NAGO never sees your "
+            "password. Only the returned token is stored.")
+        intg_grid.addWidget(_gog_lbl, 2, 0, _V)
+
+        # Status text. wordWrap is OFF: in a single row a wrapping label grows
+        # the row's height instead of its width, which would make the card jump
+        # every time the text changed. _ElidedLabel adds an ellipsis rather
+        # than clipping mid-word, and _gog_status() mirrors the untruncated
+        # wording into the tooltip, so nothing is lost at any dialog width.
+        self._gog_status_lbl = _ElidedLabel()
+        self._gog_status_lbl.setObjectName("settingsMuted")
+        self._gog_status_lbl.setWordWrap(False)
+        self._gog_status_lbl.setMinimumWidth(0)
+        intg_grid.addWidget(self._gog_status_lbl, 2, 1, 1, 4, _V)
+
+        self._gog_code_input = QLineEdit()
+        self._gog_code_input.setObjectName("dlgInput")
+        self._gog_code_input.setPlaceholderText(
+            "paste the address bar from the page that opens")
+        self._gog_code_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._gog_code_input.setMinimumWidth(220)
+        self._gog_code_input.returnPressed.connect(self._on_gog_submit_code)
+        intg_grid.addWidget(self._gog_code_input, 2, 5, _V)
+
+        self._gog_open_btn = QPushButton("")
+        self._gog_open_btn.setIcon(ph_icon("globe", 22))
+        self._gog_open_btn.setObjectName("secondary")
+        self._gog_open_btn.setFixedWidth(52)
+        self._gog_open_btn.setToolTip(
+            "Open GOG's login page in your browser.\n"
+            "After signing in, copy the address bar — NAGO watches the\n"
+            "clipboard for 2 minutes and picks the code up automatically.\n"
+            "Only GOG redirect URLs are matched; nothing else is read or kept.")
+        self._gog_open_btn.clicked.connect(self._on_gog_open_login)
+        intg_grid.addWidget(self._gog_open_btn, 2, 6, _V)
+
+        self._gog_submit_btn = QPushButton("")
+        self._gog_submit_btn.setIcon(ph_icon("check", 22))
+        self._gog_submit_btn.setObjectName("secondary")
+        self._gog_submit_btn.setFixedWidth(52)
+        self._gog_submit_btn.setToolTip("Sign in with the pasted code")
+        self._gog_submit_btn.clicked.connect(self._on_gog_submit_code)
+        intg_grid.addWidget(self._gog_submit_btn, 2, 7, _V)
+
+        self._gog_logout_btn = QPushButton("")
+        self._gog_logout_btn.setIcon(ph_icon("x-circle", 22))
+        self._gog_logout_btn.setObjectName("secondary")
+        self._gog_logout_btn.setFixedWidth(52)
+        self._gog_logout_btn.setToolTip("Sign out — removes NAGO's stored token")
+        self._gog_logout_btn.clicked.connect(self._on_gog_logout)
+        intg_grid.addWidget(self._gog_logout_btn, 2, 8, _V)
+
+        igp.addWidget(intg_frame)
+
+        # ── NW.js card ────────────────────────────────────────────────────────
+        # A SECOND card, not a row in the comet grid above. That grid pins its
+        # columns so the player-name and GOG-code inputs share a left edge, and
+        # its middle column is an elastic pill — adding an unrelated row would
+        # either have to fit that column structure or disturb it. The page is a
+        # QVBoxLayout, so a separate frame appends below and touches nothing.
+        #
+        # Path only, no bundled download: version selection, extraction and
+        # update handling are what turn this into a large feature, and the
+        # runtime is a single tarball from nwjs.io. NAGO checks the file is
+        # there and executable; it does not run it to read a version, which
+        # would put a subprocess on the settings-open path.
+        nwjs_frame = QFrame()
+        nwjs_frame.setObjectName("settingsSection")
+        nwjs_frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        nwjs_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        _nwv = QVBoxLayout(nwjs_frame)
+        _nwv.setSpacing(6)
+        _nwv.setContentsMargins(12, 10, 12, 10)
+
+        _nw_hdr = QHBoxLayout()
+        _nw_lbl = self._section_label("NW.js Runtime")
+        _nw_lbl.setToolTip(
+            "Path to the 'nw' binary from a Linux NW.js build (nwjs.io).\n"
+            "\n"
+            "RPG Maker MV/MZ games ship as NW.js apps, so a Windows-only\n"
+            "build can run natively here instead of through Proton — faster,\n"
+            "and with no Wine prefix. When you browse for a game executable\n"
+            "NAGO checks for the NW.js layout and offers the choice.\n"
+            "\n"
+            "One runtime serves every game; NAGO never copies it into a game\n"
+            "folder. Roughly one game in five still fails on case-sensitive\n"
+            "asset paths — switch that entry back to Proton.")
+        _nw_hdr.addWidget(_nw_lbl)
+        _nw_hdr.addStretch()
+        # settingsPill, not fieldHint: this is a state readout (is the runtime
+        # usable or not), and the qss already themes ok/error/pending for both
+        # light and dark. A plain grey hint made "File not found" look the same
+        # as "Ready" at a glance.
+        self._nwjs_hint = QLabel("")
+        self._nwjs_hint.setObjectName("settingsPill")
+        _nw_hdr.addWidget(self._nwjs_hint)
+        _nwv.addLayout(_nw_hdr)
+
+        # The extracted NW.js folder holds ~40 files and the one that matters
+        # has no extension, so "browse to NW.js" is not self-explanatory.
+        _nw_help = QLabel("Select the file named \u201cnw\u201d (no extension) inside the "
+                          "extracted NW.js folder \u2014 not nw.exe, not the folder itself.")
+        _nw_help.setObjectName("fieldHint")
+        _nw_help.setWordWrap(True)
+        _nwv.addWidget(_nw_help)
+
+        _nw_row = QHBoxLayout()
+        _nw_row.setSpacing(6)
+        self.nwjs_path_input = QLineEdit(self.config.get("nwjs_path", ""))
+        self.nwjs_path_input.setObjectName("dlgInput")
+        self.nwjs_path_input.setPlaceholderText("/path/to/nwjs/nw")
+        self.nwjs_path_input.textChanged.connect(self._refresh_nwjs_hint)
+        _nw_row.addWidget(self.nwjs_path_input)
+        _nw_browse = QPushButton("Browse")
+        _nw_browse.setObjectName("secondary")
+        _nw_browse.setFixedWidth(80)
+        _nw_browse.clicked.connect(self._browse_nwjs_path)
+        _nw_row.addWidget(_nw_browse)
+        _nw_clear = QPushButton("Reset")
+        _nw_clear.setObjectName("secondary")
+        _nw_clear.setFixedWidth(80)
+        _nw_clear.clicked.connect(lambda: self.nwjs_path_input.setText(""))
+        _nw_row.addWidget(_nw_clear)
+        _nwv.addLayout(_nw_row)
+
+        igp.addWidget(nwjs_frame)
+        self._refresh_nwjs_hint()
+
+        _add_tab("globe", "Integrations", integrations_page)
 
         tab_bar_layout.addStretch()
 
@@ -18696,6 +24805,22 @@ class SettingsPage(QWidget):
         self._refresh_umu_db_status()
         self._refresh_winetricks_status()
         self._refresh_ludusavi_status()
+        self._refresh_comet_status()
+
+    def hideEvent(self, event):
+        """Stop the clipboard watcher whenever this page stops being shown.
+
+        Covers every exit: navigating to another sidebar page, the window
+        closing, and the app quitting. The watcher reads the clipboard, so it
+        must never outlive the page that armed it — leaving it running would
+        mean NAGO watching the clipboard from a screen the user has left.
+        Saving disarms too (see _save).
+        """
+        try:
+            self._disarm_gog_clipboard()
+        except Exception:
+            pass
+        super().hideEvent(event)
 
     def _switch_tab(self, idx: int):
         """Activate tab at idx, update button icon colors."""
@@ -18705,6 +24830,10 @@ class SettingsPage(QWidget):
             active = (i == idx)
             btn.setChecked(active)
             btn.setIcon(ph_icon(icon_name, 15, accent if active else _inactive))
+        # Leaving Integrations stops the clipboard watcher — it should never
+        # outlive the page that armed it.
+        if hasattr(self, "_gog_clip_armed") and self._stack.currentIndex() != idx:
+            self._disarm_gog_clipboard()
         self._stack.setCurrentIndex(idx)
         self._panel.set_active_tab(idx)
 
@@ -18774,9 +24903,34 @@ class SettingsPage(QWidget):
         del_btn.setFixedHeight(28)
         del_btn.setToolTip("Remove variable")
         del_btn.clicked.connect(lambda: self._remove_env_row(row_widget))
+        # Live reserved-key validation. These vars are computed by NAGO and
+        # dropped at launch (see NAGO_MANAGED_ENV); previously a reserved key
+        # typed here just sat looking active and silently did nothing. Flag it
+        # at type time instead, while the user is still looking at the field.
+        def _validate_key(_txt=None, _inp=key_input):
+            bad = _inp.text().strip().upper() in NAGO_MANAGED_ENV
+            _inp.setProperty("envKeyBad", bad)
+            _inp.setToolTip(
+                "NAGO manages this variable itself — it's set from your prefix,\n"
+                "Proton and install-path settings, so a value here is ignored\n"
+                "at launch. Change it in the relevant setting instead."
+                if bad else "")
+            _st = _inp.style()
+            _st.unpolish(_inp)
+            _st.polish(_inp)
+        key_input.textChanged.connect(_validate_key)
+        _validate_key()
         rl.addWidget(key_input, 13)
         rl.addWidget(val_input, 7)
         rl.addWidget(del_btn)
+        # Tag the two fields explicitly. _collect_global_env used to identify
+        # them positionally via findChildren()[0]/[1], which was correct only
+        # because they happen to be constructed key-then-value and are the only
+        # QLineEdits in the row. Adding a third field (or nesting one inside a
+        # container — findChildren recurses) would silently shift the indices
+        # and save mangled env vars with no error. Named refs are order-proof.
+        row_widget._key_input = key_input
+        row_widget._val_input = val_input
         self._env_rows_layout.addWidget(row_widget)
 
     def _remove_env_row(self, row_widget: QWidget):
@@ -18790,11 +24944,15 @@ class SettingsPage(QWidget):
             w = self._env_rows_layout.itemAt(i).widget()
             if w is None:
                 continue
-            inputs = w.findChildren(QLineEdit)
-            if len(inputs) < 2:
+            # Read the fields by their explicit tags (set in _add_env_row), not
+            # by findChildren() position. getattr guards against a row widget
+            # that somehow isn't one of ours.
+            key_input = getattr(w, "_key_input", None)
+            val_input = getattr(w, "_val_input", None)
+            if key_input is None or val_input is None:
                 continue
-            k = inputs[0].text().strip()
-            v = inputs[1].text().strip()
+            k = key_input.text().strip()
+            v = val_input.text().strip()
             if k:
                 lines.append(f"{k}={v}")
         return "\n".join(lines)
@@ -18813,6 +24971,8 @@ class SettingsPage(QWidget):
         # API keys
         self.key_input.setText(cfg.get("sgdb_key", ""))
         self.steam_key_input.setText(cfg.get("steam_api_key", ""))
+        self.comet_username_input.setText(cfg.get("comet_username", ""))
+        self.nwjs_path_input.setText(cfg.get("nwjs_path", ""))
 
         # Proton selector
         self.proton_selector._set_current(cfg.get("default_proton", ""))
@@ -18830,13 +24990,7 @@ class SettingsPage(QWidget):
             item = self._env_rows_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        saved_env = cfg.get("global_env", "")
-        pairs = []
-        for line in saved_env.splitlines():
-            line = line.strip()
-            if "=" in line:
-                k, _, v = line.partition("=")
-                pairs.append((k.strip(), v.strip()))
+        pairs = list(parse_env_lines(cfg.get("global_env", "")).items())
         if not pairs:
             pairs = [("", "")]
         for k, v in pairs:
@@ -18943,6 +25097,21 @@ class SettingsPage(QWidget):
             self.prefix_path_input.setFocus()
             self.prefix_path_input.selectAll()
             return
+        # Create the custom prefixes folder now, while the user is pointing at
+        # it. Validation accepts a not-yet-existing (but creatable) folder, and
+        # prepare_prefix_for_run refuses to create a missing parent outside
+        # NAGO's default folder — so a custom folder that's missing at run time
+        # reliably means an unmounted drive, not "never created".
+        if prefix_path:
+            try:
+                Path(os.path.expandvars(os.path.expanduser(prefix_path))).mkdir(
+                    parents=True, exist_ok=True)
+            except OSError as e:
+                NAGOMessageBox.warning(self, "Invalid Prefixes Location",
+                                       f"Couldn't create the prefixes folder:\n\n{e}")
+                self._switch_tab(0)
+                self.prefix_path_input.setFocus()
+                return
         # Cancel any pending accent debounce — _on_config_saved will apply
         # the stylesheet once, no need for a second application right after.
         if hasattr(self, "_accent_timer"):
@@ -18951,6 +25120,9 @@ class SettingsPage(QWidget):
         # workers, file dialogs, window geometry) may have written since this
         # page snapshotted config; a full-dict save would revert them. See
         # merge_save_config(). self.config is refreshed from the merged result.
+        # Saving ends the login flow as far as the watcher is concerned — it
+        # never survives a Save, even if the two-minute window has not expired.
+        self._disarm_gog_clipboard()
         self._accent_color_original = self._accent_color   # new baseline
         owned = {
             "sgdb_key":         self.key_input.text().strip().strip('"').strip("'"),
@@ -18966,6 +25138,8 @@ class SettingsPage(QWidget):
             "theme":            "light" if self._light_theme_chk.isChecked() else "dark",
             "tray_on_game_run": self._tray_on_game_run.isChecked(),
             "tray_on_close":    self._tray_on_close.isChecked(),
+            "comet_username":   self.comet_username_input.text().strip(),
+            "nwjs_path":        self._nwjs_path_for_save(),
         }
         self.config = merge_save_config(owned)
         self.config_saved.emit(self.config)
@@ -18975,6 +25149,114 @@ class SettingsPage(QWidget):
         path = QFileDialog.getExistingDirectory(self, "Select Prefixes Folder", start)
         if path:
             self.prefix_path_input.setText(path)
+
+    def _nwjs_path_for_save(self) -> str:
+        """Value written to config, with the execute bit ensured on the way
+        out — covers a hand-typed path that never went through Browse."""
+        _p = self.nwjs_path_input.text().strip()
+        if _p:
+            self._ensure_nwjs_executable(_p)
+        return _p
+
+    @staticmethod
+    def _ensure_nwjs_executable(path: str) -> None:
+        """chmod +x the NW.js binary if it lacks the bit.
+
+        The tarball from nwjs.io preserves the bit, but it is routinely lost
+        via a file manager extract, a copy across filesystems, or a sync tool.
+        Doing it here rather than telling the user to run chmod is consistent
+        with what already happens anyway: for an NW.js entry exe_path IS this
+        binary, and the native launch branch chmods exe_path unconditionally
+        before running it. Reporting "not executable" in the hint described a
+        state NAGO was about to fix on its own.
+
+        Called on Browse and on settings save — both explicit user acts
+        designating this file as an executable. NOT called from the hint
+        refresh, which fires on every keystroke: chmod-ing whatever partial
+        path happens to match a real file is a silent permission change the
+        user never asked for.
+        """
+        try:
+            _p = Path(path)
+            if _p.is_file() and not os.access(path, os.X_OK):
+                _p.chmod(_p.stat().st_mode | 0o111)
+        except Exception:
+            pass  # hint will still report the state; launch path retries
+
+    def _browse_nwjs_path(self):
+        # Starting folder, most specific first:
+        #   1. the folder the field already points at — re-picking should land
+        #      among the NW.js files, not somewhere else entirely
+        #   2. last_browse_dir — the shared "where you were last browsing" key
+        #      the game-exe browse already reads and writes
+        #   3. $HOME
+        # The chosen folder is written back to last_browse_dir, matching the
+        # exe browse. Consequence worth knowing: after picking the runtime, the
+        # next Add Game browse opens here too. That is what sharing one key
+        # means; a private key would keep the two apart but would also stop
+        # this dialog inheriting where you already were.
+        _cur = self.nwjs_path_input.text().strip()
+        start = (str(Path(_cur).parent) if _cur
+                 else (self.config.get("last_browse_dir", "") or str(Path.home())))
+        path, _ = QFileDialog.getOpenFileName(
+            self, 'Select the NW.js runtime — the file named "nw"', start)
+        if path:
+            self._ensure_nwjs_executable(path)
+            self.nwjs_path_input.setText(path)
+            self.config["last_browse_dir"] = str(Path(path).parent)
+            merge_save_config({"last_browse_dir": self.config["last_browse_dir"]})
+
+    @staticmethod
+    def _nwjs_path_problem(path: str) -> str:
+        """Return a specific complaint about a chosen path, or "" if it looks
+        like the NW.js binary.
+
+        The pick is ACCEPTED either way — the pill just turns red. Rejecting a
+        file the user explicitly chose would be worse than naming the problem,
+        because this is a heuristic: a renamed or repackaged binary is still
+        valid and only the user can know that.
+
+        nw.exe is called out by name because it is the likely mistake — the
+        nwjs.io downloads page offers Windows and Linux side by side, and the
+        Windows archive has the same layout.
+        """
+        _p = Path(path)
+        _n = _p.name.lower()
+        if _p.is_dir():
+            return "That's a folder — pick the \u201cnw\u201d file inside it"
+        if _n.endswith(".exe"):
+            return "That's the Windows build — download the Linux one"
+        if _p.suffix.lower() in (".pak", ".so", ".dat", ".json", ".dll", ".bin", ".txt"):
+            return f"That's a {_p.suffix.lower()} file — pick \u201cnw\u201d instead"
+        if _n not in ("nw", "nwjs"):
+            return f"Expected a file named \u201cnw\u201d, got \u201c{_p.name}\u201d"
+        return ""
+
+    def _refresh_nwjs_hint(self):
+        """Paint the state pill. Existence + a name sanity check; the execute
+        bit is handled by _ensure_nwjs_executable on Browse and on save, so
+        there is no "found but not executable" state left for the user to act
+        on. Running `nw --version` to report a real version would put a
+        subprocess on every keystroke, which is why this stays cheap.
+
+        pillState drives the colour via the qss: ok green, error red, pending
+        grey. Not-set is pending rather than error — nothing is wrong, the
+        feature simply isn't configured and RPG Maker games run under Proton.
+        """
+        _p = self.nwjs_path_input.text().strip()
+        if not _p:
+            _text, _state = "Not set \u2014 RPG Maker games run under Proton", "pending"
+        elif not Path(_p).exists():
+            _text, _state = "File not found", "error"
+        else:
+            _problem = self._nwjs_path_problem(_p)
+            _text, _state = (_problem, "error") if _problem else ("Ready", "ok")
+        self._nwjs_hint.setText(_text)
+        self._nwjs_hint.setProperty("pillState", _state)
+        # Qt does not restyle on a property change by itself — unpolish/polish
+        # is what makes the [pillState="..."] selector re-evaluate.
+        self._nwjs_hint.style().unpolish(self._nwjs_hint)
+        self._nwjs_hint.style().polish(self._nwjs_hint)
 
     def _refresh_umu_status(self):
         """Repaint the umu row for its install state. Sets the button to its
@@ -19282,6 +25564,264 @@ class SettingsPage(QWidget):
                 "Install update" if self._lud_stage == "update"
                 else "Install Ludusavi")
 
+    # ── comet / GOG ───────────────────────────────────────────────────────────
+    def _refresh_comet_status(self):
+        """Pill + button role from the installed binary; login row from creds.
+        Purely local — no network call on Settings open, same rule as the
+        other tool cards."""
+        ver = get_comet_version()
+        if ver:
+            self._set_pill(self._comet_ver_pill, ver, "ok")
+            self._set_comet_btn_role("check")
+        else:
+            self._set_pill(self._comet_ver_pill, "Not installed", "warn")
+            self._set_comet_btn_role("install")
+        self._refresh_gog_login_state()
+
+    def _set_comet_btn_role(self, role: str):
+        self._comet_btn_role = role
+        if role == "check":
+            self._comet_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
+            self._comet_install_btn.setToolTip("Check for updates")
+        else:
+            self._comet_install_btn.setIcon(ph_icon("upload-simple", 20))
+            self._comet_install_btn.setToolTip("Install comet")
+
+    def _refresh_gog_login_state(self):
+        """Show sign-in vs signed-in. gog_is_logged_in() only checks that a
+        refresh token is on disk — it deliberately does not call GOG, so this
+        stays free to run on every Settings open."""
+        logged_in = gog_is_logged_in()
+        for w in (self._gog_code_input,
+                  self._gog_open_btn, self._gog_submit_btn):
+            w.setVisible(not logged_in)
+        self._gog_logout_btn.setVisible(logged_in)
+        if logged_in:
+            name = self.comet_username_input.text().strip()
+            self._gog_status(f"Signed in as {name}." if name else "Signed in.")
+        else:
+            self._gog_status("Not signed in.")
+
+    def _gog_status(self, text: str, full: str = ""):
+        """Set the GOG row's status text, mirroring it into the tooltip.
+
+        The status label shares one row with the code input and cannot wrap
+        (a wrapping label would grow the row's height, not its width), so a
+        long message is clipped on screen. `full` carries the untruncated
+        wording to the tooltip; when omitted the visible text is used, which
+        still recovers anything the row is too narrow to show."""
+        try:
+            self._gog_status_lbl.setText(text)
+            self._gog_status_lbl.setToolTip(full or text)
+        except RuntimeError:
+            pass
+
+    def _on_comet_btn(self):
+        if getattr(self, "_comet_btn_role", "install") == "check":
+            self._check_comet_latest(get_comet_version())
+        else:
+            self._install_comet()
+
+    def _check_comet_latest(self, version: str):
+        old = getattr(self, "_comet_check_worker", None)
+        if old is not None:
+            try:
+                old.got_version.disconnect()
+            except Exception:
+                pass
+        self._comet_install_btn.setEnabled(False)
+        self._set_pill(self._comet_ver_pill, "checking…", "pending")
+        self._comet_check_current = version
+        self._comet_check_worker = CometLatestVersionWorker()
+        self._comet_check_worker.got_version.connect(self._on_comet_version_check)
+        self._comet_check_worker.finished.connect(
+            self._comet_check_worker.deleteLater)
+        # Identity-guarded clear — mirrors the umu/ludusavi race guard.
+        _w = self._comet_check_worker
+        _w.finished.connect(
+            lambda w=_w: self._comet_check_worker is w
+            and setattr(self, "_comet_check_worker", None))
+        self._comet_check_worker.start()
+
+    def _on_comet_version_check(self, latest: str):
+        # Widget may be gone if the app quit during the blocking GET.
+        try:
+            current = getattr(self, "_comet_check_current", "")
+            self._comet_install_btn.setEnabled(True)
+            if not latest:
+                self._set_pill(self._comet_ver_pill, "Check failed", "error")
+                return
+            if (current or "").lstrip("v").strip() == latest.lstrip("v").strip():
+                self._set_pill(self._comet_ver_pill, "Up to date", "ok")
+            else:
+                self._set_pill(
+                    self._comet_ver_pill, f"{current} → {latest}", "warn")
+                self._set_comet_btn_role("install")
+        except RuntimeError:
+            return
+
+    def _install_comet(self):
+        self._comet_install_btn.setEnabled(False)
+        self._comet_worker = CometInstallWorker()
+        self._comet_worker.progress.connect(
+            lambda t: self._set_pill(self._comet_ver_pill, t, "pending"))
+        self._comet_worker.finished_ok.connect(self._on_comet_installed)
+        self._comet_worker.failed.connect(self._on_comet_install_failed)
+        self._comet_worker.finished.connect(self._comet_worker.deleteLater)
+        _w = self._comet_worker
+        _w.finished.connect(
+            lambda w=_w: self._comet_worker is w
+            and setattr(self, "_comet_worker", None))
+        self._comet_worker.start()
+
+    def _on_comet_installed(self, tag: str):
+        try:
+            self._comet_install_btn.setEnabled(True)
+            _invalidate_comet_version_cache()
+            self._refresh_comet_status()
+        except RuntimeError:
+            return
+
+    def _on_comet_install_failed(self, msg: str):
+        try:
+            self._comet_install_btn.setEnabled(True)
+            self._set_pill(self._comet_ver_pill, "Failed", "error")
+            NAGOMessageBox.warning(self, "comet Install Failed", msg)
+        except RuntimeError:
+            return
+
+    def _on_gog_open_login(self):
+        """Open GOG's OAuth page in the user's browser, then watch the clipboard.
+
+        A loopback redirect is impossible here — redirect_uri is registered
+        against Galaxy's OAuth client and cannot be changed — and NAGO has no
+        embedded browser, so the code cannot be captured automatically. Every
+        other Linux GOG client (Heroic, Lutris, Minigalaxy) solves this by
+        being the browser; NAGO watches the clipboard instead, which removes
+        the paste step without taking on a browser engine.
+        """
+        QDesktopServices.openUrl(QUrl(GOG_LOGIN_URL))
+        self._arm_gog_clipboard()
+        self._gog_status(
+            "Watching clipboard…",
+            "Log in, then copy the whole address bar — NAGO picks it up "
+            "automatically. Already signed in? The page may flash past; copy "
+            "it anyway. Watching the clipboard for 2 minutes."
+        )
+        self._gog_code_input.setFocus()
+
+    def _arm_gog_clipboard(self):
+        """Listen for a GOG redirect URL on the clipboard.
+
+        Deliberately narrow: armed only by the Get code button, disarmed on
+        success, on failure, on leaving the tab, and after two minutes (roughly
+        an authorization code's own lifetime). Only GOG_REDIRECT_RE matches are
+        acted on; anything else is discarded without being stored or logged.
+        """
+        self._disarm_gog_clipboard()
+        cb = QApplication.clipboard()
+        if cb is None:
+            return
+        cb.dataChanged.connect(self._on_gog_clipboard_changed)
+        self._gog_clip_armed = True
+        self._gog_clip_timer = QTimer(self)
+        self._gog_clip_timer.setSingleShot(True)
+        self._gog_clip_timer.timeout.connect(self._on_gog_clip_timeout)
+        self._gog_clip_timer.start(120_000)
+
+    def _disarm_gog_clipboard(self):
+        if getattr(self, "_gog_clip_armed", False):
+            cb = QApplication.clipboard()
+            if cb is not None:
+                try:
+                    cb.dataChanged.disconnect(self._on_gog_clipboard_changed)
+                except (TypeError, RuntimeError):
+                    pass
+        self._gog_clip_armed = False
+        t = getattr(self, "_gog_clip_timer", None)
+        if t is not None:
+            t.stop()
+
+    def _on_gog_clip_timeout(self):
+        self._disarm_gog_clipboard()
+        try:
+            if not gog_is_logged_in():
+                self._gog_status(
+                    "Stopped watching.",
+                    "Stopped watching the clipboard. Paste the URL in the "
+                    "field, or press the globe button again to reopen the "
+                    "login page and restart the 2-minute watch.")
+        except RuntimeError:
+            pass
+
+    def _on_gog_clipboard_changed(self):
+        try:
+            cb = QApplication.clipboard()
+            text = cb.text() if cb is not None else ""
+        except RuntimeError:
+            return
+        m = GOG_REDIRECT_RE.search(text or "")
+        if not m:
+            return   # not a GOG redirect — ignored, not retained
+        self._disarm_gog_clipboard()
+        try:
+            self._gog_code_input.setText(m.group(1))
+            self._on_gog_submit_code()
+        except RuntimeError:
+            return
+
+    def _on_gog_submit_code(self):
+        code = gog_extract_code(self._gog_code_input.text())
+        if not code:
+            self._gog_status(
+                "Not a GOG code.",
+                "That doesn't look like a GOG redirect URL or code.")
+            return
+        self._gog_code_input.setEnabled(False)
+        self._gog_submit_btn.setEnabled(False)
+        self._gog_status("Exchanging code with GOG…")
+        self._gog_worker = GOGLoginWorker(code)
+        self._gog_worker.finished_ok.connect(self._on_gog_login_ok)
+        self._gog_worker.failed.connect(self._on_gog_login_failed)
+        self._gog_worker.finished.connect(self._gog_worker.deleteLater)
+        _w = self._gog_worker
+        _w.finished.connect(
+            lambda w=_w: self._gog_worker is w
+            and setattr(self, "_gog_worker", None))
+        self._gog_worker.start()
+
+    def _on_gog_login_ok(self):
+        self._disarm_gog_clipboard()
+        try:
+            self._gog_code_input.setEnabled(True)
+            self._gog_submit_btn.setEnabled(True)
+            self._gog_code_input.clear()   # code is spent; never keep it around
+            self._refresh_gog_login_state()
+        except RuntimeError:
+            return
+
+    def _on_gog_login_failed(self, msg: str):
+        self._disarm_gog_clipboard()
+        try:
+            self._gog_code_input.setEnabled(True)
+            self._gog_submit_btn.setEnabled(True)
+            self._gog_code_input.clear()   # codes are single-use; a retry needs a new one
+            self._gog_status("Sign-in failed.",
+                             msg + " Get a fresh code and try again.")
+        except RuntimeError:
+            return
+
+    def _on_gog_logout(self):
+        if NAGOMessageBox.question(
+            self, "Sign Out of GOG",
+            "Remove NAGO's stored GOG credentials?\n\n"
+            "This does not revoke access on GOG's side — do that from your "
+            "GOG account page if you need to."
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        gog_logout()
+        self._refresh_gog_login_state()
+
     def _on_lud_btn(self):
         role = getattr(self, "_lud_btn_role", "install")
         if role == "check":
@@ -19303,9 +25843,7 @@ class SettingsPage(QWidget):
         self._set_pill(self._lud_ver_pill, "checking…", "pending")
         self._lud_check_current = version
         self._lud_check_worker = LudusaviLatestVersionWorker()
-        self._lud_check_worker.got_version.connect(
-            lambda latest: self._on_latest_ludusavi_version(
-                getattr(self, "_lud_check_current", ""), latest))
+        self._lud_check_worker.got_version.connect(self._on_ludusavi_version_check)
         self._lud_check_worker.finished.connect(self._lud_check_worker.deleteLater)
         # Identity-guarded clear — see _check_umu_latest for the race.
         _w = self._lud_check_worker
@@ -19313,6 +25851,17 @@ class SettingsPage(QWidget):
             lambda w=_w: self._lud_check_worker is w
             and setattr(self, "_lud_check_worker", None))
         self._lud_check_worker.start()
+
+    def _on_ludusavi_version_check(self, latest: str):
+        # Mirrors _on_umu_version_check: bail out gracefully if the widget was
+        # destroyed while the worker's blocking HTTP GET was still running
+        # (app quit mid-check). The umu path had this guard; this one didn't,
+        # so the unguarded setEnabled() below could raise on shutdown.
+        try:
+            current = getattr(self, "_lud_check_current", "")
+            self._on_latest_ludusavi_version(current, latest)
+        except RuntimeError:
+            return
 
     def _on_latest_ludusavi_version(self, current: str, latest: str):
         self._lud_install_btn.setEnabled(True)
@@ -19439,14 +25988,31 @@ class LibraryPage(QWidget):
         # A QTimer polls every 2 seconds to clean up entries whose process exited
         # and to fire the post-exit hook command.
         self._running_games: dict[int, tuple] = {}
+        # comet processes keyed by game id, parallel to _running_games in the
+        # same way _tool_dpi_restore is. NOT folded into the _running_games
+        # tuple: that tuple is destructured positionally at several sites and a
+        # missed unpack throws at runtime, in the launch path.
+        #
+        # Tracking is required because comet's --quit is NOT reliable. Its idle
+        # check is `active_clients == 0 && ever_connected` (comet main.rs:354),
+        # and ever_connected is only set inside the accept branch (line 374) —
+        # so if the game never connects (crash before Galaxy SDK init, a title
+        # that doesn't use the SDK, a Proton failure), comet loops forever
+        # holding port 9977. start_new_session=True detaches it from NAGO's
+        # process group, so quitting NAGO would not collect it either.
+        self._comet_procs: dict[int, object] = {}
         # gid → (umu_bin, env) for running tools that launched with a DPI
         # override — consumed by the exit poll to restore LogPixels.
         self._tool_dpi_restore: dict[int, tuple] = {}
+        # gid → leftover-service watch state (see _watch_leftover_services).
+        self._svc_watch: dict[int, dict] = {}
         # Games whose launch prep (phase 1) is in flight — blocks double-launch
         # between the Play click and the actual Popen in phase 2.
         self._launching_games: set = set()
         # Maps game_id -> _LaunchPrepWorker while phase-1 prep runs.
         self._launch_prep_workers: dict[int, object] = {}
+        # Play-click time per gid, for the 'NAGO prep' line in the launch log.
+        self._launch_clicked: dict[int, float] = {}
         # Maps game_id -> HDR-disable command for running games whose launch
         # enabled HDR. Kept SEPARATE from the post-exit cmd string so the
         # restore can be skipped while another HDR game is still running
@@ -19577,8 +26143,16 @@ class LibraryPage(QWidget):
 
     def reload(self, filter_text: str = None, category_id: int = None):
         """Full rebuild — destroys and recreates all cards from DB.
-        Call only when the game list itself changes: startup, add, delete,
-        card-width change. For view switches and search use _apply_filter().
+
+        Only three callers: startup, a Library<->Tools conversion
+        (_edit_game when is_tool flips), and a card-width change
+        (_on_config_saved). Add / edit / delete / hide / category-assign are
+        all INCREMENTAL — they mutate _all_games / _game_cats / _cards
+        directly and end with _apply_filter(). Do NOT add callers here for
+        those paths; a full rebuild re-composes every cover and flashes the
+        whole grid.
+
+        For view switches and search use _apply_filter().
         When called with no args, preserves the current filter/category state."""
         # Preserve existing view state if no explicit args given
         if filter_text is None:
@@ -19641,6 +26215,7 @@ class LibraryPage(QWidget):
             card.show_log_requested.connect(self._show_game_log)
             card.delete_prefix_requested.connect(self._delete_prefix)
             card.force_terminate_requested.connect(self._force_terminate_game)
+            card.kill_prefix_procs_requested.connect(self._kill_prefix_processes)
             card.run_in_prefix_requested.connect(self._run_file_in_prefix)
             card.stop_prefix_run_requested.connect(self._stop_prefix_run)
             card.hide_requested.connect(self._toggle_hide_game)
@@ -19810,6 +26385,13 @@ class LibraryPage(QWidget):
             db_set_game_categories(game["id"], new_ids)
             # Keep in-memory category map in sync so _apply_filter is correct
             self._game_cats[game["id"]] = set(new_ids)
+            # Re-evaluate visibility. In a category view the game may have just
+            # been removed from the category on screen, so its card has to
+            # disappear now rather than on the next navigation. Mirrors how
+            # _toggle_hide_game and _delete_game end. In the Library root and on
+            # the Tools grid (flat, cat is always None) this is a harmless
+            # no-op reflow.
+            self._apply_filter(self._current_filter_text, self._current_category_id)
             self.status_message.emit(f"Categories updated for {game['name']}")
 
     def _on_thumb_loaded(self, gid: int, img: QImage, gen: int):
@@ -19833,10 +26415,46 @@ class LibraryPage(QWidget):
         if (gid in self._running_games
                 or gid in self._launching_games
                 or any(e[0] == gid for e in self._steam_watched.values())):
+            # Say why. This used to return in total silence, which made a
+            # wedged tracker indistinguishable from a broken launch: the card
+            # showed running, Play did nothing, and nothing anywhere recorded
+            # a reason. Name the condition in both the log and the status bar.
+            if gid in self._running_games:
+                _why = "NAGO still has it marked as running"
+            elif gid in self._launching_games:
+                _why = "a launch is already in progress"
+            else:
+                _why = "Steam reports it as running"
+            # Session log, NOT launch: _log_launch() calls clear_launch() at
+            # the start of every real launch, so a refusal recorded there would
+            # be wiped by the next successful launch and, until then, would sit
+            # inside a "Last Launch" record describing a different game. A
+            # refusal is a session-level event. The [warn] tag also mirrors it
+            # to stderr, so it survives even if the app aborts.
+            _NAGOLog.session(
+                f"[warn] launch refused — '{game.get('name', gid)}' (id {gid}): {_why}")
+            self.status_message.emit(
+                f"{game.get('name', 'Game')} won't start — {_why}. "
+                f"Use Force Terminate to clear it.")
             return
         self._launching_games.add(gid)
+        self._launch_clicked[gid] = time.monotonic()
         worker = _LaunchPrepWorker(game, parent=self)
         worker.ready.connect(self._launch_game_phase2)
+        # Second, independent net under phase 2's finally.
+        #
+        # _launching_games is discarded in exactly one place — the finally of
+        # _launch_game_phase2 — and phase 2 only runs if `ready` is delivered.
+        # Any path where it isn't (an exception in run() outside its try
+        # blocks, an exception in phase 2's first lines which sit above its
+        # try, or teardown between `ready` being queued and delivered) leaks
+        # the gid permanently, and every later Play hits the guard above and
+        # silently does nothing until the app restarts.
+        #
+        # `finished` fires whenever the thread ends, however it ended, so this
+        # always clears. Racing phase 2's finally is harmless: set.discard is
+        # idempotent and both run on the main thread.
+        worker.finished.connect(lambda g=gid: self._launching_games.discard(g))
         worker.finished.connect(worker.deleteLater)
         self._launch_prep_workers[gid] = worker
         worker.start()
@@ -19851,6 +26469,11 @@ class LibraryPage(QWidget):
         for _w in prep.get("warnings", []):
             self.status_message.emit(_w)
         log_file = None  # initialised here so the except handler can close it on crash
+        # Start this launch's record here, not in _log_launch: phase 2 logs
+        # runner / shared-prefix / tool DPI / cwd notes BEFORE the record is
+        # written, and _log_launch's clear used to wipe them. It now carries
+        # them over into the record instead.
+        _NAGOLog.clear_launch()
         try:
             # Prep results computed by _LaunchPrepWorker (phase 1).
             _hdr_will_fire    = prep["hdr_will_fire"]
@@ -19875,10 +26498,112 @@ class LibraryPage(QWidget):
                     "LANGUAGE":    "ja_JP",
                 })
             # Proton toggles
-            _is_proton_runtime = game["game_type"] in ("proton", "gog")
-            if game.get("use_wined3d"):
+            # Excludes system-Wine Tools (SYSTEM_WINE_SENTINEL): PROTON_*/DXVK_HDR
+            # below are Proton wrapper-script and DXVK env vars. Plain Wine reads
+            # neither — DXVK isn't bundled with a distro Wine package the way it
+            # is with every Proton build, and there's no wrapper script to read
+            # PROTON_NO_ESYNC etc. Sending them would be inert noise at best;
+            # excluding them keeps the launch-env dump in Logs honest about what
+            # this runner actually consumes.
+            # _nwjs_active: this entry is flagged for NW.js AND the configured
+            # runtime is usable right now. Computed once and reused by the
+            # command builder below. False for a stale flag (runtime cleared,
+            # moved or deleted), which is what makes the Proton path the
+            # automatic fallback rather than an error.
+            _nwjs_cfg_path = (load_config().get("nwjs_path", "") or "").strip()
+            _nwjs_active = (bool(game.get("use_nwjs")) and nwjs_runtime_ok(_nwjs_cfg_path))
+            # Ticked but unusable: ASK rather than silently reroute. The user
+            # chose NW.js for this game, so quietly launching it under Proton
+            # would look like the choice was ignored — and the cause (a moved
+            # folder, a cleared path, a lost execute bit) is invisible unless
+            # someone reads the launch log.
+            #
+            # Default button is "Run under Proton" so Enter always ends in the
+            # game starting; the dialog can delay a launch but never block it.
+            # The second option unticks this game's own flag (see below), so
+            # the question is asked at most once per game and the entry stops
+            # claiming NW.js the moment the user declines.
+            if bool(game.get("use_nwjs")) and not _nwjs_active:
+                _nw_why = ("no runtime is set in Settings" if not _nwjs_cfg_path
+                           else f"not found at:\n{_nwjs_cfg_path}"
+                           if not Path(_nwjs_cfg_path).is_file()
+                           else f"not executable:\n{_nwjs_cfg_path}")
+                _nw_dlg = NAGOMessageBox(
+                    "warning", "NW.js runtime unavailable",
+                    f"{game['name']} is set to run through the NW.js runtime, "
+                    f"but {_nw_why}.\n\n"
+                    f"It can run under Proton instead \u2014 the game's prefix and "
+                    f"Compatibility settings apply as normal.",
+                    self, buttons=("Open Settings", "Run under Proton"),
+                    default_button="Run under Proton",
+                    checkbox_label="Stop using NW.js for this game")
+                _nw_dlg.exec()
+                # Unticks THIS game's flag rather than writing a global mute.
+                # A global "don't ask again" would leave every entry claiming
+                # NW.js while silently running under Proton — the row would
+                # describe something that isn't happening. Clearing the flag
+                # makes the entry honest, and the Compatibility tab reappears
+                # with it because that tab is bound to the same flag.
+                #
+                # Per-game by consequence: with several NW.js games you answer
+                # once each, and re-tick by hand if the runtime comes back.
+                # That is the cost of not having a global mute, and it is the
+                # right way round.
+                if _nw_dlg.checkbox_checked():
+                    _con = None
+                    try:
+                        _con = db_con()
+                        _con.execute("UPDATE games SET use_nwjs=0 WHERE id=?", (game["id"],))
+                        _con.commit()
+                    except Exception as _e:
+                        _NAGOLog.launch(f"[warn] couldn't clear use_nwjs: {_e}")
+                    finally:
+                        if _con is not None:
+                            _con.close()
+                    game["use_nwjs"] = 0
+                    _NAGOLog.launch("NW.js          disabled for this game at user request")
+                if _nw_dlg.result_label() == "Open Settings":
+                    _NAGOLog.launch("NW.js          runtime unavailable \u2014 launch cancelled, "
+                                    "user opened Settings")
+                    _win = self.window()
+                    if hasattr(_win, "_show_settings"):
+                        _win._show_settings()
+                    return
+            # Gated HERE rather than at the ~54 call sites that read it: with
+            # the override active the process being launched is the NW.js
+            # binary, which reads none of PROTON_*. Inert either way, but it
+            # would otherwise fill the launch log with variables that cannot
+            # apply and imply Proton is involved when it isn't.
+            # A Windows executable cannot run as a native Linux process, so it
+            # goes to Proton whenever the NW.js override is not active — no
+            # matter what the runner says. Deliberately NOT gated on use_nwjs:
+            # three separate paths land a .exe on a "native" entry, and all
+            # three crashed with OSError [Errno 8] Exec format error before
+            # this check existed —
+            #   • ticking the NW.js box, then unticking it (measured: id 223)
+            #   • switching the runner to Native by hand on a .exe entry
+            #   • rows saved Native with a .exe by a build predating the
+            #     WINDOWS_EXE_EXTS suffix logic
+            # Gating on the flag only covered the first, and only while the
+            # flag was still set — which is exactly when it wasn't needed.
+            #
+            # Safe without any prior setup: resolve_prefix creates the prefix on
+            # first launch when missing, and an empty proton_path already falls
+            # back to config["default_proton"] a few lines below.
+            _nwjs_fallback = (not _nwjs_active
+                              and Path(game.get("exe_path") or "").suffix.lower()
+                                  in WINDOWS_EXE_EXTS)
+            if _nwjs_fallback and game["game_type"] == "native":
+                _NAGOLog.launch("runner         native entry has a Windows executable "
+                                "\u2014 launching through Proton")
+            # _nwjs_fallback is included so the fallback entry gets real Proton
+            # env despite its runner reading "native".
+            _is_proton_runtime = ((game["game_type"] in ("proton", "gog") or _nwjs_fallback)
+                                  and game.get("proton_path") != SYSTEM_WINE_SENTINEL
+                                  and not _nwjs_active)
+            if game.get("use_wined3d") and _is_proton_runtime:
                 extra_env["PROTON_USE_WINED3D"] = "1"
-            if game.get("use_wow64"):
+            if game.get("use_wow64") and _is_proton_runtime:
                 extra_env["PROTON_USE_WOW64"] = "1"
             # PROTON_ENABLE_WAYLAND only does anything inside the Proton runtime.
             # Native games ignore it but it'd still get logged as an "added" env
@@ -19888,6 +26613,17 @@ class LibraryPage(QWidget):
                 and not _gamescope_active
                 and _is_proton_runtime):
                 extra_env["PROTON_ENABLE_WAYLAND"] = "1"
+                # PROTON_USE_WAYLAND: confirmed via GE-Proton's own script
+                # (grep) to map to the SAME compat flag ("wayland") as
+                # PROTON_ENABLE_WAYLAND via consecutive check_environment()
+                # calls — a genuine synonym, not a separate mechanism (same
+                # confirmation method used for PROTON_USE_HDR). Mirrored here
+                # for the same reason it matters far more below: check_environment
+                # applies each PRESENT var in call order, so an inherited or
+                # per-game PROTON_USE_WAYLAND with a different value than
+                # PROTON_ENABLE_WAYLAND can silently override it — this isn't
+                # just redundancy, it's closing a real override path.
+                extra_env["PROTON_USE_WAYLAND"] = "1"
             if game.get("hdr_enabled") and not game.get("upscale_enabled"):
                 if _gamescope_active:
                     # Gamescope owns the HDR pipeline — inject DXVK_HDR=1 only;
@@ -19904,7 +26640,21 @@ class LibraryPage(QWidget):
                     # the kscreen-doctor mode flip (run as the pre-cmd above)
                     # is the only thing actually needed.
                     extra_env["PROTON_ENABLE_WAYLAND"] = "1"
+                    extra_env["PROTON_USE_WAYLAND"] = "1"  # synonym, see note above
                     extra_env["PROTON_ENABLE_HDR"] = "1"
+                    # PROTON_USE_HDR: confirmed via GE-Proton's own proton
+                    # script (grep) to be a second accepted spelling of the
+                    # SAME compat flag as PROTON_ENABLE_HDR — both map to
+                    # "hdr" via consecutive check_environment() calls, not two
+                    # different mechanisms. Safe to set alongside it. Inert on
+                    # builds that don't parse this name (e.g. Proton-CachyOS,
+                    # which reads neither HDR var at all — confirmed absent
+                    # from its script). NOT extended to the gamescope branch
+                    # above: that branch deliberately sets neither HDR var,
+                    # gamescope owns HDR there and stacking flags on top of
+                    # it is the one combination in this feature already known
+                    # to conflict.
+                    extra_env["PROTON_USE_HDR"] = "1"
             # FSR4 Upgrade — replace the game's bundled FSR 3.1 DLL
             if _is_proton_runtime:
                 _fsr4_upgrade = (game.get("fsr4_upgrade") or "").strip()
@@ -19930,38 +26680,69 @@ class LibraryPage(QWidget):
             #
             # ntsync gets both PROTON_NO_NTSYNC and PROTON_USE_NTSYNC, inverted
             # against each other, because two conventions are genuinely live in
-            # the wild: GE-Proton10-10+/official Proton 11/current CachyOS read
-            # PROTON_NO_NTSYNC (opt-out, default-on); GE-Proton10-9 reads
-            # PROTON_USE_NTSYNC (opt-in, default-off) and was confirmed (grep)
-            # to not read PROTON_NO_NTSYNC at all — and vice versa, 10-10 was
-            # confirmed to not read PROTON_USE_NTSYNC. Each var is inert noise
-            # on the build that doesn't read it, so sending both is safe on
-            # every build checked, with no Proton-version detection needed.
+            # the wild: GE-Proton10-10+/official Proton 11 read PROTON_NO_NTSYNC
+            # (opt-out, default-on); GE-Proton10-9 reads PROTON_USE_NTSYNC
+            # (opt-in, default-off) and was confirmed (grep) to not read
+            # PROTON_NO_NTSYNC at all — and vice versa, 10-10 was confirmed to
+            # not read PROTON_USE_NTSYNC. Each var is inert noise on the build
+            # that doesn't read it, so sending both is safe on every build
+            # checked, with no Proton-version detection needed.
+            #
+            # CORRECTION 02-09-2026: this block previously listed "current
+            # CachyOS" among the PROTON_NO_NTSYNC readers. A fresh grep of both
+            # installed CachyOS builds returns ZERO ntsync hits of any kind —
+            # Proton-CachyOS does not implement the toggle at all, under either
+            # name. GE-Proton 11-6 does: check_environment("PROTON_NO_NTSYNC",
+            # "nontsync") -> WINENTSYNC. Keep sending both regardless: the pair
+            # is inert where unread, and PROTON_USE_NTSYNC still has a confirmed
+            # reader in GE-Proton10-9, which a user may install at any time.
+            # Do NOT drop either var on the strength of a current-builds-only
+            # grep — that is exactly the reasoning that produced this error.
             # esync/fsync have only ever had the disable-only flag — no "USE_"
             # variant exists or has existed for either, confirmed via source
             # and web search — so they don't get this treatment.
+            #
+            # PROTON_NO_ESYNC is listed by Valve as "Obsoleted in Proton 11.0"
+            # (verified against the proton_11.0 README's runtime options table,
+            # where it sits with PROTON_USE_SECCOMP/PROTON_USE_D9VK rather than
+            # the live options). That README describes UPSTREAM Proton ONLY.
+            # Hardware greps 02-09-2026 show both forks NAGO actually targets
+            # still parse it: Proton-CachyOS (check_environment("PROTON_NO_ESYNC",
+            # "noesync") -> WINEESYNC=0) and GE-Proton 11-6 (3 hits). So it is
+            # LIVE on every installed runner, not legacy. The checkbox label was
+            # "No esync *" with a legacy asterisk; that marker was removed for
+            # this reason — do not re-add it from the README alone.
+            # It's sent unconditionally either way: effective where read,
+            # ignored where not, no runner-version detection needed. Note
+            # PROTON_NO_FSYNC and PROTON_NO_NTSYNC are NOT obsoleted — both are
+            # still live entries in that same 11.0 table — so do not extend the
+            # legacy treatment to them without re-checking the README.
             if _is_proton_runtime:
                 extra_env["PROTON_NO_ESYNC"]   = "1" if game.get("no_esync")  else "0"
                 extra_env["PROTON_NO_FSYNC"]   = "1" if game.get("no_fsync")  else "0"
                 _no_ntsync = bool(game.get("no_ntsync"))
                 extra_env["PROTON_NO_NTSYNC"]  = "1" if _no_ntsync else "0"
                 extra_env["PROTON_USE_NTSYNC"] = "0" if _no_ntsync else "1"
-            # Video decode mode
+            # Video decode mode — Proton-only var. Confirmed by grepping the
+            # user's actual installed proton scripts (not assumed from docs):
+            # NAGO was sending PROTON_MEDIA_USE_GST, which appears in ZERO of
+            # six installed Proton builds (GE-Proton10-14, GE-Proton9-4,
+            # Proton-GE Latest, UMU-Proton-10.0-4, and both Proton-CachyOS
+            # builds). The correct name — PROTON_MEDIA_FORCE_GST — exists
+            # only on the two Proton-CachyOS builds; none of the GE/UMU-Proton
+            # builds have a GStreamer-forcing mechanism under any name, so
+            # this checkbox is a genuine no-op there regardless of spelling.
+            # Both names are sent: an env var check_environment() doesn't
+            # recognize is simply skipped, not an error, so the old spelling
+            # costs nothing to keep as a fallback for any fork that reads it.
             _vdm = game.get("video_decode_mode", "default") or "default"
-            if _vdm == "winegstreamer":
+            if _vdm == "winegstreamer" and _is_proton_runtime:
+                extra_env["PROTON_MEDIA_FORCE_GST"] = "1"
                 extra_env["PROTON_MEDIA_USE_GST"] = "1"
 
             # Global env vars — loaded from config, applied before per-game vars
             # so per-game always wins. Parse newline-separated KEY=VALUE pairs.
-            global_env_raw = self.config.get("global_env", "")
-            global_env = {}
-            for _line in global_env_raw.splitlines():
-                _line = _line.strip()
-                if "=" in _line:
-                    _k, _, _v = _line.partition("=")
-                    _k = _k.strip()
-                    if _k:
-                        global_env[_k] = _v.strip()
+            global_env = parse_env_lines(self.config.get("global_env", ""))
 
             if game["game_type"] == "steam":
                 appid = (game.get("exe_path") or "").strip()
@@ -19985,7 +26766,36 @@ class LibraryPage(QWidget):
                 env = os.environ.copy()
                 # Note: launch_args are intentionally NOT appended for Steam-type games —
                 # Steam manages per-game launch options through its own UI.
-            elif game["game_type"] == "native":
+            elif _nwjs_active:
+                # NW.js override — checked BEFORE the native/proton branches so
+                # it wins for either runner, though in practice the entry is a
+                # Proton one (its exe is a Windows .exe; that is what made it an
+                # RPG Maker MV/MZ game in the first place).
+                #
+                # Falls through to the normal branches whenever the runtime is
+                # not usable: _nwjs_active already folded in nwjs_runtime_ok, so
+                # clearing the path in Settings, moving the folder or deleting
+                # the binary silently reverts the entry to Proton rather than
+                # failing the launch. Nothing the user has to notice or fix.
+                _nw_bin = (load_config().get("nwjs_path", "") or "").strip()
+                env = os.environ.copy()
+                cmd = nwjs_launch_cmd(game["exe_path"], _nw_bin,
+                                      self._parse_launch_args(game.get("launch_args", "")))
+                cwd = str(Path(game["exe_path"]).parent)
+                _NAGOLog.launch(f"NW.js          {_nw_bin}")
+                _NAGOLog.launch(f"NW.js game dir {cwd}")
+                # HOME set in the env vars (per-game over global, the same
+                # precedence as the merge below): the user is redirecting a
+                # home-seeking save plugin. The merge applies their value;
+                # this only keeps X11/audio auth pointed at the real home so
+                # the redirect can't break the window or sound, and logs where
+                # HOME ends up. NAGO never redirects HOME or creates a folder
+                # on its own — see nwjs_pin_session_auth.
+                _nw_home_env = (extra_env.get("HOME") or global_env.get("HOME") or "").strip()
+                if _nw_home_env:
+                    nwjs_pin_session_auth(env)
+                    _NAGOLog.launch(f"NW.js home     {_nw_home_env}  (from env vars)")
+            elif game["game_type"] == "native" and not _nwjs_fallback:
                 # Auto-fix missing execute bit — common after extracting a new
                 # version from an archive. The user explicitly chose this file
                 # as the game executable, so chmod +x is safe and expected.
@@ -20025,85 +26835,239 @@ class LibraryPage(QWidget):
 
                 proton = game.get("proton_path") or self.config.get("default_proton", "")
 
-                umu_bin = find_umu_run()
-                if not umu_bin:
-                    # HDR was already enabled in phase-1 prep — restore SDR
-                    # before bailing, or the monitor stays in HDR with no
-                    # running game to trigger the restore. Skipped if another
-                    # HDR game is running (it owns the restore at its exit).
-                    if _hdr_post_cmd and not self._hdr_games:
-                        try:
-                            subprocess.Popen(_hdr_post_cmd, shell=True,
-                                             stdout=subprocess.DEVNULL,
-                                             stderr=subprocess.DEVNULL)
-                            _NAGOLog.launch("HDR restore    launch aborted (umu missing) — back to SDR")
-                        except Exception:
-                            pass
-                    NAGOMessageBox.warning(
-                        None, "umu-launcher Not Found",
-                        "umu-launcher is required to launch Proton games but 'umu-run' isn't installed.\n\n"
-                        "Install it from Settings → umu-launcher."
-                    )
-                    return
+                # System Wine fork — Tools only. proton_path can only carry this
+                # sentinel when the dialog offered it (show_wine=True, gated on
+                # is_tool in GameDialog), so a real game can never reach this
+                # branch. Bypasses umu-run and Proton entirely: no Steam Runtime
+                # sandbox, no protonfixes, none of the PROTON_*/DXVK env below
+                # (see _is_proton_runtime's exclusion further up in this method).
+                if proton == SYSTEM_WINE_SENTINEL:
+                    _sw = find_system_wine()
+                    if not _sw:
+                        NAGOMessageBox.warning(
+                            None, "System Wine Not Found",
+                            "This tool is set to launch with System Wine, but no "
+                            "'wine' binary was found on PATH.\n\n"
+                            "Install Wine via your package manager, or edit this "
+                            "tool and pick a Proton build instead."
+                        )
+                        return
+                    cmd = [_sw["wine"], game["exe_path"], *launch_args]
+                    env = os.environ.copy()
+                    env["WINEPREFIX"] = pfx
+                    _reg_bin = _sw["wine"]
+                    _wine_native = True
+                    _NAGOLog.launch(f"runner         system wine ({_sw['wine']})")
+                else:
+                    # umu is unconditional for every other Proton/GOG entry
+                    umu_bin = find_umu_run()
+                    if not umu_bin:
+                        # HDR was already enabled in phase-1 prep — restore SDR
+                        # before bailing, or the monitor stays in HDR with no
+                        # running game to trigger the restore. Skipped if another
+                        # HDR game is running (it owns the restore at its exit).
+                        if _hdr_post_cmd and not self._hdr_games:
+                            try:
+                                subprocess.Popen(_hdr_post_cmd, shell=True,
+                                                 stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.DEVNULL)
+                                _NAGOLog.launch("HDR restore    launch aborted (umu missing) — back to SDR")
+                            except Exception:
+                                pass
+                        NAGOMessageBox.warning(
+                            None, "umu-launcher Not Found",
+                            "umu-launcher is required to launch Proton games but 'umu-run' isn't installed.\n\n"
+                            "Install it from Settings → umu-launcher."
+                        )
+                        return
 
-                # umu's PROTONPATH expects a Proton DIRECTORY, not the proton script inside it.
-                # find_proton_installations() returns paths to the script (e.g. .../Proton - Experimental/proton),
-                # so strip the trailing /proton if it's a file, leaving the parent dir.
-                proton_arg = ""
-                if proton in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
-                    # Auto options: pass through untouched; build_umu_env interprets the
-                    # sentinel as "no PROTONPATH" (UMU-Proton default) and "GE-Proton" as
-                    # the latest-GE codename.
-                    proton_arg = proton
-                elif proton:
-                    p = Path(proton).resolve()
-                    if p.is_file() and p.name == "proton":
-                        proton_arg = str(p.parent)
-                    elif p.is_dir():
-                        proton_arg = str(p)
-                    else:
-                        # Path doesn't exist or is something else — treat as a codename like "GE-Proton"
+                    # umu's PROTONPATH expects a Proton DIRECTORY, not the proton script inside it.
+                    # find_proton_installations() returns paths to the script (e.g. .../Proton - Experimental/proton),
+                    # so strip the trailing /proton if it's a file, leaving the parent dir.
+                    proton_arg = ""
+                    if proton in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
+                        # Auto options: pass through untouched; build_umu_env interprets the
+                        # sentinel as "no PROTONPATH" (UMU-Proton default) and "GE-Proton" as
+                        # the latest-GE codename.
                         proton_arg = proton
-                if not proton_arg:
-                    # No selection at all → tell umu to fetch the latest GE-Proton automatically
-                    proton_arg = "GE-Proton"
+                    elif proton:
+                        p = Path(proton).resolve()
+                        if p.is_file() and p.name == "proton":
+                            proton_arg = str(p.parent)
+                        elif p.is_dir():
+                            proton_arg = str(p)
+                        else:
+                            # Path doesn't exist or is something else — treat as a codename like "GE-Proton"
+                            proton_arg = proton
+                    if not proton_arg:
+                        # No selection at all → tell umu to fetch the latest GE-Proton automatically
+                        proton_arg = "GE-Proton"
 
-                # Protonfix disabled (NAGO 04:20): never pass GAMEID or STORE to
-                # umu. The per-game protonfix matcher was applying the wrong game's
-                # fix (loose matcher), and GE-Proton already bundles the common
-                # fixes. Empty game_id → build_umu_env omits GAMEID → umu falls back
-                # to umu-default and applies no specific fix. Empty store → no STORE.
-                # Games launch identically; only the per-game fix injection stops.
-                game_id = ""
-                store   = ""
+                    # Protonfix disabled (NAGO 04:20): never pass GAMEID or STORE to
+                    # umu. The per-game protonfix matcher was applying the wrong game's
+                    # fix (loose matcher), and GE-Proton already bundles the common
+                    # fixes. Empty game_id → build_umu_env omits GAMEID → umu falls back
+                    # to umu-default and applies no specific fix. Empty store → no STORE.
+                    # Games launch identically; only the per-game fix injection stops.
+                    game_id = ""
+                    store   = ""
 
-                env = build_umu_env(os.environ.copy(),
-                                    wineprefix=pfx, proton_path=proton_arg,
-                                    game_id=game_id, store=store,
-                                    extra_share_paths=[game.get("exe_path", "")],
-                                    disable_protonfixes=True)
-                cmd = [umu_bin, game["exe_path"], *launch_args]
+                    env = build_umu_env(os.environ.copy(),
+                                        wineprefix=pfx, proton_path=proton_arg,
+                                        game_id=game_id, store=store,
+                                        extra_share_paths=[game.get("exe_path", "")],
+                                        disable_protonfixes=True)
+                    # Shared-prefix concurrency. umu defaults PROTON_VERB to
+                    # waitforexitandrun, which blocks until the prefix's active
+                    # wineserver exits — so starting a tool while its game is
+                    # still running just sits there looking hung, with no error
+                    # and no window. umu's own FAQ prescribes PROTON_VERB=
+                    # runinprefix for the SECOND and later launches into one
+                    # prefix, so set it only when a peer is genuinely running.
+                    # Left unset otherwise: waitforexitandrun stays the default
+                    # for normal single launches, which is what protonfixes and
+                    # first-launch prefix setup expect.
+                    #
+                    # Deliberately NOT applied on the winetricks/winecfg path
+                    # (_get_prefix_tool_env): umu's winetricks integration is
+                    # implemented BY protonfixes, and protonfixes only runs
+                    # under waitforexitandrun — forcing runinprefix there would
+                    # break it. That path passes disable_protonfixes=False for
+                    # the same reason.
+                    try:
+                        _peers = self._prefix_peers_running(pfx, gid)
+                    except Exception:
+                        _peers = []
+                    if _peers:
+                        env["PROTON_VERB"] = "runinprefix"
+                        _NAGOLog.launch(
+                            f"shared prefix    {len(_peers)} peer(s) already running in this "
+                            f"prefix ({', '.join(_peers)}) — PROTON_VERB=runinprefix")
+                        # umu's FAQ also requires each concurrent launch's Proton
+                        # config to be otherwise equivalent. NAGO lets each row pin
+                        # its own proton_path, so a tool on GE-Proton sharing a
+                        # prefix with a game on Proton-CachyOS is expressible and
+                        # is exactly the mismatch that has corrupted prefixes here
+                        # before. Can't safely block it (the peer is already live),
+                        # so surface it instead of failing silently.
+                        try:
+                            _mismatch = self._prefix_peer_runner_mismatch(pfx, gid, proton_arg)
+                        except Exception:
+                            _mismatch = []
+                        if _mismatch:
+                            self.status_message.emit(
+                                f"Warning: running in a prefix already in use by "
+                                f"{', '.join(_mismatch)} under a different Proton build — "
+                                f"this can corrupt the prefix.")
+                            _NAGOLog.launch(
+                                f"shared prefix    RUNNER MISMATCH vs {', '.join(_mismatch)} "
+                                f"(this launch: {proton_arg})")
+                    cmd = [umu_bin, game["exe_path"], *launch_args]
+                    _reg_bin = umu_bin
+                    _wine_native = False
 
                 # Tool UI Scale: apply the LogPixels override INSIDE the child
                 # command (shell-chained before the exe) instead of calling
-                # _set_prefix_dpi() here — that's a synchronous umu call taking
-                # seconds, which would freeze the main thread on every launch
-                # click (the known spinner-starvation trap). Same two registry
-                # keys _set_prefix_dpi documents. Restore happens in the exit
-                # poll via _tool_dpi_restore (registered at spawn below).
+                # _set_prefix_dpi() here — that's a synchronous call taking seconds,
+                # which would freeze the main thread on every launch click (the
+                # known spinner-starvation trap). Same two registry keys
+                # _set_prefix_dpi documents. Restore happens in the exit poll via
+                # _tool_dpi_restore (registered at spawn below).
+                #
+                # Moved out of the umu-only branch above (was nested one level
+                # deeper, keyed to `umu_bin` directly) — it was silently skipped
+                # for every System Wine tool, since that branch never runs
+                # umu_bin at all. Tool Scale "not working" under Wine was this:
+                # the override never ran, not that Wine ignored it. _reg_bin is
+                # set at the tail of both branches above, so `reg add`/`reg
+                # delete` always targets whichever binary actually launched —
+                # real Wine understands the identical `reg add` subcommand
+                # umu/Proton use, so no separate wine-specific logic is needed
+                # here, only the right binary.
                 _tool_dpi = int(game.get("tool_dpi", 0) or 0)
                 _tool_dpi_wrapped = bool(game.get("is_tool")) and _tool_dpi > 0
+                # Compat-flag path — System Wine only. LogPixels alone scales
+                # window-manager chrome (title bar, borders) via Wine's own UI
+                # metrics, but doesn't bitmap-stretch a DPI-unaware app's own
+                # content — that needs the AppCompatFlags\Layers "force scaling"
+                # flag too (~ HIGHDPIAWARE, the same trick used on real Windows
+                # for legacy apps). Confirmed Proton doesn't need this — its
+                # Wine fork already applies it more completely — so it's scoped
+                # to _wine_native to avoid writing a key Proton doesn't want.
+                _win_exe_path = (_win_path_for_wine(game.get("exe_path", ""))
+                                if (_tool_dpi_wrapped and _wine_native) else "")
                 if _tool_dpi_wrapped:
-                    _reg_cmds = []
-                    for _key in (r"HKEY_CURRENT_USER\Control Panel\Desktop",
-                                 r"HKEY_CURRENT_USER\Software\Wine\Fonts"):
-                        _reg_cmds.append(shlex.join(
-                            [umu_bin, "reg", "add", _key,
-                             "/v", "LogPixels", "/t", "REG_DWORD",
-                             "/d", str(_tool_dpi), "/f"]) + " >/dev/null 2>&1")
-                    _script = "; ".join(_reg_cmds) + '; exec "$@"'
-                    cmd = ["/bin/sh", "-c", _script, "sh", *cmd]
-                    _NAGOLog.launch(f"tool DPI       LogPixels={_tool_dpi} (restored on exit)")
+                    # Fast path: prefix idle → write the values straight into
+                    # user.reg (milliseconds) and launch the tool on its own.
+                    # Busy, or a never-run prefix with no user.reg yet → the
+                    # umu/wine `reg add` chain below, exactly as before.
+                    _dpi_gen = _dpi_claim(pfx)
+                    _dpi_direct = _apply_tool_dpi_direct(pfx, _tool_dpi, _win_exe_path)
+                    _dpi_how = {"written": "written to user.reg",
+                                "unchanged": "already set in user.reg"}.get(
+                        _dpi_direct, "via reg add chain (prefix busy or no user.reg yet)")
+                if _tool_dpi_wrapped and not _dpi_direct:
+                        _reg_cmds = []
+                        for _key in (r"HKEY_CURRENT_USER\Control Panel\Desktop",
+                                     r"HKEY_CURRENT_USER\Software\Wine\Fonts"):
+                            _reg_cmds.append(shlex.join(
+                                [_reg_bin, "reg", "add", _key,
+                                 "/v", "LogPixels", "/t", "REG_DWORD",
+                                 "/d", str(_tool_dpi), "/f"]) + " >/dev/null 2>&1")
+                        if _win_exe_path:
+                            _reg_cmds.append(shlex.join(
+                                [_reg_bin, "reg", "add",
+                                 r"HKEY_CURRENT_USER\Software\Microsoft\Windows NT"
+                                 r"\CurrentVersion\AppCompatFlags\Layers",
+                                 "/v", _win_exe_path, "/t", "REG_SZ",
+                                 "/d", "~ HIGHDPIAWARE", "/f"]) + " >/dev/null 2>&1")
+                        # Force a fresh wineserver session before the real launch —
+                        # Wine only. Root cause of "LogPixels is correctly in the
+                        # registry but the app still doesn't scale, though winecfg
+                        # does work": `wine reg add` and the tool's own `wine
+                        # tool.exe` are two separate wine invocations chained in
+                        # one shell command, and Wine keeps its per-prefix
+                        # wineserver alive ~3s after a client disconnects to avoid
+                        # restart overhead — so the tool's process was very likely
+                        # joining that SAME still-warm session rather than
+                        # negotiating DPI fresh. winecfg's normal use (set, close,
+                        # launch separately later) naturally gets a cold session;
+                        # this chain didn't. `wineserver -k` blocks until the
+                        # server actually exits — confirmed registry-writer child
+                        # is not a hung process needing the harsher /proc-scan
+                        # backstop _kill_wineserver_for_prefix() exists for, so
+                        # the plain shell command is sufficient here and doesn't
+                        # need that heavier, synchronous Python path (which is
+                        # deliberately kept OFF this launch thread — see above).
+                        if _wine_native:
+                            _wsrv = shutil.which("wineserver")
+                            if _wsrv:
+                                _reg_cmds.append(shlex.join([_wsrv, "-k"])
+                                                 + " >/dev/null 2>&1")
+                        _script = "; ".join(_reg_cmds) + '; exec "$@"'
+                        cmd = ["/bin/sh", "-c", _script, "sh", *cmd]
+                if _tool_dpi_wrapped:
+                    # Explicit about the compat-flag write, not just LogPixels —
+                    # this was previously silent about whether AppCompatFlags
+                    # fired at all, which made "scale still not working" reports
+                    # impossible to diagnose from the log alone. Three distinct
+                    # states are now visible: applied, skipped because this
+                    # isn't a Wine launch, or skipped because no drive_c mapping
+                    # was found for the exe. _dpi_how says which write path ran.
+                    if _win_exe_path:
+                        _NAGOLog.launch(
+                            f"tool DPI       LogPixels={_tool_dpi}  "
+                            f"HIGHDPIAWARE=applied ({_win_exe_path})  "
+                            f"{_dpi_how}  (restored on exit)")
+                    elif _wine_native:
+                        _NAGOLog.launch(
+                            f"tool DPI       LogPixels={_tool_dpi}  "
+                            f"HIGHDPIAWARE=SKIPPED (no drive_c mapping resolved for "
+                            f"{game.get('exe_path', '?')!r})  {_dpi_how}  (restored on exit)")
+                    else:
+                        _NAGOLog.launch(
+                            f"tool DPI       LogPixels={_tool_dpi}  "
+                            f"HIGHDPIAWARE=n/a (Proton runtime)  {_dpi_how}  (restored on exit)")
 
             # Set the working directory to the game's folder so it can find its own
             # data files (configs/assets sitting next to the exe).
@@ -20136,40 +27100,50 @@ class LibraryPage(QWidget):
             # Per-game always wins — it's applied second and overwrites globals.
             # Both layers respect NAGO_MANAGED_ENV — those vars are NAGO's domain
             # and cannot be overridden from either layer.
-            NAGO_MANAGED_ENV = {
-                "WINEPREFIX",
-                "STEAM_COMPAT_DATA_PATH",
-                "STEAM_COMPAT_CLIENT_INSTALL_PATH",
-                "STEAM_COMPAT_INSTALL_PATH",
-                "STEAM_COMPAT_LIBRARY_PATHS",
-                "PROTONPATH",
-                "GAMEID",
-                "STORE",
-            }
-            # Layer 1: global env vars (lowest priority)
-            for key, value in global_env.items():
-                if key not in NAGO_MANAGED_ENV:
-                    env[key] = value
+            # NAGO_MANAGED_ENV is module-level — see its definition for why
+            # these are locked. Layer 1: global env vars (lowest priority).
+            # Reserved keys are collected and reported alongside the per-game
+            # ones below, rather than silently dropped (they used to vanish
+            # with no feedback at all, so a reserved key typed into Settings
+            # looked active forever).
+            # Filtering lives in apply_user_env() so the auxiliary runners
+            # (winetricks/winecfg, installer, Run File in Prefix) enforce the
+            # exact same rule — they used to skip it entirely.
+            _blocked_global = apply_user_env(env, global_env)
             # Layer 2: per-game env vars (overrides globals)
-            if extra_env:
-                blocked = []
-                for key, value in extra_env.items():
-                    if key in NAGO_MANAGED_ENV:
-                        blocked.append(key)
-                        continue
-                    env[key] = value
-                if blocked:
-                    self.status_message.emit(
-                        f"Ignored {len(blocked)} reserved env var(s): {', '.join(blocked)}"
-                    )
+            blocked = apply_user_env(env, extra_env) if extra_env else []
+            _all_blocked = _blocked_global + [k for k in blocked if k not in _blocked_global]
+            if _all_blocked:
+                self.status_message.emit(
+                    f"Ignored {len(_all_blocked)} reserved env var(s): {', '.join(_all_blocked)}"
+                )
 
             # MangoHud checkbox only acts when checked — it force-enables
             # MANGOHUD, overriding global/per-game env vars. Unchecked means
             # "NAGO doesn't care": existing global/per-game MANGOHUD settings
             # (or none at all) apply normally. Steam-type games never reach
             # here with mangohud_enabled=1 (zeroed at save time).
-            if game["game_type"] != "steam" and bool(game.get("mangohud_enabled", 0)):
+            # NW.js entries skip it entirely — see _sync_mangohud_state:
+            # the wrapper hangs nw, and the Vulkan layer alone draws nothing.
+            # Gated on _nwjs_active, not use_nwjs, so a Proton fallback keeps
+            # the user's MangoHud choice.
+            if (game["game_type"] != "steam" and bool(game.get("mangohud_enabled", 0))
+                    and _nwjs_active):
+                _NAGOLog.launch("mangohud       skipped (not supported through NW.js)")
+            if (game["game_type"] != "steam" and bool(game.get("mangohud_enabled", 0))
+                    and not _nwjs_active):
                 env["MANGOHUD"] = "1"
+                # FPS limit dropdown — see merge_mangohud_fps_limit() for why
+                # this merges rather than overwrites MANGOHUD_CONFIG. Gated on
+                # the same mangohud_enabled flag as the MANGOHUD=1 line above:
+                # the dropdown is only interactable in the dialog while the
+                # checkbox is checked, so this keeps launch behavior matching
+                # what the UI actually let the user choose, even if a stale
+                # selection sits in the DB from before the box was unchecked.
+                _fps_limit = int(game.get("fps_limit", 0) or 0)
+                if _fps_limit:
+                    env["MANGOHUD_CONFIG"] = merge_mangohud_fps_limit(
+                        env.get("MANGOHUD_CONFIG", ""), _fps_limit)
 
             # AI upscaler forces XWayland (PROTON_ENABLE_WAYLAND=0) on Proton/GOG so it can
             # capture the game window. Apply it to env HERE — before the launch log is
@@ -20181,9 +27155,57 @@ class LibraryPage(QWidget):
                             if (_upscale_enabled and game["game_type"] != "steam") else "")
             if _upscale_bin and game["game_type"] in ("proton", "gog"):
                 env["PROTON_ENABLE_WAYLAND"] = "0"
+                # PROTON_USE_WAYLAND is a confirmed synonym of PROTON_ENABLE_WAYLAND
+                # on GE-Proton (both map to the same "wayland" compat flag). This
+                # line is not redundancy — it's the fix for a real bug: neither var
+                # is in NAGO_MANAGED_ENV, so a per-game env field (or an inherited
+                # shell var) setting PROTON_USE_WAYLAND=1 already passed the
+                # apply_user_env() filter above and could still be sitting in `env`
+                # at this point. GE's check_environment() applies whichever vars are
+                # PRESENT in call order — ENABLE first, USE second — so a leftover
+                # PROTON_USE_WAYLAND=1 would silently re-enable Wayland immediately
+                # after this line thinks it forced XWayland, breaking the upscaler's
+                # window capture with no visible error. Force both to 0 together.
+                env["PROTON_USE_WAYLAND"] = "0"
 
             # Gamescope — wrap the launch command when active.
             # Applied before the log write so the logged CMD shows the full command.
+            # ── MangoHud command wrapper ───────────────────────────────────
+            # MANGOHUD=1 above is NOT sufficient on its own. That variable is
+            # the `enable_environment` of MangoHud's Vulkan implicit layer, so
+            # the Vulkan loader picks it up when the game creates its instance
+            # — Vulkan titles only. OpenGL has no layer system: it needs
+            # LD_PRELOAD=libMangoHud.so, which is exactly what the `mangohud`
+            # wrapper script sets up. Without this, the checkbox silently did
+            # nothing for every OpenGL game (verified on hardware: `mangohud
+            # <game>` showed the HUD, the checkbox alone did not).
+            #
+            # Prepended BEFORE the gamescope block below, which prepends its
+            # own argv — so the final order is `gamescope … -- mangohud <game>`,
+            # matching the Steam launch-option convention. Reversing them would
+            # put the HUD on gamescope's own surface rather than the game's.
+            #
+            # Same gate as the MANGOHUD=1 line above so the checkbox drives
+            # both. shutil.which tests for the WRAPPER, not for MangoHud being
+            # installed — a Flatpak MangoHud has the Vulkan layer but no script
+            # on PATH — hence the warning wording.
+            #
+            # Proton note: cmd starts with umu-run there, and the Steam Linux
+            # Runtime sandbox may not resolve a host LD_PRELOAD inside the
+            # container. If it doesn't, this is a harmless no-op — Proton games
+            # already get the HUD through the Vulkan layer. The definite win is
+            # native OpenGL.
+            if (game["game_type"] != "steam" and bool(game.get("mangohud_enabled", 0))
+                    and not _nwjs_active):
+                _mh_bin = shutil.which("mangohud")
+                if _mh_bin:
+                    cmd = [_mh_bin, *cmd]
+                    _NAGOLog.launch(f"mangohud       wrapper ({_mh_bin})")
+                else:
+                    _NAGOLog.launch("[warn] mangohud wrapper not on PATH — "
+                                    "Vulkan games still get the HUD via the implicit "
+                                    "layer, OpenGL games won't")
+
             # Resolution is read from kscreen-doctor (physical pixels, correct under
             # fractional scaling). Falls back to 1920x1080 if detection fails.
             # When HDR is also on: adds --hdr-enabled if the installed gamescope
@@ -20234,7 +27256,9 @@ class LibraryPage(QWidget):
                         gamescope_res=(_gs_w, _gs_h, _gs_r) if _gamescope_active else None,
                         hdr_tool=_hdr_tool_used,
                         hdr_capable=_hdr_capable_list,
-                        share_paths=env.get("STEAM_COMPAT_LIBRARY_PATHS", ""))
+                        share_paths=env.get("STEAM_COMPAT_LIBRARY_PATHS", ""),
+                        prep_secs=(time.monotonic() - self._launch_clicked.pop(gid))
+                                  if gid in self._launch_clicked else None)
 
             # ── AI Upscaler ────────────────────────────────────────────────
             # When enabled: inject PROTON_ENABLE_WAYLAND=0 for Proton/GOG games
@@ -20300,13 +27324,79 @@ class LibraryPage(QWidget):
                     _NAGOLog.launch(f"  status         SKIPPED — 'upscale' not found on PATH")
                     _NAGOLog.launch(f"                 install: pip install linux-rt-upscaler")
 
+            # comet — GOG Galaxy Communication Service. Per-game opt-in
+            # (use_comet), GOG-only. Started before the game so the service is
+            # listening on 127.0.0.1:9977 by the time the Galaxy SDK probes it.
+            #
+            # Fail-soft: any problem emits a status message and the game still
+            # launches. comet only adds online features, so a missing binary or
+            # a stale sign-in must never block a single-player start.
+            #
+            # Tracked in _comet_procs (NOT _running_games — see that dict's
+            # comment) and terminated by _stop_comet when the game exits.
+            # comet's own --quit cannot be relied on: its idle check requires
+            # ever_connected, which is only set once a client has actually
+            # connected (comet main.rs:354/374).
+            if game.get("use_comet") and game.get("game_type") == "gog":
+                _cm_proc, _cm_warn = spawn_comet(self.config)
+                if _cm_warn:
+                    self.status_message.emit(_cm_warn)
+                    _NAGOLog.launch(f"  comet          {_cm_warn}")
+                elif _cm_proc is not None:
+                    self._comet_procs[game["id"]] = _cm_proc
+                    # Success needs a visible signal too. Without it, a working
+                    # comet and an ignored checkbox look identical from the UI —
+                    # only failures spoke, so silence was ambiguous.
+                    self.status_message.emit("comet started — GOG online features active")
+                    _NAGOLog.launch(f"  comet          started (pid {_cm_proc.pid}, tracked)")
+                else:
+                    # Not ours — a hand-run comet, or an orphan from a previous
+                    # NAGO crash. Reused either way, but logged because an
+                    # orphan's access token may be hours stale, which fails
+                    # silently (no error surface in comet's protocol).
+                    self.status_message.emit(
+                        f"comet already running on port {COMET_PORT} — reusing it")
+                    _NAGOLog.launch(
+                        f"  comet          port {COMET_PORT} already held — reusing an "
+                        f"untracked instance (may be stale)")
+
             # start_new_session=True puts this process (and everything gamescope/
             # umu/Proton/wine spawns under it, unless they explicitly detach like
             # wineserver does) into its own process group, separate from NAGO's.
             # Required for Force Terminate to safely killpg() the whole launch
             # tree — without this, the child shares NAGO's own process group and
             # a group-kill would take NAGO down with it.
+            # stdin=DEVNULL — do not remove, and do not "improve" it by feeding
+            # the child a newline instead.
+            #
+            # Without it the child inherits NAGO's own stdin. When NAGO is
+            # started from a terminal (e.g. the konsole -e launcher entry) that
+            # is a live pty, and any wrapper script ending in `read` parks on it
+            # forever waiting for a keypress nobody will type. The game itself
+            # has already exited by then — the shell fork-and-waits on it — but
+            # Popen.poll() tracks the *script*, so the card stays Running and
+            # only Force Terminate clears it. Severed Chains ships exactly this
+            # (`read -p "Press enter to exit"` as the final line); it is a common
+            # tail on native Linux game launchers, which assume a double-click
+            # from a file manager where the terminal would otherwise vanish.
+            #
+            # DEVNULL makes any read return EOF immediately, so the script falls
+            # off its own end and the normal exit path runs (playtime, auto
+            # backup, post-exit cmd, card state). Note the side effect: `read`
+            # returns non-zero at EOF, so a script under `set -e` — Severed
+            # Chains again — exits 1 on a perfectly clean close and the launch
+            # log reads "Exit code 1 (general error)". That is expected, not a
+            # crash.
+            #
+            # Feeding a newline via stdin=PIPE would report 0 instead, but an
+            # empty stdin only lets a `read` *fail*, whereas a newline lets it
+            # *succeed* — which can push an unfamiliar script down a branch it
+            # would otherwise have skipped. Honest exit codes are not worth that.
+            # Nothing in the launch path reads stdin (verified: no `.stdin` or
+            # `.communicate()` anywhere in NAGO, and every game already inherits
+            # this pty today without hanging), so nothing loses anything here.
             proc = subprocess.Popen(cmd, env=env, cwd=cwd,
+                                    stdin=subprocess.DEVNULL,
                                     stdout=log_file, stderr=subprocess.STDOUT,
                                     start_new_session=True)
             # Close our copy of the handle now that the child has its own dup'd fd.
@@ -20349,11 +27439,43 @@ class LibraryPage(QWidget):
                         time.monotonic(),
                     )
                     self._session_starts[game["id"]] = time.monotonic()
+                    # Register in _hdr_games exactly like the native/Proton
+                    # branch. Without this a Steam HDR game is invisible to
+                    # the concurrency guard: another game's exit would see an
+                    # empty _hdr_games, conclude nothing owns the monitor, and
+                    # restore SDR underneath a still-running Steam game. The
+                    # exiting Steam game pops itself first (see the poll loop)
+                    # so it never suppresses its own restore.
+                    if _hdr_post_cmd:
+                        self._hdr_games[game["id"]] = _hdr_post_cmd
                     # Don't set_running yet — /proc scan will confirm when up.
             else:
                 self._running_games[game["id"]] = (proc, _post_cmd_base, bool(game.get("auto_backup")))
+                # Leftover-service watch (Proton/GOG only — the only paths with
+                # a NAGO-owned Wine prefix). Opt-out per Rule 12: the entry's or
+                # global NAGO_KEEP_SERVICES=1.
+                if (game["game_type"] in ("proton", "gog") and locals().get("pfx")
+                        and str(env.get("NAGO_KEEP_SERVICES", "")).strip().lower()
+                        not in ("1", "true", "yes", "on")):
+                    self._svc_watch[game["id"]] = {
+                        "pfx": locals().get("pfx"), "name": game.get("name", ""),
+                        "armed": False, "idle_since": None, "termed": None}
                 if locals().get("_tool_dpi_wrapped"):
-                    self._tool_dpi_restore[game["id"]] = (umu_bin, env)
+                    # _reg_bin (set at the tail of each launch branch above) —
+                    # not umu_bin directly, which is undefined for System Wine
+                    # launches and would restore against the wrong binary even
+                    # where it does exist for a Proton launch that happens to
+                    # follow a Wine one in the same session. Third element is
+                    # the AppCompatFlags value name to delete — "" for Proton
+                    # (never written there) or a Wine tool with no drive_c
+                    # mapping resolved.
+                    # 4th/5th elements: the prefix and this run's restore
+                    # generation, for _restore_tool_dpi's direct user.reg undo.
+                    self._tool_dpi_restore[game["id"]] = (
+                        locals().get("_reg_bin", ""), env,
+                        locals().get("_win_exe_path", ""),
+                        locals().get("pfx", ""),
+                        locals().get("_dpi_gen"))
                 self._session_starts[game["id"]] = time.monotonic()
                 if _hdr_post_cmd:
                     self._hdr_games[game["id"]] = _hdr_post_cmd
@@ -20635,6 +27757,95 @@ class LibraryPage(QWidget):
         if not self._poll_timer.isActive():
             self._poll_timer.start()
 
+    def _stop_comet(self, gid: int, urgent: bool = False):
+        """Wind down the comet spawned for this game, if any.
+
+        Does NOT kill on the spot. comet's achievement/statistic upload
+        (sync_routine) runs after the game's socket closes, so signalling it
+        the instant the game process exits loses everything unlocked since its
+        last 10s sync tick. _comet_reap waits for the clean --quit exit first
+        and only escalates if that never comes.
+
+        urgent=True shortens every window for the app-quit path, where waiting
+        45 seconds is not an option. Still SIGINT-first, so a short sync can
+        still complete.
+
+        Safe to call for games that never had a comet.
+        """
+        proc = self._comet_procs.pop(gid, None)
+        if proc is None:
+            return
+        try:
+            if proc.poll() is not None:
+                return   # already exited on its own — synced cleanly
+            if urgent:
+                kwargs = dict(quit_grace=0.5, sigint_grace=3.0, sigterm_grace=1.0)
+            else:
+                kwargs = {}
+            _NAGOLog.session(
+                f"[comet] game {gid} exited — waiting for comet (pid {proc.pid}) "
+                f"to finish syncing and quit")
+            threading.Thread(target=_comet_reap, args=(proc,), kwargs=kwargs,
+                             daemon=True).start()
+        except Exception as e:
+            _NAGOLog.session(f"[warn] [comet] shutdown failed for game {gid}: {e}")
+
+    def _watch_leftover_services(self):
+        """End Windows services an app leaves running after it quits.
+
+        Per running Proton/GOG entry, each poll tick: the prefix's Windows
+        processes (Wine's own C:\\windows ones excluded) are split into
+        registered services (system.reg ImagePath) and everything else.
+        Once the entry has had a non-service process (armed), and only
+        services have been left for _SVC_GRACE_S, they get SIGTERM, then
+        SIGKILL after _SVC_KILL_AFTER_S. The wineserver then exits on its own
+        and umu returns, so the normal exit path runs seconds after the app
+        closes instead of minutes. Anything else running in the prefix — the
+        app, a launcher's game, another entry sharing the prefix — counts as
+        'everything else' and disarms it."""
+        if not self._svc_watch:
+            return
+        for _g in [g for g in self._svc_watch if g not in self._running_games]:
+            self._svc_watch.pop(_g, None)
+        if not self._svc_watch:
+            return
+        procs = _wine_procs_by_prefix({w["pfx"] for w in self._svc_watch.values()})
+        now = time.monotonic()
+        for gid, w in list(self._svc_watch.items()):
+            plist = procs.get(_norm_prefix_path(w["pfx"]), [])
+            if not plist:
+                w["idle_since"] = None
+                continue
+            images = _prefix_service_images(w["pfx"])
+            svcs = [(pid, p) for pid, p in plist if p in images]
+            if len(svcs) != len(plist):
+                w["armed"], w["idle_since"], w["termed"] = True, None, None
+                continue
+            if not w["armed"]:
+                continue
+            if w["idle_since"] is None:
+                w["idle_since"] = now
+                continue
+            names = ", ".join(sorted({p.rsplit("\\", 1)[-1] for _, p in svcs}))
+            if w["termed"] is None:
+                if now - w["idle_since"] < _SVC_GRACE_S:
+                    continue
+                sig, w["termed"] = signal.SIGTERM, now
+                _NAGOLog.launch(f"leftover svc   {w['name']}: app closed, only services "
+                                f"left ({names}) — ending them (NAGO_KEEP_SERVICES=1 "
+                                f"to keep)")
+            elif now - w["termed"] >= _SVC_KILL_AFTER_S:
+                sig, w["termed"] = signal.SIGKILL, float("inf")
+                _NAGOLog.launch(f"leftover svc   {w['name']}: still running after "
+                                f"SIGTERM — SIGKILL ({names})")
+            else:
+                continue
+            for pid, _p in svcs:
+                try:
+                    os.kill(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
     def _poll_running_games(self):
         """Detect games that have exited and clean up trackers + UI.
         Runs the per-game post-exit command if one is configured.
@@ -20643,6 +27854,11 @@ class LibraryPage(QWidget):
           • _running_games  — native/proton games tracked via Popen.poll()
           • _steam_watched  — Steam games tracked via registry.vdf RunningAppID
         """
+
+        try:
+            self._watch_leftover_services()
+        except Exception as e:
+            _NAGOLog.session(f"[warn] leftover-service watch failed: {e}")
 
         # ── Native / Proton: Popen-based tracking ─────────────────────────
         if self._running_games:
@@ -20657,12 +27873,14 @@ class LibraryPage(QWidget):
                     exited.append((gid, post_cmd, do_auto_bk, None))
             for gid, post_cmd, do_auto_bk, _exit_code in exited:
                 self._running_games.pop(gid, None)
-                # Tool DPI restore — delete LogPixels in a daemon thread (the
-                # umu call takes seconds; blocking the poll loop here would
-                # freeze the UI). _restore_prefix_dpi swallows its own errors.
+                self._stop_comet(gid)
+                # Tool DPI restore — delete LogPixels in a daemon thread (it
+                # waits for the prefix to go idle, and its umu fallback takes
+                # seconds; blocking the poll loop would freeze the UI).
+                # _restore_tool_dpi swallows its own errors.
                 _dpi_info = self._tool_dpi_restore.pop(gid, None)
                 if _dpi_info:
-                    threading.Thread(target=_restore_prefix_dpi,
+                    threading.Thread(target=_restore_tool_dpi,
                                      args=_dpi_info, daemon=True).start()
                     _NAGOLog.launch(f"tool DPI       restore fired for game {gid}")
                 # ── Accumulate playtime ───────────────────────────────────
@@ -20720,7 +27938,7 @@ class LibraryPage(QWidget):
                 try:
                     con = db_con()
                     _row = con.execute(
-                        "SELECT name, game_type FROM games WHERE id=?", (gid,)
+                        "SELECT name, game_type, proton_path FROM games WHERE id=?", (gid,)
                     ).fetchone()
                     if _row and (_row[1] in ("proton", "gog")):
                         _glog = NAGO_HOME / "logs" / f"{slugify(_row[0])}_{gid}.log"
@@ -20729,6 +27947,20 @@ class LibraryPage(QWidget):
                             _via = f"  via {_channel}" if _channel else ""
                             _NAGOLog.launch(f"Proton resolved {_build or '(unknown build)'}{_via}")
                             _install = _find_proton_install_dir(_channel, _build)
+                            if not _install:
+                                # umu reports the build's display name, which can
+                                # differ from its folder (CachyOS ships
+                                # 'Proton-CachyOS Latest' in a '...-x86_64_v3'
+                                # folder). When the entry (or the default) pins a
+                                # real Proton folder, that folder is what ran.
+                                _pp = (_row[2] or self.config.get("default_proton", "") or "").strip()
+                                if _pp and _pp not in (UMU_DEFAULT_SENTINEL, "GE-Proton",
+                                                       SYSTEM_WINE_SENTINEL):
+                                    _ppd = Path(_pp)
+                                    if _ppd.name == "proton":
+                                        _ppd = _ppd.parent
+                                    if _ppd.is_dir():
+                                        _install = str(_ppd)
                             if _install:
                                 _NAGOLog.launch(f"Proton dir     {_install}")
                             else:
@@ -20811,6 +28043,11 @@ class LibraryPage(QWidget):
                 was_running = card.is_running if card else False
                 if was_running:
                     self._steam_watched.pop(appid, None)
+                    # Pop BEFORE _fire_steam_exit_post_cmd_async computes
+                    # skip_hdr=bool(self._hdr_games) below — otherwise this
+                    # game's own entry would make skip_hdr True and it would
+                    # skip restoring the SDR state it just asked for.
+                    self._hdr_games.pop(gid, None)
                     # ── Steam exit: apply LOCAL session time first ───────────
                     # The Steam Web API is authoritative but (a) needs an API
                     # key and (b) lags minutes behind exit, so on its own it
@@ -20909,6 +28146,24 @@ class LibraryPage(QWidget):
                     if time.monotonic() - launched_at > STEAM_LAUNCH_GRACE:
                         self._steam_watched.pop(appid, None)
                         self._session_starts.pop(gid, None)
+                        # The game never came up, so no exit will ever fire —
+                        # restore SDR here or the monitor stays in HDR
+                        # indefinitely. Same last-HDR-game guard as the normal
+                        # exit path: pop self first, defer if another HDR game
+                        # is still up.
+                        _hdr_timeout_cmd = self._hdr_games.pop(gid, None)
+                        if _hdr_timeout_cmd:
+                            if self._hdr_games:
+                                _NAGOLog.launch("HDR restore    deferred (steam launch timeout) — "
+                                                "another HDR game is still running")
+                            else:
+                                try:
+                                    subprocess.Popen(_hdr_timeout_cmd, shell=True,
+                                                     stdout=subprocess.DEVNULL,
+                                                     stderr=subprocess.DEVNULL)
+                                    _NAGOLog.launch("HDR restore    steam launch timed out — back to SDR")
+                                except Exception as _e:
+                                    _NAGOLog.launch(f"[error] HDR restore failed: {_e}")
                         self.status_message.emit(
                             f"Steam game {appid} did not start within {int(STEAM_LAUNCH_GRACE)}s."
                         )
@@ -21021,9 +28276,10 @@ class LibraryPage(QWidget):
                                  upscale_enabled=?, upscale_model=?,
                                  hdr_enabled=?, hdr_monitor=?, gog_id=?,
                                  fsr4_upgrade=?, optiscaler_dll=?, fsr4_indicator=?,
-                                 mangohud_enabled=?, rating=?, store_url=?,
+                                 mangohud_enabled=?, fps_limit=?, rating=?, store_url=?,
                                  install_dir=?,
-                                 is_tool=?, tool_dpi=?
+                                 is_tool=?, tool_dpi=?, use_comet=?,
+                                 steam_opts=?, use_nwjs=?
                 WHERE id=?
             """, (d["name"], d["exe_path"], d["game_type"], d["proton_path"],
                   d["umu_enabled"], d["umu_gameid"], d["umu_store"],
@@ -21038,9 +28294,10 @@ class LibraryPage(QWidget):
                   d.get("upscale_enabled", 0), d.get("upscale_model", "fast"),
                   d.get("hdr_enabled", 0), d.get("hdr_monitor", ""), d.get("gog_id", ""),
                   d.get("fsr4_upgrade", ""), d.get("optiscaler_dll", ""), d.get("fsr4_indicator", 0),
-                  d.get("mangohud_enabled", 0), d.get("rating", 0), d.get("store_url", ""),
+                  d.get("mangohud_enabled", 0), d.get("fps_limit", 0), d.get("rating", 0), d.get("store_url", ""),
                   d.get("install_dir", ""),
-                  d.get("is_tool", 0), d.get("tool_dpi", 0),
+                  d.get("is_tool", 0), d.get("tool_dpi", 0), d.get("use_comet", 0),
+                  d.get("steam_opts", ""), d.get("use_nwjs", 0),
                   game["id"]))
             con.commit()
             con.close()
@@ -21148,7 +28405,7 @@ class LibraryPage(QWidget):
                 "hdr_enabled, fsr4_upgrade, optiscaler_dll, "
                 "use_wined3d, use_wow64, use_wayland, no_esync, no_fsync, no_ntsync, "
                 "legacy_mediaconv, video_decode_mode, vn_jp_locale, added_at, "
-                "mangohud_enabled, rating "
+                "mangohud_enabled, fps_limit, rating "
                 "FROM games WHERE id=?",
                 (gid,)).fetchone()
             # Always archive on delete — captures prefix path even if never played
@@ -21168,18 +28425,14 @@ class LibraryPage(QWidget):
                     row[28] or 0, row[29] or "default", row[30] or 0)
                 _added_at_orig = row[31] or ""
                 _mangohud      = row[32] or 0
-                _rating        = row[33] or 0
+                _fps_limit     = row[33] or 0
+                _rating        = row[34] or 0
                 _exe_filename = Path(_exe).name if _exe else ""
-                # store_key must be a unique identifier per game:
-                #   Steam  → AppID (exe_path); umu_store is just "steam", useless as key
-                #   GOG    → gog_id (numeric GOG game ID); umu_store is just "gog", same for all GOG games
-                #   Others → umu_store (may be empty for native/proton, keyed by exe_filename instead)
-                if _gtype == "steam":
-                    _store_key = _exe.strip() if _exe else ""
-                elif _gtype == "gog":
-                    _store_key = _gog_id.strip() if _gog_id else ""
-                else:
-                    _store_key = _store or ""
+                # store_key must be a unique identifier per game — see
+                # _archive_store_key(), which the re-add lookups also use so the
+                # write and read sides can't diverge. Non-unique cases resolve to
+                # "" and fall back to exe_filename + game_name.
+                _store_key = _archive_store_key(_gtype, _exe, _gog_id)
                 # Resolve the actual prefix path on disk — do NOT call get_game_prefix()
                 # because that function creates the directory as a side-effect, which
                 # would cause an empty folder to be archived and "restored" later.
@@ -21210,17 +28463,17 @@ class LibraryPage(QWidget):
                              hdr_enabled, fsr4_upgrade, optiscaler_dll,
                              use_wined3d, use_wow64, use_wayland, no_esync, no_fsync, no_ntsync,
                              legacy_mediaconv, video_decode_mode, vn_jp_locale, added_at, category_names,
-                             mangohud_enabled, rating)
+                             mangohud_enabled, fps_limit, rating)
                         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?,
                                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (_exe_filename, _gtype, _store_key, _name, _pt, _ls, _lp or "", _pfx_path,
                           _launch_args, _env_vars, _pre_cmd, _post_cmd, _auto_backup,
                           _ludusavi_title, _gamescope, _upscale, _upscale_model,
                           _hdr, _fsr4, _optiscaler,
                           _wined3d, _wow64, _wayland, _no_esync, _no_fsync, _no_ntsync,
                           _legacy_mc, _video_decode, _vn_jp, _added_at_orig, _cat_names,
-                          _mangohud, _rating))
+                          _mangohud, _fps_limit, _rating))
             con.execute("DELETE FROM games WHERE id=?", (gid,))
             con.commit()
             con.close()
@@ -21234,9 +28487,10 @@ class LibraryPage(QWidget):
                     _NAGOLog.session(f"[warn] _delete_game: failed to delete cover for game {gid}: {e}")
             # we no longer have a card to display its state on.
             self._running_games.pop(gid, None)
+            self._stop_comet(gid)
             _dpi_info = self._tool_dpi_restore.pop(gid, None)
             if _dpi_info:
-                threading.Thread(target=_restore_prefix_dpi,
+                threading.Thread(target=_restore_tool_dpi,
                                  args=_dpi_info, daemon=True).start()
             to_remove = [appid for appid, entry in self._steam_watched.items()
                          if entry[0] == gid]
@@ -21273,6 +28527,116 @@ class LibraryPage(QWidget):
         # The card no longer belongs in this view — re-filter in-place
         self._apply_filter(self._current_filter_text, self._current_category_id)
 
+    def _prefix_peers_running(self, pfx: str, exclude_gid: int) -> list[str]:
+        """Names of OTHER currently-running entries whose prefix is the same
+        folder as `pfx`. Checks this page AND its sibling grid, because Library
+        and Tools are separate LibraryPage instances with separate
+        _running_games dicts — a tool sharing a game's prefix lives in the other
+        one. Compares RESOLVED paths so a symlinked or trailing-slash variant
+        still matches. Never raises; on error it returns what it has, and an
+        empty list simply means 'sweep is safe'."""
+        try:
+            target = Path(pfx).expanduser().resolve()
+        except Exception:
+            return []
+        pages = [self]
+        sib = getattr(self, "_sibling_page", None)
+        if sib is not None:
+            pages.append(sib)
+        names: list[str] = []
+        for page in pages:
+            try:
+                running = list(getattr(page, "_running_games", {}).keys())
+                rows = getattr(page, "_all_games", [])
+            except Exception:
+                continue
+            for rgid in running:
+                if rgid == exclude_gid:
+                    continue
+                row = next((g for g in rows if g.get("id") == rgid), None)
+                if row is None:
+                    continue
+                if (row.get("game_type") or "") not in ("proton", "gog"):
+                    continue
+                try:
+                    rp = Path(resolve_prefix(row, persist=False)).expanduser().resolve()
+                except Exception:
+                    continue
+                if rp == target:
+                    nm = row.get("name") or "(unnamed)"
+                    if nm not in names:
+                        names.append(nm)
+        return names
+
+    def _prefix_peer_runner_mismatch(self, pfx: str, exclude_gid: int,
+                                     this_runner: str) -> list[str]:
+        """Names of running prefix peers whose Proton build differs from
+        `this_runner`.
+
+        umu's FAQ allows concurrent launches into one prefix via
+        PROTON_VERB=runinprefix, but only when each launch's Proton/wine
+        configuration is otherwise equivalent. NAGO lets every row pin its own
+        proton_path, so a tool on GE-Proton can share a prefix with a game on
+        Proton-CachyOS — a mismatch upstream explicitly warns produces
+        "unexpected behavior", and the kind of thing that has left a prefix
+        needing repair in this project before.
+
+        Compares the same normalised value the launch path feeds to
+        build_umu_env (directory, not the proton script inside it) so a row
+        storing '.../GE-Proton/proton' and one storing '.../GE-Proton' don't
+        read as different. Never raises; an empty list means 'no mismatch
+        detected', which is also the safe answer on error.
+        """
+        def _norm(val: str) -> str:
+            val = (val or "").strip()
+            if not val or val in (UMU_DEFAULT_SENTINEL, "GE-Proton", SYSTEM_WINE_SENTINEL):
+                return val
+            try:
+                p = Path(val).resolve()
+                if p.is_file() and p.name == "proton":
+                    return str(p.parent)
+                if p.is_dir():
+                    return str(p)
+            except Exception:
+                pass
+            return val
+
+        mine = _norm(this_runner)
+        try:
+            target = Path(pfx).expanduser().resolve()
+        except Exception:
+            return []
+        pages = [self]
+        sib = getattr(self, "_sibling_page", None)
+        if sib is not None:
+            pages.append(sib)
+        out: list[str] = []
+        for page in pages:
+            try:
+                running = list(getattr(page, "_running_games", {}).keys())
+                rows = getattr(page, "_all_games", [])
+            except Exception:
+                continue
+            for rgid in running:
+                if rgid == exclude_gid:
+                    continue
+                row = next((g for g in rows if g.get("id") == rgid), None)
+                if row is None:
+                    continue
+                if (row.get("game_type") or "") not in ("proton", "gog"):
+                    continue
+                try:
+                    rp = Path(resolve_prefix(row, persist=False)).expanduser().resolve()
+                except Exception:
+                    continue
+                if rp != target:
+                    continue
+                if _norm(row.get("proton_path") or "") != mine:
+                    nm = row.get("name") or "(unnamed)"
+                    if nm not in out:
+                        out.append(nm)
+        return out
+
     def _force_terminate_game(self, game: dict):
         """Force-kill a running game and everything it spawned (gamescope,
         umu, Proton, wine, and that prefix's wineserver). Steam games are
@@ -21287,12 +28651,34 @@ class LibraryPage(QWidget):
         gname = game.get("name", "Game")
         gtype = game.get("game_type", "native")
 
+        # Resolve the prefix id-anchored, exactly like _delete_prefix does.
+        # Previously this used a bespoke `stored if Path(stored).exists() else
+        # get_game_prefix(...)` fallback, which had two faults: get_game_prefix
+        # mkdir()s the folder (a force-KILL must never create a prefix), and a
+        # stored path that isn't currently on disk — e.g. a prefix on an
+        # unmounted drive — silently fell through to the DERIVED path, so the
+        # sweep targeted the wrong prefix entirely.
+        pfx = ""
+        peers: list[str] = []
+        if gtype in ("proton", "gog"):
+            pfx = str(resolve_prefix(game, persist=False))
+            peers = self._prefix_peers_running(pfx, gid)
+
+        _peer_warn = ""
+        if peers:
+            _peer_warn = (
+                f"<br><br><b>{', '.join(peers)}</b> "
+                f"{'is' if len(peers) == 1 else 'are'} also running in this same "
+                f"Wine prefix. NAGO will kill only {gname}'s own processes and "
+                f"leave the shared prefix alone, so a wedged process may survive."
+            )
+
         box = NAGOMessageBox(
             "warning",
             "Force Terminate",
             f"Force-terminate <b>{gname}</b>?<br><br>"
             f"This kills the game and everything it spawned immediately — "
-            f"any unsaved progress will be lost.",
+            f"any unsaved progress will be lost.{_peer_warn}",
             parent=self,
             buttons=("Force Terminate", "Cancel"),
             default_button="Cancel",
@@ -21300,6 +28686,15 @@ class LibraryPage(QWidget):
         box.exec()
         if box.result_label() != "Force Terminate":
             return
+
+        # Kill comet FIRST, before any type-specific branch and before the
+        # _running_games guard below. Both of those can return early, and the
+        # case where they do is exactly the case where comet is stranded: a
+        # game that died without ever connecting never set comet's
+        # ever_connected flag, so --quit will not fire and the process would
+        # outlive the force-terminate that was supposed to clean it up.
+        # Safe no-op for games that never had one.
+        self._stop_comet(gid)
 
         if gtype == "steam":
             appid = (game.get("exe_path") or "").strip()
@@ -21321,21 +28716,55 @@ class LibraryPage(QWidget):
             except Exception:
                 pass
 
+        # Tool DPI restore is claimed here rather than left to the exit poll.
+        # The poll would fire it ~0-2s from now, i.e. WHILE the prefix sweep
+        # below is still running — and the restore's own `umu-run reg delete`
+        # carries WINEPREFIX=<pfx> in its environ, so the sweep would SIGKILL
+        # the very process doing the restore and the DPI override would stay
+        # applied. Claiming it now and chaining it AFTER the sweep removes the
+        # race. Popping also stops the poll from double-firing it.
+        _dpi_info = self._tool_dpi_restore.pop(gid, None)
+
         if gtype in ("proton", "gog"):
-            _pfx_override = (game.get("prefix_path") or "").strip()
-            pfx = _pfx_override if (_pfx_override and Path(_pfx_override).exists()) \
-                else str(get_game_prefix(gid, gname))
-            # Runs on a daemon thread, not inline — this is a Qt slot on the
-            # UI thread, and wineserver -k has a 5-second timeout that would
-            # otherwise freeze the window while it waits. game_name is baked
-            # into the log line (not left bare) because this fires async —
-            # if another game launches before this completes, clear_launch()
-            # will have wiped the buffer this is writing into, and without
-            # attribution the kill-count line would read as belonging to
-            # whatever's currently on top.
-            _kill_wineserver_for_prefix_async(
-                pfx, log_fn=lambda msg, _g=gname: _NAGOLog.launch(f"[force-terminate] {_g}: {msg}")
-            )
+            if peers:
+                # Another entry is live in this same prefix (tool sharing a
+                # game's prefix). _kill_wineprefix_processes SIGKILLs EVERY
+                # process carrying WINEPREFIX=<pfx> with no notion of ownership,
+                # so sweeping here would kill the other entry too and lose its
+                # unsaved progress. The killpg() above already took down this
+                # entry's own process tree; deliberately stop there.
+                _NAGOLog.launch(
+                    f"[force-terminate] {gname}: prefix sweep SKIPPED — "
+                    f"still running in this prefix: {', '.join(peers)}. "
+                    f"One wineserver serves the whole prefix, so it can't be "
+                    f"killed without taking those down too. If {gname} left a "
+                    f"wedged process behind, close {' and '.join(peers)} as well, "
+                    f"then force-terminate again for a full prefix cleanup."
+                )
+                if _dpi_info:
+                    threading.Thread(target=_restore_tool_dpi,
+                                     args=_dpi_info, daemon=True).start()
+            else:
+                # Runs on a daemon thread, not inline — this is a Qt slot on the
+                # UI thread, and wineserver -k has a 5-second timeout that would
+                # otherwise freeze the window while it waits. game_name is baked
+                # into the log line (not left bare) because this fires async —
+                # if another game launches before this completes, clear_launch()
+                # will have wiped the buffer this is writing into, and without
+                # attribution the kill-count line would read as belonging to
+                # whatever's currently on top.
+                def _sweep_then_restore(_p=pfx, _g=gname, _d=_dpi_info):
+                    _kill_wineserver_for_prefix(
+                        _p, log_fn=lambda msg: _NAGOLog.launch(
+                            f"[force-terminate] {_g}: {msg}"))
+                    if _d:
+                        _restore_tool_dpi(*_d)
+                        _NAGOLog.launch(
+                            f"[force-terminate] {_g}: tool DPI restored after sweep")
+                threading.Thread(target=_sweep_then_restore, daemon=True).start()
+        elif _dpi_info:
+            threading.Thread(target=_restore_tool_dpi,
+                             args=_dpi_info, daemon=True).start()
 
         # Upscaler runs as its own separate Popen (no start_new_session), so
         # it's outside the process group killpg() above just targeted. The
@@ -21352,6 +28781,61 @@ class LibraryPage(QWidget):
 
         _NAGOLog.launch(f"[force-terminate] game_id={gid}  pid={proc.pid}")
         self.status_message.emit(f"Force-terminated {gname}")
+
+    def _kill_prefix_processes(self, game: dict):
+        """Kill every Wine process left in this entry's prefix.
+
+        Recovery for the case Force Terminate can't reach: umu-run exited (so
+        the exit poll untracked the entry and the card shows not-running) but
+        wine processes are still alive in the prefix — winedevice.exe is the
+        classic offender. Symptoms are Delete Prefix failing on in-use files,
+        winetricks hanging, or odd behaviour on relaunch.
+
+        Deliberately blunt: this kills everything carrying WINEPREFIX=<pfx>
+        regardless of who started it, because by definition NAGO no longer
+        knows who owns these processes. The peer check below is what keeps it
+        honest on shared prefixes."""
+        gid   = game["id"]
+        gname = game.get("name", "Game")
+        if (game.get("game_type") or "") not in ("proton", "gog"):
+            return
+        pfx = str(resolve_prefix(game, persist=False))
+        peers = self._prefix_peers_running(pfx, gid)
+        n = _count_wineprefix_processes(pfx)
+        if n <= 0:
+            self.status_message.emit(f"No leftover processes in {gname}'s prefix")
+            return
+
+        _peer_warn = ""
+        if peers:
+            _peer_warn = (
+                f"<br><br><b>{', '.join(peers)}</b> "
+                f"{'is' if len(peers) == 1 else 'are'} currently running in this "
+                f"same prefix and <b>will also be killed</b> — one wineserver "
+                f"serves the whole prefix, so it can't be cleaned up without "
+                f"taking them down too. Any unsaved progress will be lost."
+            )
+        box = NAGOMessageBox(
+            "warning",
+            "Kill Prefix Processes",
+            f"Kill the {n} leftover process(es) in <b>{gname}</b>'s Wine prefix?"
+            f"{_peer_warn}",
+            parent=self,
+            buttons=("Kill Processes", "Cancel"),
+            default_button="Cancel",
+        )
+        box.exec()
+        if box.result_label() != "Kill Processes":
+            return
+
+        _NAGOLog.launch(
+            f"[kill-prefix] {gname}: {n} process(es) found in {pfx}"
+            + (f" — also killing running: {', '.join(peers)}" if peers else ""))
+        # Daemon thread: wineserver -k has a 5s timeout and this is a Qt slot
+        # on the UI thread — same reasoning as Force Terminate's sweep.
+        _kill_wineserver_for_prefix_async(
+            pfx, log_fn=lambda msg, _g=gname: _NAGOLog.launch(f"[kill-prefix] {_g}: {msg}"))
+        self.status_message.emit(f"Killing leftover processes in {gname}'s prefix…")
 
     def _delete_prefix(self, game: dict):
         """Delete the WINEPREFIX for a game or tool after confirmation.
@@ -21468,14 +28952,14 @@ class LibraryPage(QWidget):
         triggered straight from the card instead of requiring the dialog
         to be open first.
 
-        Mirrors the dialog button's prefix resolution exactly (override-or-
-        get_game_prefix(), no rename-scan) on purpose — see session notes:
-        the contextMenuEvent method that built this very menu already ran
-        its own rename-safe resolution before the menu was shown, and wrote
-        any correction into this same `game` dict and the DB. So even this
-        simple override-or-derive lookup is reading an already-corrected
-        value when one was needed. Adding a second resolution here would
-        just be redundant, not safer.
+        Prefix resolution goes through prepare_prefix_for_run(), i.e.
+        resolve_prefix() — the same as the game launch and the dialog
+        button. The old "stored path if it exists, else get_game_prefix()"
+        lookup built a second prefix whenever the pinned one hadn't been
+        created yet (a rename before first launch, a legacy folder, an
+        unmounted drive), and this docstring wrongly claimed the context
+        menu had already corrected the path — it resolves with
+        persist=False and corrects nothing.
 
         Proton/env come from the saved DB values (game.get("proton_path"),
         game.get("env_vars")) since there's no open dialog to read a live
@@ -21489,14 +28973,13 @@ class LibraryPage(QWidget):
             # guard anyway in case of a stale click.
             return
 
-        umu_bin = find_umu_run()
-        if not umu_bin:
-            NAGOMessageBox.warning(
-                self, "umu-launcher Not Found",
-                "umu-launcher is required to run executables in a Proton prefix.\n\n"
-                "Install it from Settings → umu-launcher."
-            )
+        # Runner first: umu for Proton, system wine for System Wine entries.
+        _runner = _resolve_prefix_run_runner(
+            game.get("proton_path") or self.config.get("default_proton", ""))
+        if _runner["error"]:
+            NAGOMessageBox.warning(self, _runner["error_title"], _runner["error"])
             return
+        umu_bin = _runner["bin"]
 
         downloads = Path.home() / "Downloads"
         fallback_dir = str(downloads) if downloads.exists() else str(Path.home())
@@ -21510,46 +28993,32 @@ class LibraryPage(QWidget):
         self.config["last_browse_dir"] = str(Path(exe_path).parent)
         merge_save_config({"last_browse_dir": self.config["last_browse_dir"]})
 
-        # Prefix resolution — override-or-derive, same as the dialog button.
-        # get_game_prefix() creates the directory if it doesn't exist yet
-        # (umu/Proton bootstraps a fresh prefix on first run inside it,
-        # same as a normal first launch would) — but that mkdir only
-        # happens here, at click time, not while the menu was open.
-        _pfx_override = (game.get("prefix_path") or "").strip()
-        pfx = _pfx_override if (_pfx_override and Path(_pfx_override).exists()) \
-            else str(get_game_prefix(gid, gname))
+        # Prefix resolution — resolve_prefix(), the same as the game launch, so
+        # this can never install into a different folder than the game runs in.
+        # Only the prefix folder itself is created on demand; a missing parent
+        # (unmounted drive, deleted custom folder) aborts instead. See
+        # prepare_prefix_for_run.
+        pfx, _pfx_err = prepare_prefix_for_run(game)
+        if _pfx_err:
+            NAGOMessageBox.warning(self, "Prefix Not Available", _pfx_err)
+            return
 
-        proton = game.get("proton_path") or self.config.get("default_proton", "")
-        proton_arg = ""
-        if proton in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
-            proton_arg = proton
-        elif proton:
-            p = Path(proton).resolve()
-            if p.is_file() and p.name == "proton":
-                proton_arg = str(p.parent)
-            elif p.is_dir():
-                proton_arg = str(p)
-            else:
-                proton_arg = proton
-        if not proton_arg:
-            proton_arg = "GE-Proton"
-
-        env = build_umu_env(
-            os.environ.copy(),
-            wineprefix=pfx,
-            proton_path=proton_arg,
-            game_id="",   # empty → build_umu_env omits GAMEID → umu defaults to umu-default (same convention as game launches)
-            store="",
-            extra_share_paths=[exe_path],
-            disable_protonfixes=True,  # arbitrary exe, no fixes wanted — see build_umu_env
-        )
+        proton_arg = _runner["proton_arg"]
+        env = _prefix_run_env(_runner, pfx, exe_path)
         raw_env = (game.get("env_vars") or "").strip()
         if raw_env:
-            for key, value in LibraryPage._parse_env_vars(raw_env).items():
-                env[key] = value
+            # Filtered — see apply_user_env(). This was the reported bypass:
+            # a game's env field could run the file in a different prefix or
+            # under a different Proton than the one NAGO records for it.
+            _blocked = apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
+            if _blocked:
+                self.status_message.emit(
+                    f"Ignored {len(_blocked)} reserved env var(s): {', '.join(_blocked)}"
+                )
 
         cwd = str(Path(exe_path).parent)
-        worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd)
+        worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd,
+                                    native_wine=_runner["native_wine"])
         exe_name = Path(exe_path).name
         card = self._cards.get(gid)
 
@@ -21560,8 +29029,13 @@ class LibraryPage(QWidget):
 
         def _on_done():
             _clear_running()
-            self.status_message.emit(f"Finished running {exe_name} in {gname}'s prefix")
-            _prefix_run_log_footer(gname, "finished ok")
+            _rc = worker.returncode
+            if _rc in (0, None):
+                self.status_message.emit(f"Finished running {exe_name} in {gname}'s prefix")
+            else:
+                self.status_message.emit(
+                    f"{exe_name} exited with code {_rc} in {gname}'s prefix — see Logs ▸ Run in Prefix")
+            _prefix_run_log_footer(gname, _prefix_run_exit_status(_rc))
 
         def _on_failed(err: str):
             _clear_running()
@@ -21583,7 +29057,7 @@ class LibraryPage(QWidget):
             card.set_prefix_running(True)
 
         self.status_message.emit(f"Running {exe_name} in {gname}'s prefix…")
-        _NAGOLog.launch(f"[run-in-prefix] {exe_name} → prefix={pfx}  proton={proton_arg}  umu={umu_bin}  game_id={gid}")
+        _NAGOLog.launch(f"[run-in-prefix] {exe_name} → prefix={pfx}  proton={proton_arg}  runner={umu_bin}  game_id={gid}")
         _prefix_run_log_header(gname, exe_path, pfx, proton_arg, umu_bin, raw_env,
                                 share_paths=env.get("STEAM_COMPAT_LIBRARY_PATHS", ""))
 
@@ -22002,6 +29476,7 @@ class _NAGOLog:
     _launch_lines:     "collections.deque[str]" = None
     _winetricks_lines: "collections.deque[str]" = None
     _prefix_lines:     "collections.deque[str]" = None
+    _comet_lines:      "collections.deque[str]" = None
 
     @classmethod
     def _ts(cls) -> str:
@@ -22027,6 +29502,11 @@ class _NAGOLog:
         cls._prefix_lines.append(line)
 
     @classmethod
+    def comet(cls, line: str):
+        """comet's own stderr. Unstamped — comet timestamps its own lines."""
+        cls._comet_lines.append(line)
+
+    @classmethod
     def clear_launch(cls):
         cls._launch_lines.clear()
 
@@ -22037,6 +29517,10 @@ class _NAGOLog:
     @classmethod
     def clear_prefix_run(cls):
         cls._prefix_lines.clear()
+
+    @classmethod
+    def clear_comet(cls):
+        cls._comet_lines.clear()
 
     @classmethod
     def session_text(cls) -> str:
@@ -22054,12 +29538,17 @@ class _NAGOLog:
     def prefix_run_text(cls) -> str:
         return "\n".join(cls._prefix_lines) if cls._prefix_lines else "(no installer run yet)"
 
+    @classmethod
+    def comet_text(cls) -> str:
+        return "\n".join(cls._comet_lines) if cls._comet_lines else "(comet has not run this session)"
+
 
 # Initialise deques after class definition so maxlen cap is always enforced.
 _NAGOLog._session_lines    = collections.deque(maxlen=2000)
 _NAGOLog._launch_lines     = collections.deque(maxlen=2000)
 _NAGOLog._winetricks_lines = collections.deque(maxlen=2000)
 _NAGOLog._prefix_lines     = collections.deque(maxlen=5000)
+_NAGOLog._comet_lines      = collections.deque(maxlen=2000)
 
 
 # ── Module-level signal bridge ─────────────────────────────────────────────────
@@ -22225,8 +29714,15 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
                 gamescope_res: tuple | None = None,
                 hdr_tool: str = "",
                 hdr_capable: list[str] | None = None,
-                share_paths: str = ""):
-    """Write a verbose launch record. Called just before exec."""
+                share_paths: str = "",
+                prep_secs: "float | None" = None):
+    """Write a verbose launch record. Called just before exec.
+
+    Lines already in the launch buffer (phase 2 clears it when it starts) are
+    this launch's pre-record notes; they're kept and re-written at the end
+    under 'Pre-launch notes'. prep_secs: Play click → this point, i.e. how
+    long NAGO itself took before handing off to the runner."""
+    _pre_notes = [ln for ln in (_NAGOLog._launch_lines or [])]
     _NAGOLog.clear_launch()
     gt = game.get("game_type", "?")
     _NAGOLog.launch("=" * 64)
@@ -22289,11 +29785,23 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
     if game.get("vn_jp_locale"):
         _NAGOLog.launch("-" * 64)
         _NAGOLog.launch("Japanese locale  ON  (LANG=ja_JP.UTF-8  HOST_LC_ALL=ja_JP.UTF-8)")
-    # Video decode mode
+    # Video decode mode — logged text now matches what actually fires: both
+    # PROTON_MEDIA_FORCE_GST and PROTON_MEDIA_USE_GST are gated to
+    # _is_proton_runtime at the write site (see there for why both spellings
+    # are sent), so print the same condition here rather than implying it
+    # always applies whenever the checkbox is on.
     _vdm = game.get("video_decode_mode", "default") or "default"
     if _vdm != "default":
+        _vdm_applies = (game.get("game_type") in ("proton", "gog")
+                        and game.get("proton_path") != SYSTEM_WINE_SENTINEL)
         _NAGOLog.launch("-" * 64)
-        _NAGOLog.launch(f"Video decode     {_vdm}  ({'PROTON_MEDIA_USE_GST=1' if _vdm == 'winegstreamer' else 'default winedmo backend'})")
+        if _vdm == "winegstreamer" and _vdm_applies:
+            _NAGOLog.launch(f"Video decode     {_vdm}  (PROTON_MEDIA_FORCE_GST=1)")
+        elif _vdm == "winegstreamer":
+            _NAGOLog.launch(f"Video decode     {_vdm}  "
+                            "(not applied — Proton-only, this runner is System Wine)")
+        else:
+            _NAGOLog.launch(f"Video decode     {_vdm}  (default winedmo backend)")
     # Pre/post hooks + gamescope
     if game.get("gamescope_enabled"):
         if gamescope_active:
@@ -22353,6 +29861,15 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
             _NAGOLog.launch(f"  {k}={v}")
     else:
         _NAGOLog.launch("Env overrides  (none)")
+    if _pre_notes or prep_secs is not None:
+        _NAGOLog.launch("-" * 64)
+    if prep_secs is not None:
+        _NAGOLog.launch(f"NAGO prep      {prep_secs:.2f}s from Play click to runner start "
+                        f"(anything after this is the runner: umu / Proton / Wine)")
+    if _pre_notes:
+        _NAGOLog.launch("Pre-launch notes:")
+        for _ln in _pre_notes:
+            _NAGOLog._launch_lines.append("  " + _ln)
     _NAGOLog.launch("=" * 64)
 
 
@@ -22448,9 +29965,17 @@ class _LaunchPrepWorker(_NAGOThread):
             # in new saves, ignored by _hdr_commands, connectors are always
             # auto-detected) — requiring it silently no-op'd HDR for rows
             # saved with an empty monitor by older builds.
+            # Steam is NO LONGER excluded. The HDR pre/post commands are
+            # display-side (kscreen-doctor/gdctl against the connectors from
+            # _hdr_capable_connectors) and have nothing to do with how the
+            # game process is started, so they work identically whether NAGO
+            # owns the process or hands off to steam://. What NAGO still
+            # cannot do for Steam is set PROTON_ENABLE_HDR/DXVK_HDR in the
+            # game's environment — that stays the Launch Options generator's
+            # job. So this switches the MONITOR into HDR; the pasted line
+            # makes the GAME output HDR. The two are complementary.
             _hdr_will_fire = (bool(game.get("hdr_enabled"))
-                              and not bool(game.get("upscale_enabled"))
-                              and game.get("game_type") != "steam")
+                              and not bool(game.get("upscale_enabled")))
             _hdr_capable_list: list = []
             _hdr_tool_used = ""
             _hdr_post_cmd  = ""
@@ -22570,6 +30095,7 @@ class LogsPage(QWidget):
     TAB_GAMELOG    = 2
     TAB_WINETRICKS = 3
     TAB_PREFIX_RUN = 4
+    TAB_COMET      = 5
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -22632,6 +30158,11 @@ class LogsPage(QWidget):
         self._prefix_edit = self._make_text_edit()
         self._tabs.addTab(self._prefix_edit, "Run in Prefix")
 
+        # comet tab — comet's own stderr, captured only while it is running.
+        # Cleared on each spawn so it never shows a previous run's output.
+        self._comet_edit = self._make_text_edit()
+        self._tabs.addTab(self._comet_edit, "comet")
+
         self._tabs.currentChanged.connect(self._on_tab_changed)
         # Initial state — Session tab is active, clear not applicable
         self._clear_btn.setVisible(False)
@@ -22667,6 +30198,10 @@ class LogsPage(QWidget):
             self._clear_btn.setVisible(True)
         elif idx == self.TAB_GAMELOG:
             self._clear_btn.setText("  Clear View")
+            self._clear_btn.setIcon(ph_icon("eraser", 22))
+            self._clear_btn.setVisible(True)
+        elif idx == self.TAB_COMET:
+            self._clear_btn.setText("  Clear comet Log")
             self._clear_btn.setIcon(ph_icon("eraser", 22))
             self._clear_btn.setVisible(True)
         elif idx == self.TAB_WINETRICKS:
@@ -22752,6 +30287,10 @@ class LogsPage(QWidget):
             self._launch_edit.setPlainText(_NAGOLog.launch_text())
             sb = self._launch_edit.verticalScrollBar()
             sb.setValue(sb.maximum())
+        elif idx == self.TAB_COMET:
+            self._comet_edit.setPlainText(_NAGOLog.comet_text())
+            sb = self._comet_edit.verticalScrollBar()
+            sb.setValue(sb.maximum())   # newest output, same as its siblings
         elif idx == self.TAB_WINETRICKS:
             self._winetricks_edit.setPlainText(_NAGOLog.winetricks_text())
             sb = self._winetricks_edit.verticalScrollBar()
@@ -22792,6 +30331,8 @@ class LogsPage(QWidget):
             text = _NAGOLog.winetricks_text()
         elif idx == self.TAB_PREFIX_RUN:
             text = _NAGOLog.prefix_run_text()
+        elif idx == self.TAB_COMET:
+            text = _NAGOLog.comet_text()
         else:
             text = self._gamelog_edit.toPlainText()
         QApplication.clipboard().setText(text)
@@ -22803,6 +30344,9 @@ class LogsPage(QWidget):
             self._launch_edit.setPlainText(_NAGOLog.launch_text())
         elif idx == self.TAB_GAMELOG:
             self._gamelog_edit.clear()
+        elif idx == self.TAB_COMET:
+            _NAGOLog.clear_comet()
+            self._comet_edit.setPlainText(_NAGOLog.comet_text())
         elif idx == self.TAB_WINETRICKS:
             _NAGOLog.clear_winetricks()
             self._winetricks_edit.setPlainText(_NAGOLog.winetricks_text())
@@ -23018,6 +30562,25 @@ class MainWindow(QMainWindow):
             self._tray.show()
             return
 
+        # ── 0. Terminate tracked comet processes ─────────────────────────────
+        # comet is spawned with start_new_session=True, so it survives NAGO's
+        # own exit. Its --quit flag cannot be relied on to collect it (see
+        # _comet_procs), so every tracked instance is terminated here. Games
+        # themselves are deliberately NOT killed — the user was warned and
+        # chose to quit anyway; comet is NAGO's own helper process, not theirs.
+        try:
+            for _gid in list(lp._comet_procs.keys()):
+                lp._stop_comet(_gid, urgent=True)
+        except Exception:
+            pass
+        # Safety net for anything that escaped tracking — a launch that threw
+        # after spawn, or a stale dict entry. Scoped to COMET_BIN by resolved
+        # path, so Heroic's or a hand-run comet is never touched.
+        try:
+            sweep_orphan_comets()
+        except Exception:
+            pass
+
         # ── 1. Stop all timers unconditionally ────────────────────────────────
         for owner in (self, self.library_page, self.settings_page):
             for attr in ("_poll_timer",):
@@ -23043,6 +30606,7 @@ class MainWindow(QMainWindow):
             "_dbw", "_worker", "_cworker", "_dw", "_tw", "_steam_pt_worker",
             "_umu_ver_worker", "_wt_worker", "_lud_worker", "_preset_worker",
             "_upscaler_worker", "_winetricks_worker", "_run_in_prefix_worker",
+            "_comet_worker", "_comet_check_worker", "_gog_worker",
         )
         for owner in (self.settings_page, self.library_page):
             for attr in all_worker_attrs:
@@ -23392,6 +30956,12 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.library_page  = LibraryPage(self.config)
         self.tools_page    = LibraryPage(self.config, is_tool=1)
+        # Library and Tools are two separate LibraryPage instances, each with
+        # its own _running_games. Force Terminate needs to see BOTH to detect
+        # that another entry is live in the same Wine prefix (tools may share
+        # a game's prefix), so give each page a handle on its sibling.
+        self.library_page._sibling_page = self.tools_page
+        self.tools_page._sibling_page   = self.library_page
         self.settings_page = SettingsPage(self.config)
         self.logs_page     = LogsPage()
         self.library_page.status_message.connect(self._set_status)
@@ -23412,6 +30982,10 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.tools_page)
         self.stack.addWidget(self.settings_page)
         self.stack.addWidget(self.logs_page)
+        # Keep the screen awake while a controller is in use during a game
+        # (desktops only count keyboard/mouse as activity).
+        self._keepawake = _ControllerKeepAwake(self._keepawake_running_games,
+                                               lambda: self.config, self)
         _stack_wrapper = QWidget()
         _sw = QHBoxLayout(_stack_wrapper)
         # 4px right margin keeps the scrollbar clear of the window border and
@@ -23930,6 +31504,102 @@ class MainWindow(QMainWindow):
         cat = self._active_cat_id if grid is self.library_page else None
         grid._apply_filter(self.search_box.text(), cat)
 
+    def _settle_prefix_conflict(self, con, new_id: int, gname: str,
+                                new_pfx: str, old_pfx: str,
+                                exe_filename: str, store_key: str, tag: str) -> str:
+        """A just-added entry has two prefixes: new_pfx, which the installer
+        just filled and which is already pinned, and old_pfx, an earlier prefix
+        that may hold saves. Ask which to keep, move the other to the trash,
+        and keep exe_path / install_dir pointing at real files. Returns the
+        status-bar message.
+
+        Shared by the archive-restore and name-scan passes of _add_game. Both
+        used to hard-delete the loser with shutil.rmtree, and "Use Old" could
+        trash the very prefix the entry's exe lived in, leaving it unlaunchable.
+        Callers guarantee old_pfx belongs to no live entry (_live_prefix_claims).
+
+        Closing the dialog (Esc) keeps the new prefix and touches nothing."""
+        row = con.execute("SELECT exe_path, install_dir FROM games WHERE id=?",
+                          (new_id,)).fetchone()
+        exe  = ((row[0] if row else "") or "").strip()
+        inst = ((row[1] if row else "") or "").strip()
+
+        # When the installer put the exe inside the new prefix, "Use Old" only
+        # works if the old prefix has the same file at the same place.
+        exe_in_new = _path_within(exe, new_pfx)
+        exe_in_old = ""
+        if exe_in_new:
+            _cand = _remap_prefix_path(exe, new_pfx, old_pfx)
+            if _cand and Path(_cand).is_file():
+                exe_in_old = _cand
+        can_use_old = (not exe_in_new) or bool(exe_in_old)
+
+        _head = (f"<b>{gname}</b> has two Wine prefixes:<br><br>"
+                 f"<b>New</b> — fresh install (game files):<br>"
+                 f"<code>{new_pfx}</code><br><br>"
+                 f"<b>Old</b> — previous data (may contain saves):<br>"
+                 f"<code>{old_pfx}</code><br><br>")
+        if can_use_old:
+            box = NAGOMessageBox(
+                "warning", "Two Prefixes Found",
+                _head + "The one you don't keep is moved to the trash.",
+                parent=self, buttons=("Use Old", "Use New"), default_button="Use New")
+        else:
+            box = NAGOMessageBox(
+                "warning", "Two Prefixes Found",
+                _head + "The executable is inside the new prefix and isn't in the old "
+                        "one, so the new prefix has to be used. Move the old one to "
+                        "the trash, or leave it on disk?",
+                parent=self, buttons=("Leave Old on Disk", "Trash Old"),
+                default_button="Leave Old on Disk")
+
+        if not box.exec():
+            _NAGOLog.session(f"[add-game] {tag}: dialog closed — kept new prefix, "
+                             f"left old untouched: {old_pfx}")
+            return f"Kept new prefix for {gname}"
+        choice = box.result_label()
+
+        if choice == "Use Old":
+            how = _trash_or_delete_path(new_pfx)
+            _NAGOLog.session(f"[add-game] {tag}: chose old prefix, removed new ({how}): {new_pfx}")
+            con.execute("UPDATE games SET prefix_path=? WHERE id=?", (old_pfx, new_id))
+            if exe_in_old:
+                con.execute("UPDATE games SET exe_path=? WHERE id=?", (exe_in_old, new_id))
+                _NAGOLog.session(f"[add-game] {tag}: exe_path remapped into old prefix: {exe_in_old}")
+            if _path_within(inst, new_pfx):
+                _inst_old = _remap_prefix_path(inst, new_pfx, old_pfx)
+                if _inst_old and Path(_inst_old).is_dir():
+                    con.execute("UPDATE games SET install_dir=? WHERE id=?", (_inst_old, new_id))
+            con.commit()
+            return f"Kept old prefix for {gname}"
+
+        if choice in ("Use New", "Trash Old"):
+            how = _trash_or_delete_path(old_pfx)
+            _NAGOLog.session(f"[add-game] {tag}: chose new prefix, removed old ({how}): {old_pfx}")
+        else:
+            _NAGOLog.session(f"[add-game] {tag}: kept new prefix, left old on disk: {old_pfx}")
+
+        # Restore archived playtime if the earlier pass didn't write it
+        _cur_pt = con.execute("SELECT playtime_minutes FROM games WHERE id=?",
+                              (new_id,)).fetchone()
+        if not _cur_pt or (_cur_pt[0] or 0) == 0:
+            _arc_pt = con.execute("""
+                SELECT playtime_minutes, last_played
+                FROM playtime_archive
+                WHERE ((exe_filename != '' AND exe_filename=?)
+                       OR (store_key != '' AND store_key=?))
+                  AND game_type IN ('proton', 'gog')
+                ORDER BY archived_at DESC, id DESC LIMIT 1
+            """, (exe_filename or "", store_key or "")).fetchone()
+            if _arc_pt and (_arc_pt[0] or 0) > 0:
+                con.execute(
+                    "UPDATE games SET playtime_minutes=?, last_played=? WHERE id=?",
+                    (_arc_pt[0], _arc_pt[1], new_id))
+                con.commit()
+                _NAGOLog.session(f"[add-game] {tag}: restored playtime "
+                                 f"{_arc_pt[0]}m for {gname}")
+        return f"Kept new prefix for {gname}"
+
     def _add_game(self):
         # Location-based classification: adding from the Tools page adds a
         # tool; anywhere else adds a game.
@@ -23941,14 +31611,12 @@ class MainWindow(QMainWindow):
         self._resync_hover(self.add_btn)
         if _accepted:
             d = dlg.result_data
-            # One-time store URL auto-fill at add: Steam games keep their AppID
-            # in exe_path — derive the store page from it when the user didn't
-            # supply a URL. Written to the DB here; freely editable afterwards
-            # in Edit Game → Advanced (never re-derived or overwritten).
-            _store_url = (d.get("store_url") or "").strip()
-            if not _store_url and d["game_type"] == "steam" and d["exe_path"].strip().isdigit():
-                _store_url = f"https://store.steampowered.com/app/{d['exe_path'].strip()}/"
-            d["store_url"] = _store_url
+            # The Steam store-URL autofill that used to live here is gone: the
+            # URL is derived in GameCard's context menu from the appid, so
+            # persisting a copy at add time wrote a value nothing reads and
+            # left older rows (added before the autofill existed) permanently
+            # without one. Non-Steam types still store whatever the user typed.
+            d["store_url"] = (d.get("store_url") or "").strip()
             con = db_con()
             try:
                 con.execute("""
@@ -23966,12 +31634,12 @@ class MainWindow(QMainWindow):
                                        gog_id,
                                        fsr4_upgrade, optiscaler_dll, fsr4_indicator,
                                        install_dir, store_url, is_tool,
-                                       tool_dpi,
+                                       tool_dpi, use_comet, steam_opts, use_nwjs,
                                        sort_pos, added_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                             ?, ?, ?,
-                            ?,
-                            ?,
+                            ?, ?,
+                            ?, ?, ?,
                             (SELECT COALESCE(MAX(sort_pos), 0) + 1 FROM games),
                             datetime('now'))
                 """, (d["name"], d["exe_path"], d["game_type"], d["proton_path"],
@@ -23990,7 +31658,8 @@ class MainWindow(QMainWindow):
                       d.get("fsr4_upgrade", ""), d.get("optiscaler_dll", ""), d.get("fsr4_indicator", 0),
                       d.get("install_dir", ""), d.get("store_url", ""),
                       d.get("is_tool", 0),
-                      d.get("tool_dpi", 0)))
+                      d.get("tool_dpi", 0), d.get("use_comet", 0),
+                      d.get("steam_opts", ""), d.get("use_nwjs", 0)))
                 con.commit()
                 new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
                 # Remember whether this entry belongs to the Tools grid so the
@@ -24002,12 +31671,10 @@ class MainWindow(QMainWindow):
                 # rename / canonical-pin / archive-restore / orphan-scan logic
                 # below can run — all four of those are guarded off when this
                 # is set, since they exist to give a row ITS OWN prefix, which
-                # is exactly what an explicit share overrides. Known gap: if
-                # Run in Prefix was also used during this Add (installing into
-                # a tmp prefix before Save), that tmp prefix is intentionally
-                # left untouched/orphaned here rather than silently pinned or
-                # deleted — installing into a shared prefix via Run in Prefix
-                # during Add isn't wired yet.
+                # is exactly what an explicit share overrides. Run in Prefix
+                # installs straight into the chosen prefix, so no temp prefix
+                # exists here; if the dropdown changed AFTER an install,
+                # GameDialog._save already asked which prefix to keep.
                 _prefix_override_path = (d.get("_prefix_dropdown_choice") or "").strip()
                 _prefix_override_applied = bool(_prefix_override_path)
                 if _prefix_override_applied:
@@ -24158,112 +31825,46 @@ class MainWindow(QMainWindow):
                 _exe     = d.get("exe_path", "")
                 _store   = d.get("umu_store", "") or ""
                 _gname   = d["name"]
+                # Same derivation the delete path archived under. Empty for any
+                # game without a store-issued unique id (native/proton/no-store),
+                # which the `store_key != ''` guards below then skip.
+                _archive_key = _archive_store_key(_gt, _exe, d.get("gog_id", ""))
 
-                # Build the lookup key depending on game type.
-                # All types restore silently — playtime, last session, and last
-                # played are all restored. No prompt: removing and re-adding a
-                # game is unambiguous intent to restore its history.
-                if _gt == "steam":
-                    # Steam: keyed by AppID (store_key) — silent full restore
-                    arc = con.execute("""
-                        SELECT id, game_name, playtime_minutes, last_session_minutes, last_played,
-                               launch_args, env_vars, pre_launch_cmd, post_exit_cmd, auto_backup, ludusavi_title, gamescope_enabled, upscale_enabled, upscale_model, hdr_enabled, fsr4_upgrade, optiscaler_dll, use_wined3d, use_wow64, use_wayland, no_esync, no_fsync, no_ntsync, legacy_mediaconv, video_decode_mode, vn_jp_locale, added_at, category_names,
-                               mangohud_enabled, rating
-                        FROM playtime_archive
-                        WHERE game_type='steam' AND store_key=?
-                        ORDER BY archived_at DESC LIMIT 1
-                    """, (_exe.strip(),)).fetchone()
-                    if arc:
-                        con.execute(
-                            "UPDATE games SET playtime_minutes=?, last_session_minutes=?, last_played=?, "
-                            "launch_args=?, env_vars=?, pre_launch_cmd=?, post_exit_cmd=?, auto_backup=?, ludusavi_title=?, gamescope_enabled=?, upscale_enabled=?, upscale_model=?, hdr_enabled=?, fsr4_upgrade=?, optiscaler_dll=?, use_wined3d=?, use_wow64=?, use_wayland=?, no_esync=?, no_fsync=?, no_ntsync=?, legacy_mediaconv=?, video_decode_mode=?, vn_jp_locale=?, mangohud_enabled=?, rating=? WHERE id=?",
-                            (arc[2], arc[3], arc[4],
-                             arc[5], arc[6], arc[7], arc[8], arc[9], arc[10], arc[11], arc[12], arc[13], arc[14], arc[15], arc[16], arc[17], arc[18], arc[19], arc[20], arc[21], arc[22], arc[23], arc[24], arc[25], arc[28], arc[29],
-                             new_id))
-                        con.commit()
+                # All types restore silently — playtime, last session, last
+                # played and settings. No prompt: removing and re-adding a game
+                # is unambiguous intent to restore its history. Matching and
+                # the runtime gate live in restore_from_playtime_archive().
+                _restore = restore_from_playtime_archive(
+                    con, new_id, _gt, _archive_key, _exe, _gname)
+                if _restore:
+                    if _restore["runtime_settings"]:
                         self._set_status(f"Restored playtime and settings for {_gname}")
-                        # Restore categories — match by name, skip any that no longer exist
-                        _arc_cats = (arc[27] or "").strip()
-                        if _arc_cats:
-                            _cat_names_to_restore = [c.strip() for c in _arc_cats.split(",") if c.strip()]
-                            if _cat_names_to_restore:
-                                _existing_cats = {c["name"]: c["id"] for c in db_get_categories()}
-                                _restore_ids = [_existing_cats[n] for n in _cat_names_to_restore if n in _existing_cats]
-                                if _restore_ids:
-                                    db_set_game_categories(new_id, _restore_ids)
-
-                elif _gt in ("gog",) or (_gt == "proton" and _store == "gog"):
-                    # GOG: keyed by gog_id — silent full restore
-                    _gog_id_restore = (d.get("gog_id") or "").strip()
-                    if _gog_id_restore:
-                        arc = con.execute("""
-                            SELECT id, game_name, playtime_minutes, last_session_minutes, last_played,
-                                   launch_args, env_vars, pre_launch_cmd, post_exit_cmd, auto_backup, ludusavi_title, gamescope_enabled, upscale_enabled, upscale_model, hdr_enabled, fsr4_upgrade, optiscaler_dll, use_wined3d, use_wow64, use_wayland, no_esync, no_fsync, no_ntsync, legacy_mediaconv, video_decode_mode, vn_jp_locale, added_at, category_names,
-                                   mangohud_enabled, rating
-                            FROM playtime_archive
-                            WHERE game_type=? AND store_key=? AND store_key != ''
-                            ORDER BY archived_at DESC LIMIT 1
-                        """, (_gt, _gog_id_restore)).fetchone()
-                        if arc:
-                            con.execute(
-                                "UPDATE games SET playtime_minutes=?, last_session_minutes=?, last_played=?, "
-                                "launch_args=?, env_vars=?, pre_launch_cmd=?, post_exit_cmd=?, auto_backup=?, ludusavi_title=?, gamescope_enabled=?, upscale_enabled=?, upscale_model=?, hdr_enabled=?, fsr4_upgrade=?, optiscaler_dll=?, use_wined3d=?, use_wow64=?, use_wayland=?, no_esync=?, no_fsync=?, no_ntsync=?, legacy_mediaconv=?, video_decode_mode=?, vn_jp_locale=?, mangohud_enabled=?, rating=? WHERE id=?",
-                                (arc[2], arc[3], arc[4],
-                                 arc[5], arc[6], arc[7], arc[8], arc[9], arc[10], arc[11], arc[12], arc[13], arc[14], arc[15], arc[16], arc[17], arc[18], arc[19], arc[20], arc[21], arc[22], arc[23], arc[24], arc[25], arc[28], arc[29],
-                                 new_id))
-                            con.commit()
-                            self._set_status(f"Restored playtime and settings for {_gname}")
-                            # Restore categories — match by name, skip any that no longer exist
-                            _arc_cats = (arc[27] or "").strip()
-                            if _arc_cats:
-                                _cat_names_to_restore = [c.strip() for c in _arc_cats.split(",") if c.strip()]
-                                if _cat_names_to_restore:
-                                    _existing_cats = {c["name"]: c["id"] for c in db_get_categories()}
-                                    _restore_ids = [_existing_cats[n] for n in _cat_names_to_restore if n in _existing_cats]
-                                    if _restore_ids:
-                                        db_set_game_categories(new_id, _restore_ids)
-
-                else:
-                    # Native / Proton: keyed by exe filename.
-                    # Match is ambiguous (exe names can collide) so we prompt
-                    # once for both playtime and config together.
-                    _exe_filename = Path(_exe).name if _exe else ""
-                    if _exe_filename:
-                        arc = con.execute("""
-                            SELECT id, game_name, playtime_minutes, last_session_minutes, last_played,
-                                   launch_args, env_vars, pre_launch_cmd, post_exit_cmd, auto_backup, ludusavi_title, gamescope_enabled, upscale_enabled, upscale_model, hdr_enabled, fsr4_upgrade, optiscaler_dll, use_wined3d, use_wow64, use_wayland, no_esync, no_fsync, no_ntsync, legacy_mediaconv, video_decode_mode, vn_jp_locale, added_at, category_names,
-                                   mangohud_enabled, rating
-                            FROM playtime_archive
-                            WHERE exe_filename=? AND game_type=?
-                            ORDER BY archived_at DESC LIMIT 1
-                        """, (_exe_filename, _gt)).fetchone()
-                        if arc:
-                            # Silent restore — no prompt for Native/Proton config/playtime.
-                            # Only the prefix conflict (handled below) prompts the user.
-                            con.execute(
-                                "UPDATE games SET playtime_minutes=?, last_session_minutes=?, last_played=?, "
-                                "launch_args=?, env_vars=?, pre_launch_cmd=?, post_exit_cmd=?, auto_backup=?, ludusavi_title=?, gamescope_enabled=?, upscale_enabled=?, upscale_model=?, hdr_enabled=?, fsr4_upgrade=?, optiscaler_dll=?, use_wined3d=?, use_wow64=?, use_wayland=?, no_esync=?, no_fsync=?, no_ntsync=?, legacy_mediaconv=?, video_decode_mode=?, vn_jp_locale=?, mangohud_enabled=?, rating=? WHERE id=?",
-                                (arc[2], arc[3], arc[4],
-                                 arc[5], arc[6], arc[7], arc[8], arc[9], arc[10], arc[11], arc[12], arc[13], arc[14], arc[15], arc[16], arc[17], arc[18], arc[19], arc[20], arc[21], arc[22], arc[23], arc[24], arc[25], arc[28], arc[29],
-                                 new_id))
-                            con.commit()
-                            self._set_status(f"Restored playtime and settings for {_gname}")
-                            # Restore categories — match by name, skip any that no longer exist
-                            _arc_cats = (arc[27] or "").strip()
-                            if _arc_cats:
-                                _cat_names_to_restore = [c.strip() for c in _arc_cats.split(",") if c.strip()]
-                                if _cat_names_to_restore:
-                                    _existing_cats = {c["name"]: c["id"] for c in db_get_categories()}
-                                    _restore_ids = [_existing_cats[n] for n in _cat_names_to_restore if n in _existing_cats]
-                                    if _restore_ids:
-                                        db_set_game_categories(new_id, _restore_ids)
+                    else:
+                        self._set_status(
+                            f"Restored playtime and settings for {_gname} — runner "
+                            f"changed, so launch args, env vars and runner flags start fresh")
+                        _NAGOLog.session(
+                            f"[add-game] archive restore across runtimes "
+                            f"({_restore['archived_type'] or '?'} -> {_gt}): "
+                            f"runtime-scoped settings skipped for {_gname}")
+                    # Restore categories — match by name, skip any that no longer exist
+                    _arc_cats = _restore["category_names"].strip()
+                    if _arc_cats:
+                        _cat_names_to_restore = [c.strip() for c in _arc_cats.split(",") if c.strip()]
+                        if _cat_names_to_restore:
+                            _existing_cats = {c["name"]: c["id"] for c in db_get_categories()}
+                            _restore_ids = [_existing_cats[n] for n in _cat_names_to_restore if n in _existing_cats]
+                            if _restore_ids:
+                                db_set_game_categories(new_id, _restore_ids)
 
                 # ── Prefix restore ─────────────────────────────────────────────
                 _prefix_restore_msg = ""
                 # For Proton/GOG games, try to match an archived prefix.
                 # Matching strategy:
-                #   Proton: match on exe_filename + game_type (exe always set)
-                #   GOG:    match on store_key + game_type (GOG has no exe path)
+                #   store_key (gog_id) first — unique by contract — then
+                #   exe_filename. Both match the runtime family (proton/gog),
+                #   not the exact type: a prefix archived under 'gog' is the
+                #   same Wine prefix when the game comes back as 'proton'.
                 # Stage 1: strip articles, slugify, exact name compare → silent restore
                 #          EXCEPTION: if an installer prefix also exists, show conflict
                 #          dialog instead of silently restoring (see below).
@@ -24277,21 +31878,39 @@ class MainWindow(QMainWindow):
 
                     _norm_new = _norm(_gname)
                     _exe_filename = Path(_exe).name if _exe else ""
-                    _store_key_new = (_store or "").strip()
+                    # Was `umu_store` — the store NAME, which is "gog" for every
+                    # GOG game. Against archive rows holding a numeric gog_id it
+                    # matched nothing (GOG prefixes never came back), and for
+                    # Proton+GOG rows it matched ALL of them (wrong game's data).
+                    _store_key_new = _archive_key
 
                     _candidates = []
-                    if _exe_filename:
+                    if _store_key_new:
                         _candidates = con.execute("""
                             SELECT game_name, prefix_path FROM playtime_archive
-                            WHERE exe_filename=? AND game_type=? AND prefix_path != ''
-                            ORDER BY archived_at DESC
-                        """, (_exe_filename, _gt)).fetchall()
-                    elif _store_key_new:
+                            WHERE store_key=? AND store_key != ''
+                              AND game_type IN ('proton', 'gog') AND prefix_path != ''
+                            ORDER BY archived_at DESC, id DESC
+                        """, (_store_key_new,)).fetchall()
+                    if not _candidates and _exe_filename:
                         _candidates = con.execute("""
                             SELECT game_name, prefix_path FROM playtime_archive
-                            WHERE store_key=? AND game_type=? AND prefix_path != ''
-                            ORDER BY archived_at DESC
-                        """, (_store_key_new, _gt)).fetchall()
+                            WHERE exe_filename=? AND game_type IN ('proton', 'gog')
+                              AND prefix_path != ''
+                            ORDER BY archived_at DESC, id DESC
+                        """, (_exe_filename,)).fetchall()
+
+                    # Prefixes another live entry is using are never offered,
+                    # restored or deleted below. Both passes match old prefixes
+                    # by name or exe only; without this check a second entry
+                    # whose name slugified the same (e.g. "DOOM (1993)" and
+                    # "DOOM 1993") silently shared the first one's prefix, and
+                    # the conflict dialog's "Use New" hard-deleted it.
+                    _live_ids, _live_paths = _live_prefix_claims(new_id)
+
+                    def _usable(p: str) -> bool:
+                        return (bool(p) and Path(p).is_dir()
+                                and not _prefix_is_claimed(p, _live_ids, _live_paths))
 
                     # Initialised here so the filesystem fallback below can read
                     # them even when _candidates is empty.
@@ -24302,7 +31921,7 @@ class MainWindow(QMainWindow):
 
                         # Stage 1 — exact slug match
                         for _cname, _cpath in _candidates:
-                            if not Path(_cpath).exists():
+                            if not _usable(_cpath):
                                 continue
                             if _norm(_cname) == _norm_new:
                                 _arc_match_path = _cpath
@@ -24312,7 +31931,7 @@ class MainWindow(QMainWindow):
                         # Stage 2 — fuzzy fallback (ratio >= 0.85)
                         if not _arc_match_path:
                             for _cname, _cpath in _candidates:
-                                if not Path(_cpath).exists():
+                                if not _usable(_cpath):
                                     continue
                                 _ratio = difflib.SequenceMatcher(
                                     None, _norm(_cname), _norm_new).ratio()
@@ -24325,77 +31944,12 @@ class MainWindow(QMainWindow):
                             # ── Conflict: installer prefix + archived prefix both exist ──
                             # The user just ran the installer (fresh game install lives in
                             # _installed_pfx) AND there is an old prefix with potential
-                            # saves. We cannot merge — prompt the user to pick one.
-                            # The unchosen prefix is deleted immediately.
+                            # saves. We cannot merge — ask which one to keep.
                             if _installed_pfx and Path(_installed_pfx).exists() \
-                                    and _arc_match_path != _installed_pfx:
-                                _box = NAGOMessageBox(
-                                    "warning",
-                                    "Two Prefixes Found",
-                                    f"<b>{_gname}</b> has two Wine prefixes:<br><br>"
-                                    f"<b>New</b> — fresh install (game files):<br>"
-                                    f"<code>{_installed_pfx}</code><br><br>"
-                                    f"<b>Old</b> — previous data (may contain saves):<br>"
-                                    f"<code>{_arc_match_path}</code><br><br>"
-                                    f"Keeping one will <b>permanently delete</b> the other.",
-                                    parent=self,
-                                    buttons=("Use New", "Use Old"),
-                                    default_button="Use New",
-                                )
-                                _box.exec()
-                                if _box.result_label() == "Use Old":
-                                    # Keep old prefix — delete the new install prefix
-                                    try:
-                                        shutil.rmtree(_installed_pfx, ignore_errors=True)
-                                        _NAGOLog.session(
-                                            f"[add-game] conflict: user chose old prefix, "
-                                            f"deleted new: {_installed_pfx}"
-                                        )
-                                    except Exception as _e:
-                                        _NAGOLog.session(
-                                            f"[warn] _add_game: failed to delete new prefix "
-                                            f"{_installed_pfx}: {_e}"
-                                        )
-                                    con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                                (_arc_match_path, new_id))
-                                    con.commit()
-                                    _prefix_restore_msg = f"Kept old prefix for {_gname}"
-                                else:
-                                    # Keep new install prefix — delete the old one
-                                    try:
-                                        shutil.rmtree(_arc_match_path, ignore_errors=True)
-                                        _NAGOLog.session(
-                                            f"[add-game] conflict: user chose new prefix, "
-                                            f"deleted old: {_arc_match_path}"
-                                        )
-                                    except Exception as _e:
-                                        _NAGOLog.session(
-                                            f"[warn] _add_game: failed to delete old prefix "
-                                            f"{_arc_match_path}: {_e}"
-                                        )
-                                    # prefix_path already set to _installed_pfx — no DB update needed
-                                    _prefix_restore_msg = f"Kept new prefix for {_gname}"
-                                    # Restore archived playtime if the earlier pass didn't write it
-                                    _cur_pt = con.execute(
-                                        "SELECT playtime_minutes FROM games WHERE id=?",
-                                        (new_id,)).fetchone()
-                                    if not _cur_pt or (_cur_pt[0] or 0) == 0:
-                                        _arc_pt = con.execute("""
-                                            SELECT playtime_minutes, last_played
-                                            FROM playtime_archive
-                                            WHERE (exe_filename=? OR (store_key != '' AND store_key=?))
-                                              AND game_type=?
-                                            ORDER BY archived_at DESC LIMIT 1
-                                        """, (_exe_filename or "", _store_key_new or "", _gt)).fetchone()
-                                        if _arc_pt and (_arc_pt[0] or 0) > 0:
-                                            con.execute(
-                                                "UPDATE games SET playtime_minutes=?, last_played=? WHERE id=?",
-                                                (_arc_pt[0], _arc_pt[1], new_id))
-                                            con.commit()
-                                            _NAGOLog.session(
-                                                f"[add-game] conflict: restored playtime "
-                                                f"{_arc_pt[0]}m for {_gname}"
-                                            )
+                                    and _norm_prefix_path(_arc_match_path) != _norm_prefix_path(_installed_pfx):
+                                _prefix_restore_msg = self._settle_prefix_conflict(
+                                    con, new_id, _gname, _installed_pfx, _arc_match_path,
+                                    _exe_filename, _store_key_new, "conflict")
 
                             else:
                                 # No installer prefix — normal silent/prompted restore
@@ -24434,23 +31988,25 @@ class MainWindow(QMainWindow):
                                             _prefix_restore_msg = f"Prefix restored for {_gname}"
 
                     # ── Prefix name scan ─────────────────────────────────────────────
-                    # Always runs for proton/gog games on Add-Game Save.
-                    # Scans the prefixes directory for any dir whose name starts with
-                    # "{slug}_", excluding paths already handled above (_installed_pfx
-                    # and _arc_match_path).  Two outcomes:
-                    #   • New prefix exists (_installed_pfx set) + orphan found
-                    #     → conflict dialog: user picks one, the other is deleted.
-                    #   • No new prefix (_installed_pfx empty) + orphan found
-                    #     → silent restore: point the new game at the existing prefix.
+                    # Runs for proton/gog entries on Add-Game Save. Looks for an
+                    # existing prefix folder with the same name slug that no live
+                    # entry uses (a game you removed whose archive row is gone, or a
+                    # temp prefix kept from a cancelled Add). Excludes the paths
+                    # already handled above. Name-only is a weak match, so nothing
+                    # happens silently:
+                    #   • new install prefix exists → "which one?" (_settle_prefix_conflict)
+                    #   • no new install prefix     → "reuse it?" prompt
                     _pfx_root    = get_prefixes_root()
                     _slug_new_fs = slugify(_gname).lower()
-                    _already_handled = {p for p in [_installed_pfx, _arc_match_path] if p}
+                    _already_handled = {_norm_prefix_path(p)
+                                        for p in [_installed_pfx, _arc_match_path] if p}
                     try:
                         _disk_orphans = sorted(
                             [_p for _p in _pfx_root.iterdir()
                              if _p.is_dir()
                              and _prefix_folder_slug(_p.name).lower() == _slug_new_fs
-                             and str(_p) not in _already_handled],
+                             and _norm_prefix_path(_p) not in _already_handled
+                             and not _prefix_is_claimed(_p, _live_ids, _live_paths)],
                             key=lambda _p: _p.stat().st_mtime,
                             reverse=True,   # most-recently-modified first
                         )
@@ -24459,84 +32015,34 @@ class MainWindow(QMainWindow):
                     if _disk_orphans and not _prefix_override_applied:
                         _disk_old = str(_disk_orphans[0])
                         if _installed_pfx and Path(_installed_pfx).exists():
-                            # Two prefixes on disk — user must pick one
+                            # Two prefixes on disk — user must pick one. Only the one
+                            # shown is ever touched; other slug matches are left alone.
+                            _prefix_restore_msg = self._settle_prefix_conflict(
+                                con, new_id, _gname, _installed_pfx, _disk_old,
+                                _exe_filename, _store_key_new, "pfx-scan")
+                        elif not _arc_match_path:
+                            # No new install prefix. Skipped when the archive pass
+                            # already matched a prefix — this orphan is then a
+                            # secondary stale dir that isn't needed.
                             _box = NAGOMessageBox(
-                                "warning",
-                                "Two Prefixes Found",
-                                f"<b>{_gname}</b> has two Wine prefixes:<br><br>"
-                                f"<b>New</b> — fresh install (game files):<br>"
-                                f"<code>{_installed_pfx}</code><br><br>"
-                                f"<b>Old</b> — previous data (may contain saves):<br>"
+                                "question",
+                                "Reuse Existing Prefix?",
+                                f"Found a Wine prefix with the same name as <b>{_gname}</b> "
+                                f"that no entry is using:<br><br>"
                                 f"<code>{_disk_old}</code><br><br>"
-                                f"Keeping one will <b>permanently delete</b> the other.",
+                                f"Reuse it (keeps whatever is installed and saved in it), "
+                                f"or start with a fresh prefix? A fresh prefix leaves this "
+                                f"one on disk untouched.",
                                 parent=self,
-                                buttons=("Use New", "Use Old"),
-                                default_button="Use New",
+                                buttons=("Fresh Prefix", "Reuse"),
+                                default_button="Reuse",
                             )
-                            _box.exec()
-                            if _box.result_label() == "Use Old":
-                                try:
-                                    shutil.rmtree(_installed_pfx, ignore_errors=True)
-                                    _NAGOLog.session(
-                                        f"[add-game] pfx-scan: chose old prefix, "
-                                        f"deleted new: {_installed_pfx}"
-                                    )
-                                except Exception as _e:
-                                    _NAGOLog.session(
-                                        f"[warn] _add_game: failed to delete new prefix "
-                                        f"{_installed_pfx}: {_e}"
-                                    )
-                                con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                            (_disk_old, new_id))
-                                con.commit()
-                                _prefix_restore_msg = f"Kept old prefix for {_gname}"
-                            else:
-                                # Keep new — delete all orphan slug matches
-                                for _old_p in _disk_orphans:
-                                    try:
-                                        shutil.rmtree(str(_old_p), ignore_errors=True)
-                                        _NAGOLog.session(
-                                            f"[add-game] pfx-scan: chose new prefix, "
-                                            f"deleted old: {_old_p}"
-                                        )
-                                    except Exception as _e:
-                                        _NAGOLog.session(
-                                            f"[warn] _add_game: failed to delete old prefix "
-                                            f"{_old_p}: {_e}"
-                                        )
-                                _prefix_restore_msg = f"Kept new prefix for {_gname}"
-                                # Restore archived playtime if the earlier pass didn't write it
-                                _cur_pt = con.execute(
-                                    "SELECT playtime_minutes FROM games WHERE id=?",
-                                    (new_id,)).fetchone()
-                                if not _cur_pt or (_cur_pt[0] or 0) == 0:
-                                    _arc_pt = con.execute("""
-                                        SELECT playtime_minutes, last_played
-                                        FROM playtime_archive
-                                        WHERE (exe_filename=? OR (store_key != '' AND store_key=?))
-                                          AND game_type=?
-                                        ORDER BY archived_at DESC LIMIT 1
-                                    """, (_exe_filename or "", _store_key_new or "", _gt)).fetchone()
-                                    if _arc_pt and (_arc_pt[0] or 0) > 0:
-                                        con.execute(
-                                            "UPDATE games SET playtime_minutes=?, last_played=? WHERE id=?",
-                                            (_arc_pt[0], _arc_pt[1], new_id))
-                                        con.commit()
-                                        _NAGOLog.session(
-                                            f"[add-game] pfx-scan: restored playtime "
-                                            f"{_arc_pt[0]}m for {_gname}"
-                                        )
-                        else:
-                            # No new install prefix — silently restore the existing one.
-                            # Skip if the DB-based restore already matched and handled
-                            # a prefix (_arc_match_path set); the orphan is a secondary
-                            # stale dir that isn't needed.
-                            if not _arc_match_path:
+                            if _box.exec() and _box.result_label() == "Reuse":
                                 con.execute("UPDATE games SET prefix_path=? WHERE id=?",
                                             (_disk_old, new_id))
                                 con.commit()
                                 _NAGOLog.session(
-                                    f"[add-game] pfx-scan: restored orphan prefix "
+                                    f"[add-game] pfx-scan: reused orphan prefix "
                                     f"for {_gname}: {_disk_old}"
                                 )
                                 _prefix_restore_msg = f"Prefix restored for {_gname}"
@@ -24571,6 +32077,7 @@ class MainWindow(QMainWindow):
                 card.hide_requested.connect(lp._toggle_hide_game)
                 card.delete_prefix_requested.connect(lp._delete_prefix)
                 card.force_terminate_requested.connect(lp._force_terminate_game)
+                card.kill_prefix_procs_requested.connect(lp._kill_prefix_processes)
                 card.run_in_prefix_requested.connect(lp._run_file_in_prefix)
                 card.stop_prefix_run_requested.connect(lp._stop_prefix_run)
                 card.setVisible(False)
@@ -24605,6 +32112,17 @@ class MainWindow(QMainWindow):
                 self._set_status(_prefix_restore_msg)
             else:
                 self._set_status(f"Added: {d['name']}")
+
+    def _keepawake_running_games(self) -> list:
+        """Game dicts currently running in either grid (Popen-tracked or
+        Steam-watched), for _ControllerKeepAwake."""
+        out = []
+        for page in (self.library_page, self.tools_page):
+            ids = set(getattr(page, "_running_games", {}))
+            ids |= {e[0] for e in getattr(page, "_steam_watched", {}).values()}
+            if ids:
+                out += [g for g in getattr(page, "_all_games", []) if g.get("id") in ids]
+        return out
 
     def _on_config_saved(self, cfg: dict):
         old_width  = self.config.get("card_width",   CARD_W)
@@ -24963,6 +32481,31 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
 
     # Load the Phosphor icon font before any widgets are built
     _load_phosphor_font()
+
+    # Drop the cached display-tool output whenever the screen layout changes,
+    # so a monitor being plugged in, unplugged, or re-moded is picked up
+    # immediately rather than waiting out _DISPLAY_PROBE_TTL. Qt's own screen
+    # signals are used rather than a KDE/GNOME-specific watcher, so this stays
+    # DE-agnostic. Per-screen signals are re-bound on screenAdded so new
+    # monitors are covered too.
+    def _wire_screen_invalidation(screen):
+        try:
+            screen.geometryChanged.connect(lambda *_: invalidate_display_probe())
+            screen.refreshRateChanged.connect(lambda *_: invalidate_display_probe())
+            screen.physicalDotsPerInchChanged.connect(lambda *_: invalidate_display_probe())
+        except Exception:
+            pass
+
+    try:
+        for _scr in app.screens():
+            _wire_screen_invalidation(_scr)
+        app.screenAdded.connect(lambda s: (invalidate_display_probe(),
+                                           _wire_screen_invalidation(s)))
+        app.screenRemoved.connect(lambda *_: invalidate_display_probe())
+        app.primaryScreenChanged.connect(lambda *_: invalidate_display_probe())
+    except Exception as e:
+        _NAGOLog.session(f"[warn] display probe invalidation not wired: {e}")
+
     # Bundled Inter UI font — loaded before any widgets so QSS and the app
     # default font resolve to it from the first paint.
     _load_inter_font()
@@ -24981,8 +32524,25 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     _tooltip_filter = NAGOToolTipFilter(app)
     app.installEventFilter(_tooltip_filter)
 
+    # NAGO-styled right-click menu for every text input — replaces Qt's
+    # createStandardContextMenu(), which is the one menu in the app that never
+    # went through _menu_stylesheet/_make_menu_row. Parented to app so it
+    # outlives every widget it serves.
+    _edit_menu_filter = NAGOEditMenuFilter(app)
+    app.installEventFilter(_edit_menu_filter)
+
     # Load and apply stylesheet with accent color from config.
     _apply_stylesheet(app, load_config())
+
+    # Clear comet instances orphaned by a previous hard crash — a crash skips
+    # closeEvent, so yesterday's comet would still hold port 9977 and get
+    # silently reused with an hours-stale access token. Path-scoped to
+    # COMET_BIN, so Heroic's or a hand-run comet is never touched.
+    # NOTE: with two NAGO instances, the second would sweep the first's comet.
+    try:
+        sweep_orphan_comets()
+    except Exception:
+        pass
 
     win = MainWindow()
     _emitter.raise_window.connect(win._raise_window)
