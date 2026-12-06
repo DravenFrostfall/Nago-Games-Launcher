@@ -39,7 +39,7 @@ from .theme import _current_theme, _t, _tint
 from .icons import _ButtonSpinner, ph_icon, store_icon, WINDOWS_EXE_EXTS
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOMessageBox
 from .prefix import (
-    _current_prefix_base, _norm_prefix_path, _path_within, _tidy_folder_title,
+    _norm_prefix_path, _path_within, _tidy_folder_title,
     _trash_or_delete_path, add_dll_overrides, apply_user_env, clean_game_name,
     derive_prefix_path, find_proxy_dlls, find_umu_run, game_bin_folders,
     get_prefixes_root, host_locale_available, is_wine_prefix,
@@ -57,10 +57,8 @@ from .saves import (
     _detect_renpy, _find_install_dir, _find_renpy_save_dir_candidates,
     resolve_steam_prefix,
 )
-from .upscalers import (
-    _optiscaler_names_in_prefix, _upscaler_scan_cached, _UpscalerScanBridge,
-    OPTISCALER_DLL_NAMES,
-)
+from .upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
+from .optiscaler import get_optiscaler_version, optiscaler_blocker
 from .saves_ui import (
     _ludusavi_sanitize_title, _renpy_store_save_dir, _SAVE_LIST_CACHE,
     _SaveListDelegate, _WholeRowsBox, LudusaviBackupsListWorker,
@@ -1546,14 +1544,16 @@ class GameDialog(_NAGODialog):
         # not "no hijack", it is dxgi.dll chosen by the thing that knows which
         # symlinks it installed.
         #
-        # Prefer it here. The Proton card can grey out names the prefix
-        # doesn't have (_optiscaler_names_in_prefix) and warn when the game
-        # folder shadows one; this card can do NEITHER, because a Steam entry
-        # has no prefix path for NAGO to read and Steam owns compatdata. Naming
-        # a symlink the installed package didn't ship fails silently — no error,
-        # no log line, OptiScaler simply never loads.
+        # Prefer it here. Steam launches these games itself, so NAGO can't put
+        # its own OptiScaler beside the exe at launch the way it does for
+        # Proton/GOG entries: Steam entries keep Proton's prefix-wide one.
+        # A Steam entry has no prefix path for NAGO to read and Steam owns
+        # compatdata, so nothing here can be checked. Naming a symlink the
+        # installed package didn't ship fails silently — no error, no log
+        # line, OptiScaler simply never loads — hence only the four names
+        # Proton's package has shipped (seen on disk 02-09-2026).
         self._st_opti_combo.addItem("Auto", userData="auto")
-        for _dll in OPTISCALER_DLL_NAMES:
+        for _dll in ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll"):
             self._st_opti_combo.addItem(_dll, userData=_dll)
         # 133, not less: that is the widest entry ("dbghelp.dll", 78px of text)
         # plus the 55px of arrow and padding the dlgCombo style adds.
@@ -1842,13 +1842,16 @@ class GameDialog(_NAGODialog):
         # GE-Proton 11-6, whose utilities.py also passes PROTON_OPTISCALER_NAME
         # and WINE_OPTISCALER_NAME through. GE-Proton 10-14 and UMU-Proton have
         # no hits at all, so it is a version boundary within GE, not a distro.
+        # NAGO's own OptiScaler (optiscaler.py), not Proton's: Proton's is
+        # prefix-wide, so store launchers loaded it as well as the game.
         self._opti_cb.setToolTip(
-            "Injects OptiScaler to redirect in-game upscaler calls (DLSS/XeSS/FSR).\n"
-            "Requires Proton-CachyOS or GE-Proton 11+ — no effect on older GE,\n"
-            "UMU-Proton or upstream Valve Proton.\n"
-            "Combine with FSR4 Upgrade to use FSR 4 via OptiScaler.\n\n"
-            "Enabling this also pulls DLSS and XeSS into the prefix (~300 MB),\n"
-            "since OptiScaler's job is translating between them."
+            "Swaps the game's upscaler (DLSS/XeSS/FSR) for OptiScaler's.\n"
+            "NAGO puts it next to the game's exe while the game runs and\n"
+            "takes it out afterwards, so store launchers (Rockstar, EA,\n"
+            "Ubisoft…) never load it. Works with any Proton.\n"
+            "Install or update it in Settings → Tools. In-game: Insert opens\n"
+            "its menu; your changes there are kept for this game.\n"
+            "Combine with FSR4 Upgrade to use FSR 4 via OptiScaler."
         )
 
         self._opti_dll_combo = NAGOComboBox()
@@ -2678,9 +2681,9 @@ class GameDialog(_NAGODialog):
         is called again whenever the exe changes.
 
         `opti` returns OptiScaler's injection name (no ".dll") while it's on,
-        else "". That name is never offered: OptiScaler loads from the prefix
-        under it, and a same-named DLL in the game folder loads first, so
-        OptiScaler never starts — the line says so instead."""
+        else "". That name is never offered: NAGO puts OptiScaler in the game
+        folder under it at launch, and won't replace a game's own file of
+        that name — the line says so instead."""
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
@@ -2714,7 +2717,7 @@ class GameDialog(_NAGODialog):
                             "a mode is n, b, n,b, b,n or empty")
             elif clash:
                 lbl.setStyleSheet(f"color: {_warn};")
-                lbl.setText(f"{clash}.dll in the game folder loads instead of OptiScaler"
+                lbl.setText(f"{clash}.dll is already in the game folder, so OptiScaler is skipped"
                             + (" · also has " + ", ".join(f"{d}.dll" for d in st["missing"])
                                if st["missing"] else ""))
             elif _has:
@@ -7290,64 +7293,30 @@ class GameDialog(_NAGODialog):
         lbl.setVisible(True)
 
     def _refresh_opti_dll_states(self) -> None:
-        """Grey unavailable OptiScaler injection names, and warn on shadowing.
-
-        Two independent checks, both Edit-only (Add has no prefix and no exe
-        yet, so neither can say anything useful):
-
-        1. AVAILABILITY — protonfixes accepts whatever PROTON_OPTISCALER_NAME
-           says without validating it, so picking a name the installed package
-           didn't ship a symlink for fails silently. Names missing from the
-           prefix are disabled and suffixed. An empty result from
-           _optiscaler_names_in_prefix() means "no information" (no prefix yet,
-           or OptiScaler not installed there) — nothing is greyed in that case,
-           because greying everything on a fresh prefix would read as breakage.
-
-        2. SHADOWING — Windows DLL search order checks the executable's own
-           directory before system32, and OptiScaler lives under system32/umu.
-           A game shipping (or hand-modded to have) its own dxgi.dll therefore
-           wins, and OptiScaler never initialises. Warn only; the CachyOS
-           injector may or may not bypass search order, which is untested, so
-           this must not block saving.
-        """
+        """The warning line under OptiScaler's file-name picker: not installed
+        yet, or the game folder already has a file of that name (NAGO never
+        replaces a game's own file, so OptiScaler would be skipped)."""
         combo = getattr(self, "_opti_dll_combo", None)
-        if combo is None:
-            return
-        model = combo.model()
-
-        present = _optiscaler_names_in_prefix(
-            _current_prefix_base(self.game) if self.game else "")
-        for row in range(combo.count()):
-            item = model.item(row)
-            if item is None:
-                continue
-            name = combo.itemData(row) or ""
-            ok = (not present) or (name in present)
-            item.setEnabled(ok)
-            # userData carries the value that gets saved, so retitling the row
-            # is safe — currentData() is unaffected.
-            item.setText(name if ok else f"{name}  — not in prefix")
-
         lbl = getattr(self, "_opti_warn_lbl", None)
         cb = getattr(self, "_opti_cb", None)
-        if lbl is None or cb is None:
+        if combo is None or lbl is None or cb is None:
             return
         msg = ""
-        if self.game and cb.isChecked():
-            sel = combo.currentData() or ""
-            exe = (self.game.get("exe_path") or "").strip()
-            if sel and exe:
-                try:
-                    # Every folder the game's exe may run from — the entry can
-                    # be a starter exe above an Unreal Binaries/Win64.
-                    _ed = str(Path(exe).parent)
-                    _root = (self.game.get("install_dir") or "").strip() or _ed
-                    if any((Path(d) / sel).exists() for d in game_bin_folders(_root, _ed)):
-                        msg = (f"A file named {sel} already exists in the game folder. "
-                               f"It is likely to load instead of OptiScaler — pick a "
-                               f"different name, or remove it.")
-                except Exception:
-                    msg = ""
+        if cb.isChecked():
+            if not get_optiscaler_version():
+                msg = "OptiScaler isn't installed yet — Settings → Tools → OptiScaler."
+            elif self.game:
+                sel = combo.currentData() or ""
+                exe = (self._current_exe_from_ui() if hasattr(self, "_current_exe_from_ui")
+                       else "") or (self.game.get("exe_path") or "").strip()
+                if sel and exe:
+                    try:
+                        why = optiscaler_blocker(dict(self.game, exe_path=exe), sel)
+                    except Exception:
+                        why = ""
+                    if why:
+                        msg = (f"{why}, so OptiScaler would be skipped. "
+                               f"Pick a different name, or remove that file.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
 

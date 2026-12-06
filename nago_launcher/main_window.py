@@ -311,6 +311,7 @@ class MainWindow(QMainWindow):
             "_umu_ver_worker", "_wt_worker", "_lud_worker",
             "_upscaler_worker", "_winetricks_worker", "_run_in_prefix_worker",
             "_comet_worker", "_comet_check_worker", "_gog_worker",
+            "_opti_worker", "_opti_check_worker",
         )
         for owner in (getattr(self, "_settings_page_obj", None), self.library_page):
             if owner is None:

@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .common import PREFIXES_PATH, UMU_BIN, UMU_HOME
+from .common import OPTISCALER_HOME, PREFIXES_PATH, UMU_BIN, UMU_HOME
 from .logs import _NAGOLog
 from .db import db_con, load_config, save_config
 
@@ -663,6 +663,48 @@ def mangohud_add_no_display(cfg: str) -> str:
     return f"{cfg},no_display=1" if cfg else "no_display=1"
 
 
+# Store-launcher programs MangoHud's own built-in blacklist misses (checked
+# against MangoHud's src/blacklist.cpp, Dec 2026: it already has EA app, Epic,
+# GOG Galaxy, Battle.net, UplayWebCore and SocialClubHelper). Names are matched
+# exactly, extension and case included, against the Windows exe name.
+MANGOHUD_LAUNCHER_BLACKLIST = (
+    # Rockstar Games Launcher
+    "Launcher.exe", "LauncherPatcher.exe", "RockstarService.exe",
+    "RockstarSteamHelper.exe",
+    # Ubisoft Connect
+    "upc.exe", "UbisoftConnect.exe", "UbisoftGameLauncher.exe",
+    "UbisoftGameLauncher64.exe", "UplayService.exe",
+    # EA app helpers
+    "EABackgroundService.exe", "EALocalHostSvc.exe", "Link2EA.exe",
+    # Epic / GOG overlays and helpers
+    "EOSOverlayRenderer-Win64-Shipping.exe", "EOSOverlayRenderer-Win32-Shipping.exe",
+    "GalaxyClient Helper.exe", "GOG Galaxy Notifications Renderer.exe",
+    # Chromium/Qt web views several launchers draw their UI with
+    "CefSharp.BrowserSubprocess.exe", "QtWebEngineProcess.exe",
+)
+
+
+def mangohud_add_launcher_blacklist(cfg: str, game_exe: str = "") -> str:
+    """cfg with MANGOHUD_LAUNCHER_BLACKLIST added to its blacklist= term, so
+    the HUD shows on the game and not on its store launcher. The game's own
+    exe is never listed (a game really named Launcher.exe keeps its HUD).
+    Lists inside MANGOHUD_CONFIG are '+'-separated. A new MANGOHUD_CONFIG
+    starts with read_cfg, or MangoHud would stop reading your config file
+    (see merge_mangohud_fps_limit)."""
+    own = os.path.basename(game_exe or "")
+    terms = [t.strip() for t in (cfg or "").split(",") if t.strip()]
+    have = []
+    for t in terms:
+        if t.lower().startswith("blacklist="):
+            have += [x.strip() for x in t.split("=", 1)[1].split("+") if x.strip()]
+    names = have + [n for n in MANGOHUD_LAUNCHER_BLACKLIST if n not in have and n != own]
+    terms = [t for t in terms if not t.lower().startswith("blacklist=")]
+    if not terms:
+        terms = ["read_cfg"]
+    terms.append("blacklist=" + "+".join(names))
+    return ",".join(terms)
+
+
 def merge_mangohud_fps_limit(existing_config: str, fps_limit: int,
                              cycle: list | None = None) -> str:
     """Merge a chosen FPS limit into an existing MANGOHUD_CONFIG string.
@@ -822,6 +864,16 @@ def add_dll_overrides(raw: str, dlls) -> str:
     return raw[:m.start()] + f'WINEDLLOVERRIDES="{";".join(groups)}"' + raw[m.end():]
 
 
+def _is_nago_optiscaler_link(path) -> bool:
+    """True for a link NAGO put in a game folder while OptiScaler runs there.
+    Those are NAGO's own, not a mod the game folder ships."""
+    try:
+        return (os.path.islink(path)
+                and os.readlink(path).startswith(str(OPTISCALER_HOME) + os.sep))
+    except OSError:
+        return False
+
+
 def find_proxy_dlls(folders) -> list:
     """_PROXY_DLLS present in `folders` (names, no ".dll"), in list order,
     then any _PROXY_COMPANIONS that share a folder with one of them.
@@ -833,7 +885,7 @@ def find_proxy_dlls(folders) -> list:
             with os.scandir(f) as it:
                 for e in it:
                     n = e.name.lower()
-                    if n.endswith(".dll") and e.is_file():
+                    if n.endswith(".dll") and e.is_file() and not _is_nago_optiscaler_link(e.path):
                         here.add(n[:-4])
         except OSError:
             continue

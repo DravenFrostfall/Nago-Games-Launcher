@@ -136,7 +136,7 @@ sys.excepthook = _safe_excepthook
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_NAME = "NAGO"
 VERSION  = "1.0.1"
-BUILD    = "06-12-2026 20:57"
+BUILD    = "06-12-2026 21:26"
 
 def build_display(build: str = None) -> str:
     """BUILD for people: "08-11-2026 07:40" → "08 Nov 2026 07:40". The month
@@ -209,6 +209,12 @@ LUDUSAVI_BACKUPS        = NAGO_SAVE_BACKUPS / "ludusavi"   # default ludusavi de
 LUDUSAVI_MANUAL_BACKUPS = LUDUSAVI_BACKUPS                 # manual: same root, no --path needed
 LUDUSAVI_AUTO_BACKUPS   = LUDUSAVI_BACKUPS / "_auto"       # auto: _auto/ prefix sorts to top
 NAGO_MANUAL_BACKUPS     = NAGO_SAVE_BACKUPS / "manual"     # raw-copy fallback when ludusavi finds nothing
+
+# OptiScaler — downloaded and updated by NAGO itself (not by Proton). One copy
+# per release under versions/<tag>; a game gets links to it in its exe folder
+# only while it runs. Per-game OptiScaler.ini and logs live in OPTISCALER_GAMES.
+OPTISCALER_HOME  = TOOLS_HOME / "optiscaler"
+OPTISCALER_GAMES = NAGO_HOME / "optiscaler"
 
 
 def _home_short(p) -> str:

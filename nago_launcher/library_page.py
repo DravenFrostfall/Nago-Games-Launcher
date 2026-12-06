@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 
 from .common import (
     _fmt_stamp_short, _pil_image, _util, _utils, ART_PATH, LUDUSAVI_AUTO_BACKUPS,
-    NAGO_HOME, UTIL_NOUN,
+    NAGO_HOME, OPTISCALER_HOME, UTIL_NOUN,
 )
 from .logs import _NAGOLog
 from .db import (
@@ -37,10 +37,15 @@ from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothS
 from .prefix import (
     _norm_prefix_path, _set_pdeathsig_sigterm, _trash_or_delete_path,
     apply_user_env, derive_prefix_path, find_prefix_references, find_umu_run,
-    host_locale_available, mangohud_add_no_display, mangohud_fps_cycle,
+    host_locale_available, mangohud_add_launcher_blacklist, mangohud_add_no_display,
+    mangohud_fps_cycle, parse_dll_overrides,
     MANGOHUD_FPS_CYCLE_EXTRA, mangohud_uncapped_config, merge_mangohud_fps_limit,
     nago_fps_cycle, NAGO_MANAGED_ENV, parse_env_lines, prefix_location_error,
     prepare_prefix_for_run, resolve_prefix, slugify,
+)
+from .optiscaler import (
+    optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_forget_game,
+    optiscaler_sweep_stale,
 )
 from .display import _HDR_HOLDERS, _join_shell, invalidate_display_probe
 from .tools import (
@@ -141,6 +146,12 @@ class LibraryPage(QWidget):
         # holding port 9977. start_new_session=True detaches it from NAGO's
         # process group, so quitting NAGO would not collect it either.
         self._comet_procs: dict[int, object] = {}
+        # OptiScaler left in a game folder by a run NAGO didn't see end (crash,
+        # NAGO closed mid-game): taken out once that prefix is idle.
+        try:
+            optiscaler_sweep_stale()
+        except Exception as e:
+            _NAGOLog.session(f"[warn] OptiScaler cleanup sweep failed: {e}")
         # gid → (umu_bin, env) for running tools that launched with a DPI
         # override — consumed by the exit poll to restore LogPixels.
         self._tool_dpi_restore: dict[int, tuple] = {}
@@ -1103,10 +1114,10 @@ class LibraryPage(QWidget):
                     # FSR 4 on AMD, plus DLSS/XeSS where the GPU supports them.
                     # Each variable is inert on the build that doesn't read it.
                     extra_env["PROTON_UPSCALER_UPGRADE"] = "1"
-                _optiscaler_dll = (game.get("optiscaler_dll") or "").strip()
-                if _optiscaler_dll:
-                    extra_env["PROTON_USE_OPTISCALER"] = "1"
-                    extra_env["PROTON_OPTISCALER_NAME"] = _optiscaler_dll
+                # OptiScaler is NOT handed to Proton (PROTON_USE_OPTISCALER):
+                # Proton installs it prefix-wide, where store launchers load
+                # it too. NAGO puts its own copy beside the game's exe instead
+                # — see the optiscaler block after the env layers below.
             # Esync/fsync/ntsync — always emit explicit 1/0 rather than only
             # setting on disable. Verified against the actual GE-Proton wrapper
             # script (check_environment()'s nonzero() parser, not presence-only):
@@ -1617,6 +1628,31 @@ class LibraryPage(QWidget):
             blocked = (apply_user_env(env, extra_env, allow_home=_home_ok)
                        if extra_env else [])
             _all_blocked = _blocked_global + [k for k in blocked if k not in _blocked_global]
+
+            # OptiScaler, game-only: linked into the game's exe folder for this
+            # run and taken out once the prefix is idle (optiscaler.py). The
+            # override is merged in after your env layers so a WINEDLLOVERRIDES
+            # you typed keeps its entries; one naming the same DLL wins.
+            _opti_dll = (game.get("optiscaler_dll") or "").strip()
+            if (_opti_dll and game["game_type"] in ("proton", "gog")
+                    and not _nwjs_active and env.get("WINEPREFIX")):
+                _opti_gen = optiscaler_deploy(game, _opti_dll, env["WINEPREFIX"])
+                if _opti_gen is not None:
+                    _opti_name = _opti_dll[:-4]
+                    _wdo = env.get("WINEDLLOVERRIDES", "").strip()
+                    _covered, _ = parse_dll_overrides(_wdo)
+                    if _opti_name not in _covered:
+                        env["WINEDLLOVERRIDES"] = (f"{_wdo};" if _wdo else "") + f"{_opti_name}=n,b"
+                    _NAGOLog.launch(f"optiscaler     WINEDLLOVERRIDES={env['WINEDLLOVERRIDES']}")
+                    # umu's container must see the files the links point to.
+                    _osr = _filesystem_share_root(str(OPTISCALER_HOME))
+                    if _osr and env.get("STEAM_COMPAT_LIBRARY_PATHS") is not None:
+                        _have = env["STEAM_COMPAT_LIBRARY_PATHS"].split(":")
+                        if _osr not in _have:
+                            env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(sorted(set(_have + [_osr])))
+                    # Waits for the prefix to go idle, so a failed start, a
+                    # launcher hand-off and a normal exit all end the same way.
+                    optiscaler_cleanup_when_idle(game["id"], env["WINEPREFIX"], _opti_gen)
             if "HOME" in _all_blocked:
                 _NAGOLog.launch("env            HOME= ignored \u2014 only NW.js and native "
                                 "launches use it; under Proton umu would fill it with a "
@@ -1695,6 +1731,12 @@ class LibraryPage(QWidget):
                     env["MANGOHUD_CONFIG"] = mangohud_add_no_display(
                         env.get("MANGOHUD_CONFIG", ""))
                     _NAGOLog.launch("mangohud       HUD hidden (FPS cap only — Right Shift+F12 shows it)")
+                # Windows games: keep the HUD off store launchers (Rockstar,
+                # Ubisoft, …) that run in the same prefix as the game.
+                if game["game_type"] in ("proton", "gog"):
+                    env["MANGOHUD_CONFIG"] = mangohud_add_launcher_blacklist(
+                        env.get("MANGOHUD_CONFIG", ""), game.get("exe_path", ""))
+                    _NAGOLog.launch("mangohud       hidden on store launchers (Rockstar, Ubisoft, EA, …)")
 
             # AI upscaler forces XWayland (PROTON_ENABLE_WAYLAND=0) on Proton/GOG so it can
             # capture the game window. Apply it to env HERE — before the launch log is
@@ -3369,6 +3411,7 @@ class LibraryPage(QWidget):
         caller's business."""
         gid = game["id"]
         _wipe_entry_data(game)
+        optiscaler_forget_game(gid)
         self._running_games.pop(gid, None)
         self._dx_watch.pop(gid, None)
         self._stop_comet(gid)

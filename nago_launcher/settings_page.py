@@ -40,6 +40,9 @@ from .tools import (
     UmuVersionSubprocessWorker, winetricks_install_kind, WinetricksInstallWorker,
 )
 from .saves_ui import _ludusavi_manifest_mark_now
+from .optiscaler import (
+    get_optiscaler_version, OptiScalerInstallWorker, OptiScalerLatestVersionWorker,
+)
 from .combos import ProtonComboBox
 from .widgets import _SegTab, _tight_btn, _v2_segbar, _v2_segbar_restyle
 from .game_dialog import GameDialog
@@ -1045,6 +1048,14 @@ class SettingsPage(QWidget):
         self._refresh_winetricks_status()
         self._refresh_ludusavi_status()
         self._refresh_comet_status()
+        # OptiScaler: built here, not in the old card grid — it only ever
+        # appears in the v2 Tools list (_build_v2 re-parents it there).
+        self._opti_ver_pill = _pill_lbl(width=110)
+        self._opti_install_btn = QPushButton()
+        self._opti_install_btn.setIcon(ph_icon("upload-simple", 20))
+        self._opti_install_btn.setToolTip("Install OptiScaler")
+        self._opti_install_btn.clicked.connect(self._on_opti_btn)
+        self._refresh_opti_status()
         self._build_v2()
 
     # ══ Settings v2: the controls above, re-laid into the Edit-style frame ══
@@ -1356,12 +1367,13 @@ class SettingsPage(QWidget):
             return "  " + (t.split()[0] if t else "Install")
 
         for _b in (self._umu_install_btn, self._wt_install_btn,
-                   self._lud_install_btn, self._comet_install_btn):
+                   self._lud_install_btn, self._comet_install_btn,
+                   self._opti_install_btn):
             _tip_to_text(_b, _act_label)
 
         # A Phosphor symbol per tool, plain, in the normal icon colour.
         _TILE_ICON = {"u": "rocket-launch", "W": "wine", "L": "floppy-disk",
-                      "nw": "hexagon", "c": "shooting-star"}   # atom = Proton (Rescan)
+                      "nw": "hexagon", "c": "shooting-star", "o": "sparkle"}   # atom = Proton (Rescan)
 
         def _tool_row(letter, name, desc, pill, *btns):
             box = QWidget()
@@ -1425,6 +1437,14 @@ class SettingsPage(QWidget):
         # backups refresh it themselves once a week (_ludusavi_manifest_due).
         v.addWidget(_tool_row("L", "Ludusavi", "Save backups",
                               self._lud_ver_pill, self._lud_install_btn))
+        v.addWidget(_sep())
+        # Turned on per game (Edit → Display). NAGO puts it next to the game's
+        # exe while it runs, so store launchers never load it.
+        _opti_row = _tool_row("o", "OptiScaler", "Swaps a game's upscaler (DLSS, FSR, XeSS)",
+                              self._opti_ver_pill, self._opti_install_btn)
+        _opti_row.setToolTip("Only the game loads it, never its launcher. "
+                             "Turn it on per game in Edit → Display.")
+        v.addWidget(_opti_row)
         v.addWidget(_sep())
         # NW.js: Browse + clear only. The path field stays the value revert()
         # and _save read; it is just not shown — the pill reports the result
@@ -1502,6 +1522,7 @@ class SettingsPage(QWidget):
         _tool_lbls = ("  Install", "  Check", "  Update", "  Fetch")
         _col_btns = ((self._umu_install_btn, _tool_lbls), (self._wt_install_btn, _tool_lbls),
                      (self._lud_install_btn, _tool_lbls), (self._comet_install_btn, _tool_lbls),
+                     (self._opti_install_btn, _tool_lbls),
                      (self._nw_browse_btn, ("Browse\u2026",)),
                      (self._gog_logout_btn, ("  Sign out",)))
         _w = 0
@@ -2502,6 +2523,108 @@ class SettingsPage(QWidget):
             self._comet_install_btn.setEnabled(True)
             self._set_pill(self._comet_ver_pill, "Failed", "error")
             NAGOMessageBox.warning(self, "comet Install Failed", msg)
+        except RuntimeError:
+            return
+
+    # ── OptiScaler ────────────────────────────────────────────────────────────
+    def _refresh_opti_status(self):
+        """Pill + button role from the installed copy. No network on open."""
+        ver = get_optiscaler_version()
+        self._opti_stage = "idle"
+        if ver:
+            self._set_pill(self._opti_ver_pill, ver, "ok")
+            self._set_opti_btn_role("check")
+        else:
+            self._set_pill(self._opti_ver_pill, "Not installed", "warn")
+            self._set_opti_btn_role("install")
+
+    def _set_opti_btn_role(self, role: str):
+        self._opti_btn_role = role
+        if role == "check":
+            self._opti_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
+            self._opti_install_btn.setToolTip("Check for updates")
+        else:
+            self._opti_install_btn.setIcon(ph_icon("upload-simple", 20))
+            self._opti_install_btn.setToolTip(
+                "Install update" if getattr(self, "_opti_stage", "idle") == "update"
+                else "Install OptiScaler")
+
+    def _on_opti_btn(self):
+        if getattr(self, "_opti_btn_role", "install") == "check":
+            self._check_opti_latest(get_optiscaler_version())
+        else:
+            self._install_opti()
+
+    def _check_opti_latest(self, version: str):
+        old = getattr(self, "_opti_check_worker", None)
+        if old is not None:
+            try:
+                old.got_version.disconnect()
+            except Exception:
+                pass
+        self._opti_install_btn.setEnabled(False)
+        self._set_pill(self._opti_ver_pill, "checking…", "pending")
+        self._opti_check_current = version
+        self._opti_check_worker = OptiScalerLatestVersionWorker()
+        self._opti_check_worker.got_version.connect(self._on_opti_version_check)
+        self._opti_check_worker.finished.connect(self._opti_check_worker.deleteLater)
+        _w = self._opti_check_worker
+        _w.finished.connect(
+            lambda w=_w: self._opti_check_worker is w
+            and setattr(self, "_opti_check_worker", None))
+        self._opti_check_worker.start()
+
+    def _on_opti_version_check(self, latest: str):
+        try:
+            current = getattr(self, "_opti_check_current", "")
+            self._opti_install_btn.setEnabled(True)
+
+            def _back():
+                try:
+                    if getattr(self, "_opti_stage", "idle") == "idle":
+                        self._set_pill(self._opti_ver_pill, current or "…", "ok")
+                except RuntimeError:
+                    pass
+            if not latest:
+                self._set_pill(self._opti_ver_pill, "Check failed", "error")
+                QTimer.singleShot(3000, _back)
+                return
+            if (current or "").lstrip("v").strip() == latest.lstrip("v").strip():
+                self._set_pill(self._opti_ver_pill, "Up to date", "ok")
+                QTimer.singleShot(3000, _back)
+            else:
+                self._opti_stage = "update"
+                self._set_pill(self._opti_ver_pill, f"{current} → {latest}", "warn")
+                self._set_opti_btn_role("install")
+        except RuntimeError:
+            return
+
+    def _install_opti(self):
+        self._opti_install_btn.setEnabled(False)
+        self._opti_worker = OptiScalerInstallWorker()
+        self._opti_worker.progress.connect(
+            lambda t: self._set_pill(self._opti_ver_pill, t, "pending"))
+        self._opti_worker.finished_ok.connect(self._on_opti_installed)
+        self._opti_worker.failed.connect(self._on_opti_install_failed)
+        self._opti_worker.finished.connect(self._opti_worker.deleteLater)
+        _w = self._opti_worker
+        _w.finished.connect(
+            lambda w=_w: self._opti_worker is w
+            and setattr(self, "_opti_worker", None))
+        self._opti_worker.start()
+
+    def _on_opti_installed(self, tag: str):
+        try:
+            self._opti_install_btn.setEnabled(True)
+            self._refresh_opti_status()
+        except RuntimeError:
+            return
+
+    def _on_opti_install_failed(self, msg: str):
+        try:
+            self._opti_install_btn.setEnabled(True)
+            self._set_pill(self._opti_ver_pill, "Failed", "error")
+            NAGOMessageBox.warning(self, "OptiScaler Install Failed", msg)
         except RuntimeError:
             return
 

@@ -13,62 +13,12 @@ from .db import db_con
 from .saves import _game_scan_root
 
 
-# ── OptiScaler injection names ───────────────────────────────────────────────
-# Proton-CachyOS and GE-Proton 11+ install OptiScaler INTO THE PREFIX at
-# drive_c/windows/system32/umu/ (hardcoded in protonfixes/upscalers.py — every
-# manifest entry there is a string literal under that path, there is no
-# game-directory branch anywhere in that module). The package ships one symlink
-# per supported hijack name, all pointing at OptiScaler.dll; which one is used
-# at launch is picked by PROTON_OPTISCALER_NAME.
-#
-# protonfixes passes that value straight through to WINE_OPTISCALER_NAME with
-# NO validation (upscalers.py:661, `env.get('PROTON_OPTISCALER_NAME', 'dxgi.dll')`)
-# — so naming a link the installed package doesn't have fails silently: no error,
-# no log line, OptiScaler simply never loads. Hence _optiscaler_names_in_prefix().
-#
-# Verified on disk 02-09-2026 across three prefixes: the union is exactly these
-# four; older packages shipped only the first three (a prefix last written in
-# June had no winmm link). The set is package-version dependent, so this list is
-# only the fallback for "no prefix to look at yet".
-OPTISCALER_DLL_NAMES = ["dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll"]
-OPTISCALER_PREFIX_SUBDIR = ("drive_c", "windows", "system32", "umu")
-
-
-def _optiscaler_dir(prefix_base: str) -> "Path | None":
-    """The OptiScaler/upscaler staging dir inside a prefix, or None if absent.
-
-    Pure lookup — never creates anything. prefix_base is the prefix folder
-    itself (no 'pfx' segment); see _current_prefix_base().
-    """
-    if not prefix_base:
-        return None
-    try:
-        d = Path(prefix_base).joinpath(*OPTISCALER_PREFIX_SUBDIR)
-        return d if d.is_dir() else None
-    except Exception:
-        return None
-
-
-def _optiscaler_names_in_prefix(prefix_base: str) -> set:
-    """Hijack names actually installed in this prefix, as a set of filenames.
-
-    An EMPTY set means "unknown" — either the prefix has no staging dir, or
-    OptiScaler.dll isn't there (the dir also holds plain FSR4/DLSS/XeSS DLLs,
-    which protonfixes stages unconditionally, so its mere existence proves
-    nothing about OptiScaler). Callers must treat empty as "no information",
-    never as "no names supported".
-    """
-    d = _optiscaler_dir(prefix_base)
-    if d is None:
-        return set()
-    try:
-        if not (d / "OptiScaler.dll").exists():
-            return set()
-        # Symlinks only: the real OptiScaler.dll and the staged upscaler DLLs
-        # are regular files and are not injection targets.
-        return {e.name for e in d.iterdir() if e.is_symlink()}
-    except Exception:
-        return set()
+# Names OptiScaler.dll can be given in the game folder, from OptiScaler's own
+# setup_linux.sh (0.9.5), dxgi.dll first as it recommends. The .asi option is
+# left out: it needs a separate ASI loader. NAGO puts the file there itself
+# (see optiscaler.py), so every name works; none depends on the Proton build.
+OPTISCALER_DLL_NAMES = ["dxgi.dll", "winmm.dll", "version.dll", "dbghelp.dll",
+                        "d3d12.dll", "wininet.dll", "winhttp.dll"]
 
 
 def _pe_file_version(path) -> "tuple | None":
