@@ -1,0 +1,842 @@
+"""Launch logging, launch-prep and upscaler workers, window matching, prefix stats."""
+
+import os
+import platform
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from PyQt6.QtCore import pyqtSignal, QObject
+from PyQt6.QtWidgets import QApplication
+
+from .common import (
+    _human_size, ART_PATH, build_display, CFG_PATH, DB_PATH, NAGO_HOME,
+    PREFIXES_PATH, VERSION, XDG_DATA,
+)
+from .logs import _NAGOLog
+from .gog import spawn_comet, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
+from .theme import DEFAULT_ACCENT
+from .prefix import find_umu_run, get_prefixes_root, get_umu_version
+from .display import (
+    _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
+    _hdr_connector_states, _hdr_tool_choice, invalidate_display_probe,
+)
+from .threads import _NAGOThread
+from .wine_reg import _wine_procs_by_prefix
+from . import theme  # live settings: read as theme.NAME so changes are seen
+
+
+def _log_session_info(config: dict):
+    """Write verbose NAGO session info to the log at startup."""
+    from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
+    _NAGOLog.session("=" * 64)
+    _NAGOLog.session(f"NAGO Launcher  build {build_display()}  /  version {VERSION}")
+    _NAGOLog.session(f"Python         {sys.version}")
+    _NAGOLog.session(f"Qt             {QT_VERSION_STR}  (PyQt6 {PYQT_VERSION_STR})")
+    _NAGOLog.session(f"Platform       {platform.system()} {platform.release()} "
+                     f"({platform.machine()})")
+    _NAGOLog.session("-" * 64)
+    _NAGOLog.session(f"Config path    {CFG_PATH}")
+    _NAGOLog.session(f"DB path        {DB_PATH}")
+    _NAGOLog.session(f"Art path       {ART_PATH}")
+    _NAGOLog.session(f"Prefixes path  {config.get('prefixes_path') or PREFIXES_PATH}")
+    _NAGOLog.session(f"Logs path      {NAGO_HOME / 'logs'}")
+    _NAGOLog.session("-" * 64)
+    # Proton
+    default_proton = config.get("default_proton", "")
+    if default_proton:
+        pver = _proton_version_str(default_proton)
+        _NAGOLog.session(f"Default Proton {default_proton}")
+        _NAGOLog.session(f"Proton version {pver or '(could not determine)'}")
+    else:
+        _NAGOLog.session("Default Proton (not set)")
+    # umu
+    umu_path = find_umu_run() or "(not found)"
+    umu_ver  = get_umu_version() or "(unknown)"
+    _NAGOLog.session(f"umu-run path   {umu_path}")
+    _NAGOLog.session(f"umu version    {umu_ver}")
+    _NAGOLog.session(f"umu always-on for Proton")
+    _NAGOLog.session("-" * 64)
+    # Screen
+    screen = QApplication.primaryScreen()
+    if screen:
+        geo = screen.geometry()
+        dpr = screen.devicePixelRatio()
+        _NAGOLog.session(f"Screen         {geo.width()}×{geo.height()} logical  /  DPR={dpr}")
+    _NAGOLog.session(f"Accent color   {config.get('accent_color', DEFAULT_ACCENT)}")
+    _NAGOLog.session(f"Card width     {config.get('card_width', theme.CARD_W)}px")
+    _NAGOLog.session("=" * 64)
+
+
+def _proton_version_str(proton_path: str) -> str:
+    """Try to read the Proton version from a proton_path executable.
+    proton_path points to the 'proton' executable inside the Proton directory,
+    so all lookups use .parent to get the containing directory."""
+    if not proton_path:
+        return ""
+    # Auto-managed selections have no real path — report them by name.
+    if proton_path == UMU_DEFAULT_SENTINEL:
+        return "UMU-Proton (auto)"
+    if proton_path == "GE-Proton":
+        return "GE-Proton (auto)"
+    try:
+        proton_dir = Path(proton_path).parent
+        ver_file = proton_dir / "version"
+        if ver_file.exists():
+            return ver_file.read_text().strip().split()[-1]
+        # Some Proton builds put it in files/version
+        ver_file2 = proton_dir / "files" / "version"
+        if ver_file2.exists():
+            return ver_file2.read_text().strip().split()[-1]
+        # Fall back to directory name
+        return proton_dir.name
+    except Exception:
+        return Path(proton_path).parent.name
+
+
+# umu prints its resolved Proton as it starts up, e.g.:
+#   INFO: Using UMU-Latest
+#   INFO: Running 'UMU-Proton-10.0-4' using runtime 'sniper'
+# We read those back from the per-game log after the run to report the EXACT
+# build umu chose for the auto options (where NAGO never set a PROTONPATH and so
+# can't know the path pre-launch).
+_UMU_CHANNEL_RE = re.compile(r"INFO:\s*Using\s+(.+?)\s*$")
+_UMU_BUILD_RE   = re.compile(r"INFO:\s*Running\s+'([^']+)'\s+using\s+runtime")
+
+
+def _resolve_proton_from_umu_log(log_path: Path) -> tuple[str, str]:
+    """Parse a per-game launch log for umu's resolved Proton build and channel.
+
+    Returns (build, channel) — e.g. ("UMU-Proton-10.0-4", "UMU-Latest").
+    Either field may be "" if the corresponding line isn't present (game failed
+    to start before umu logged, killed instantly, or a future umu changes the
+    format). Fails safe: an unparseable log yields ("", "").
+    """
+    build = ""
+    channel = ""
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not channel:
+                    m = _UMU_CHANNEL_RE.search(line)
+                    if m:
+                        channel = m.group(1).strip()
+                if not build:
+                    m = _UMU_BUILD_RE.search(line)
+                    if m:
+                        build = m.group(1).strip()
+                if build and channel:
+                    break
+    except Exception:
+        pass
+    return build, channel
+
+
+def _find_proton_install_dir(channel: str, build: str) -> str:
+    """Locate the on-disk directory of the Proton umu resolved to.
+
+    Looks at real directories only — never guesses. Checks, in order:
+      • umu's managed channel dir   (~/.local/share/umu/<channel>, e.g. UMU-Latest)
+      • compatibilitytools.d dirs   (named <channel> or <build>)
+    Returns the resolved (symlinks followed) absolute path, or "" if nothing on
+    disk matches — in which case the caller reports the build name alone.
+    """
+    candidates = []
+    umu_data = XDG_DATA / "umu"
+    for name in (channel, build):
+        if name:
+            # umu keeps its managed builds under compatibilitytools/ (e.g.
+            # UMU-Latest); older/other layouts put them directly under umu/.
+            candidates.append(umu_data / "compatibilitytools" / name)
+            candidates.append(umu_data / name)
+    compat_roots = [
+        Path.home() / ".steam" / "root" / "compatibilitytools.d",
+        XDG_DATA / "Steam" / "compatibilitytools.d",
+        Path.home() / ".var" / "app" / "com.valvesoftware.Steam" /
+            "data" / "Steam" / "compatibilitytools.d",
+    ]
+    for root in compat_roots:
+        for name in (build, channel):
+            if name:
+                candidates.append(root / name)
+    for c in candidates:
+        try:
+            if c.exists():
+                return os.path.realpath(c)
+        except Exception:
+            continue
+    return ""
+
+
+def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
+                umu_path: str, umu_fix: str, proton_path: str,
+                gamescope_active: bool = False,
+                gamescope_res: tuple | None = None,
+                hdr_tool: str = "",
+                hdr_capable: list[str] | None = None,
+                share_paths: str = "",
+                prep_secs: "float | None" = None,
+                hdr_switched: "list[str] | None" = None,
+                hdr_already_on: "list[str] | None" = None):
+    """Write a verbose launch record. Called just before exec.
+
+    Lines already in the launch buffer (phase 2 clears it when it starts) are
+    this launch's pre-record notes; they're kept and re-written at the end
+    under 'Pre-launch notes'. prep_secs: Play click → this point, i.e. how
+    long NAGO itself took before handing off to the runner."""
+    _pre_notes = [ln for ln in (_NAGOLog._launch_lines or [])]
+    _NAGOLog.clear_launch()
+    gt = game.get("game_type", "?")
+    _NAGOLog.launch("=" * 64)
+    _NAGOLog.launch(f"LAUNCH  {game.get('name', '?')}  (id={game.get('id', '?')})")
+    _NAGOLog.launch(f"Type           {gt}")
+    _NAGOLog.launch("-" * 64)
+    # Executable
+    _NAGOLog.launch(f"Executable     {game.get('exe_path', '(none)')}")
+    if game.get('launch_args'):
+        _NAGOLog.launch(f"Launch args    {game['launch_args']}")
+    # Full command
+    _NAGOLog.launch(f"Full command    {' '.join(str(c) for c in cmd)}")
+    _NAGOLog.launch("-" * 64)
+    # Proton / Wine
+    if gt in ("proton", "gog") and proton_path:
+        pver = _proton_version_str(proton_path)
+        # The two auto options carry an internal marker, not a real path. umu
+        # resolves (and may download) the actual build at runtime, so we can't
+        # know the path here — print a readable description instead of the marker.
+        # The exact resolved build + path is appended to the EXIT block, read
+        # back from umu's own output once the game has started.
+        if proton_path == UMU_DEFAULT_SENTINEL:
+            _NAGOLog.launch("Proton path    (umu default — UMU-Proton, resolved at launch)")
+        elif proton_path == "GE-Proton":
+            _NAGOLog.launch("Proton path    (GE-Proton auto — resolved at launch)")
+        else:
+            _NAGOLog.launch(f"Proton path    {proton_path}")
+        _NAGOLog.launch(f"Proton version {pver or '(could not determine)'}")
+        # Readable summary above the raw env diff below — the diff alone would
+        # bury esync/fsync as two extra alphabetized lines among everything
+        # else, and ntsync now carries two vars in opposite polarity (see the
+        # injection comment in _launch_game), which isn't obvious to eyeball
+        # from raw 0/1 values without re-deriving which var means what.
+        _sync_e = "off" if game.get("no_esync")  else "on"
+        _sync_f = "off" if game.get("no_fsync")  else "on"
+        _sync_n = "off" if game.get("no_ntsync") else "on"
+        _NAGOLog.launch(f"Sync           esync={_sync_e}  fsync={_sync_f}  ntsync={_sync_n}")
+    # Prefix
+    if prefix_path:
+        _NAGOLog.launch(f"Prefix path    {prefix_path}")
+        pf_exists = Path(prefix_path).exists()
+        _NAGOLog.launch(f"Prefix exists  {pf_exists}")
+    # Sandbox share paths — see _filesystem_share_root for why this exists:
+    # without it, paths outside $HOME (a second drive/mount) can read as
+    # silently missing inside umu's pressure-vessel sandbox even though
+    # they're really there. Only printed when non-empty so unaffected
+    # launches (everything under $HOME) don't get a noise line.
+    if share_paths:
+        _NAGOLog.launch(f"Share paths    {share_paths}  (outside $HOME, exposed to sandbox)")
+    # umu
+    if game.get("umu_enabled"):
+        _NAGOLog.launch("-" * 64)
+        _NAGOLog.launch(f"umu-run path   {umu_path or '(not found)'}")
+        umu_ver = get_umu_version() or "(unknown)"
+        _NAGOLog.launch(f"umu version    {umu_ver}")
+        _NAGOLog.launch(f"umu GameID     {game.get('umu_gameid') or '(auto)'}")
+        _NAGOLog.launch(f"umu store      {game.get('umu_store') or '(none)'}")
+        _NAGOLog.launch(f"Protonfix      {umu_fix or '(none applied)'}")
+    # Japanese locale
+    if game.get("vn_jp_locale"):
+        _NAGOLog.launch("-" * 64)
+        _NAGOLog.launch("Japanese locale  ON  (LANG=ja_JP.UTF-8  HOST_LC_ALL=ja_JP.UTF-8)")
+    # Video decode mode — logged text now matches what actually fires: both
+    # PROTON_MEDIA_FORCE_GST and PROTON_MEDIA_USE_GST are gated to
+    # _is_proton_runtime at the write site (see there for why both spellings
+    # are sent), so print the same condition here rather than implying it
+    # always applies whenever the checkbox is on.
+    _vdm = game.get("video_decode_mode", "default") or "default"
+    if _vdm != "default":
+        _vdm_applies = (game.get("game_type") in ("proton", "gog")
+                        and game.get("proton_path") != SYSTEM_WINE_SENTINEL)
+        _NAGOLog.launch("-" * 64)
+        if _vdm == "winegstreamer" and _vdm_applies:
+            _NAGOLog.launch(f"Video decode     {_vdm}  (PROTON_MEDIA_FORCE_GST=1)")
+        elif _vdm == "winegstreamer":
+            _NAGOLog.launch(f"Video decode     {_vdm}  "
+                            "(not applied — Proton-only, this runner is System Wine)")
+        else:
+            _NAGOLog.launch(f"Video decode     {_vdm}  (default winedmo backend)")
+    # Pre/post hooks + gamescope
+    if game.get("gamescope_enabled"):
+        if gamescope_active:
+            # Only claim --hdr-enabled when it was actually appended (requires
+            # gamescope v3.13+). DXVK_HDR=1 may or may not be set depending on
+            # game_type — gated on _is_proton_runtime upstream.
+            if game.get("hdr_enabled") and not game.get("upscale_enabled") and _gamescope_supports_hdr():
+                _gs_note = "  + --hdr-enabled"
+                if game.get("game_type") in ("proton", "gog"):
+                    _gs_note += "  DXVK_HDR=1"
+            else:
+                _gs_note = ""
+            _NAGOLog.launch("-" * 64)
+            _gs_res_str = (f"{gamescope_res[0]}x{gamescope_res[1]}@{gamescope_res[2]}Hz"
+                           if gamescope_res else "(resolution unavailable)")
+            _NAGOLog.launch(f"Gamescope        on  ({_gs_res_str}{_gs_note})")
+        else:
+            # `_gamescope_active` is False for three reasons. Report the actual
+            # one instead of always blaming the binary — Steam games and the
+            # AI-upscale conflict both produce the same surface symptom.
+            if game.get("game_type") == "steam":
+                _gs_reason = "not applied to Steam-type games"
+            elif not shutil.which("gamescope"):
+                _gs_reason = "binary not found on PATH"
+            elif game.get("upscale_enabled"):
+                _gs_reason = "conflicts with AI upscaling (forced off)"
+            else:
+                _gs_reason = "skipped"
+            _NAGOLog.launch("-" * 64)
+            _NAGOLog.launch(f"Gamescope        SKIPPED — {_gs_reason}")
+    # HDR — mirror the gamescope reporting so the user can confirm in the log
+    # whether HDR actually fired or got skipped (silent skip before now).
+    # State is precomputed in _launch_game and passed in — re-running the
+    # detection here would mean a second subprocess call per HDR-enabled launch.
+    if game.get("hdr_enabled"):
+        _NAGOLog.launch("-" * 64)
+        if game.get("upscale_enabled"):
+            _NAGOLog.launch("HDR              SKIPPED — conflicts with AI upscaling (forced off)")
+        elif not hdr_tool:
+            _NAGOLog.launch("HDR              SKIPPED — no compatible tool (need kscreen-doctor or gdctl)")
+        elif not hdr_capable:
+            _NAGOLog.launch("HDR              SKIPPED — no HDR-capable monitors detected")
+        else:
+            # hdr_switched / hdr_already_on: which monitors this launch turned
+            # on (and will turn off again) vs. ones already in HDR before the
+            # launch, which are left alone at both ends.
+            _sw = list(hdr_switched if hdr_switched is not None else hdr_capable)
+            _on = list(hdr_already_on or [])
+            if _sw:
+                _NAGOLog.launch(f"HDR              on  (tool={hdr_tool}, switched={', '.join(_sw)})")
+            else:
+                _NAGOLog.launch(f"HDR              on  (tool={hdr_tool}) — every monitor was "
+                                f"already in HDR, nothing to switch or restore")
+            if _on and _sw:
+                _NAGOLog.launch(f"                 already on: {', '.join(_on)} (left as is)")
+            elif _on:
+                _NAGOLog.launch(f"                 monitors: {', '.join(_on)}")
+            if game.get("game_type") == "steam":
+                _NAGOLog.launch("                 Steam: monitor only — the game's own HDR "
+                                "output comes from its Steam launch options")
+    if game.get("pre_launch_cmd"):
+        _NAGOLog.launch("-" * 64)
+        _NAGOLog.launch(f"Pre-launch cmd {game['pre_launch_cmd']}")
+    if game.get("post_exit_cmd"):
+        _NAGOLog.launch(f"Post-exit cmd  {game['post_exit_cmd']}")
+    # Env diff
+    _NAGOLog.launch("-" * 64)
+    if env_diff:
+        _NAGOLog.launch("Env overrides  (NAGO-set, diff from system):")
+        for k, v in sorted(env_diff.items()):
+            _NAGOLog.launch(f"  {k}={v}")
+    else:
+        _NAGOLog.launch("Env overrides  (none)")
+    if _pre_notes or prep_secs is not None:
+        _NAGOLog.launch("-" * 64)
+    if prep_secs is not None:
+        _NAGOLog.launch(f"NAGO prep      {prep_secs:.2f}s from Play click to runner start "
+                        f"(anything after this is the runner: umu / Proton / Wine)")
+    if _pre_notes:
+        _NAGOLog.launch("Pre-launch notes:")
+        for _ln in _pre_notes:
+            _NAGOLog._launch_lines.append("  " + _ln)
+    _NAGOLog.launch("=" * 64)
+
+
+_XPROP_STR_RE = re.compile(r'^(_NET_WM_NAME|WM_NAME)\([^)]*\)\s*=\s*"(.*)"\s*$')
+_XPROP_PID_RE = re.compile(r'^_NET_WM_PID\([^)]*\)\s*=\s*(\d+)')
+
+# Words that say nothing about which game a window belongs to.
+_TITLE_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "edition", "game", "version",
+})
+
+
+def _x11_client_windows(xprop_bin: str) -> list[str]:
+    """Managed top-level X11 windows (XWayland included), oldest mapped
+    first — _NET_CLIENT_LIST from the root window. [] on any failure."""
+    try:
+        r = subprocess.run([xprop_bin, "-root", "_NET_CLIENT_LIST"],
+                           capture_output=True, text=True, timeout=3)
+    except Exception:
+        return []
+    return re.findall(r"0x[0-9a-fA-F]+", r.stdout)
+
+
+def _x11_window_info(xprop_bin: str, wid: str) -> tuple:
+    """(pid or None, title) for one window, in a single xprop call.
+
+    The title prefers _NET_WM_NAME (UTF-8, what Wine and modern toolkits
+    set) over WM_NAME, which is Latin-1/compound text and can't carry e.g. a
+    Japanese title faithfully. xprop's \\" and \\\\ escapes are undone."""
+    try:
+        r = subprocess.run([xprop_bin, "-id", wid, "_NET_WM_PID",
+                            "_NET_WM_NAME", "WM_NAME"],
+                           capture_output=True, text=True, timeout=3,
+                           encoding="utf-8", errors="replace")
+    except Exception:
+        return None, ""
+    pid, names = None, {}
+    for line in r.stdout.splitlines():
+        m = _XPROP_PID_RE.match(line)
+        if m:
+            pid = int(m.group(1))
+            continue
+        m = _XPROP_STR_RE.match(line)
+        if m:
+            names[m.group(1)] = (m.group(2).replace('\\"', '"')
+                                 .replace("\\\\", "\\"))
+    return pid, names.get("_NET_WM_NAME") or names.get("WM_NAME") or ""
+
+
+def _proc_descendants(root_pid: int) -> set:
+    """root_pid and every process below it, from one /proc pass. Covers a
+    native game that forks, and Proton games while their tree stays intact
+    (Wine processes that get re-parented are found by prefix instead)."""
+    children: dict = {}
+    try:
+        for d in Path("/proc").iterdir():
+            if not d.name.isdigit():
+                continue
+            try:
+                stat = (d / "stat").read_text()
+                # Field 4 (ppid) sits after the ')' closing the comm field,
+                # which itself may contain spaces or parentheses.
+                ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            except Exception:
+                continue
+            children.setdefault(ppid, []).append(int(d.name))
+    except Exception:
+        return {root_pid}
+    out, todo = set(), [root_pid]
+    while todo:
+        p = todo.pop()
+        if p in out:
+            continue
+        out.add(p)
+        todo.extend(children.get(p, ()))
+    return out
+
+
+def _match_window_title(game_name: str, titles: list) -> str:
+    """Best title for a game by whole-word overlap with its NAGO name. The
+    fallback when no window could be tied to the game's processes.
+
+    Whole words only ("the" no longer hits "other"), filler words ignored,
+    and the winner must cover at least half the name's words and beat every
+    other window outright — a tie means NAGO can't tell, so nothing is
+    returned rather than a guess. '' when nothing qualifies."""
+    name_words = {w for w in re.findall(r"\w+", game_name.lower())
+                  if len(w) > 1 and w not in _TITLE_STOPWORDS}
+    if not name_words:
+        return ""
+    need = max(1, (len(name_words) + 1) // 2)
+    scored = []
+    for t in titles:
+        if t:
+            scored.append((len(name_words & set(re.findall(r"\w+", t.lower()))), t))
+    scored.sort(key=lambda x: -x[0])
+    if not scored or scored[0][0] < need:
+        return ""
+    if len(scored) > 1 and scored[1][0] == scored[0][0] and scored[1][1] != scored[0][1]:
+        return ""
+    return scored[0][1]
+
+
+# ── Upscaler launch worker ─────────────────────────────────────────────────────
+class _LaunchPrepWorker(_NAGOThread):
+    """Phase-1 launch preparation, off the UI thread.
+
+    Runs every blocking pre-launch step that previously ran inline in
+    _launch_game on the Qt main thread: HDR tool probes (3s + 3s timeouts),
+    the HDR enable subprocess (15s), the user pre-launch command (30s), and
+    the gamescope probes (3s + 3s) — worst case ~57s of accumulated timeouts
+    that would freeze the whole UI if a tool hung. Results are handed to
+    _launch_game_phase2 on the main thread, which does everything
+    Qt-touching (Popen, card state, dialogs, DB writes).
+
+    Fail-soft throughout, matching the original inline behaviour: prep
+    errors are logged and surfaced as status messages, never block launch.
+    """
+    ready = pyqtSignal(dict)
+
+    def __init__(self, game: dict, config: "dict | None" = None, parent=None):
+        super().__init__(parent)
+        self._game = game
+        # A snapshot, not the live dict: prep must not read config while the
+        # main thread might be saving Settings.
+        self._config = dict(config or {})
+
+    def run(self):
+        game = self._game
+        prep: dict = {
+            "game": game, "warnings": [],
+            "hdr_will_fire": False, "hdr_tool_used": "",
+            "hdr_capable": [], "hdr_post_cmd": "",
+            "hdr_switched": [], "hdr_already_on": [],
+            "gamescope_active": False, "gamescope_res": None,
+            "gamescope_hdr_ok": False,
+            "comet_ran": False, "comet_proc": None, "comet_warn": "",
+        }
+        try:
+            # HDR launch state — computed once, used by the enable, the
+            # restore and the launch log. hdr_monitor is NOT required: the
+            # column is legacy (always "*", ignored by _hdr_commands).
+            # Steam is included: the HDR switch is display-side and works the
+            # same whether NAGO owns the process or hands off to steam://.
+            # What NAGO can't do for Steam is set PROTON_ENABLE_HDR/DXVK_HDR
+            # in the game's env — that stays the Launch Options generator's
+            # job. So this switches the MONITOR into HDR; the pasted line
+            # makes the GAME output HDR.
+            _hdr_will_fire = (bool(game.get("hdr_enabled"))
+                              and not bool(game.get("upscale_enabled")))
+            prep["hdr_will_fire"] = _hdr_will_fire
+            _hdr_states: dict = {}
+            if _hdr_will_fire:
+                _use_ksd, _use_gdct = _hdr_tool_choice()
+                prep["hdr_tool_used"] = ("kscreen-doctor" if _use_ksd
+                                         else "gdctl" if _use_gdct else "")
+                if prep["hdr_tool_used"]:
+                    _hdr_states = _hdr_connector_states()
+                    prep["hdr_capable"] = list(_hdr_states)
+                    prep["hdr_already_on"] = [c for c, st in _hdr_states.items() if st.get("hdr")]
+                    prep["hdr_switched"] = [c for c, st in _hdr_states.items() if not st.get("hdr")]
+
+            # Gamescope probes BEFORE the HDR switch: they read the same
+            # kscreen-doctor/gdctl output the HDR probe just cached (one
+            # display query per launch instead of two), and they never see
+            # the display mid-modeset. Excluded with AI upscaling — the two
+            # can't stack, and the Edit dialog keeps the gamescope tick saved
+            # while upscaling greys it out, so the DB can hold both flags.
+            _gamescope_active = (
+                bool(game.get("gamescope_enabled", 0))
+                and not bool(game.get("upscale_enabled"))
+                and game["game_type"] != "steam"
+                and bool(shutil.which("gamescope"))
+            )
+            prep["gamescope_active"] = _gamescope_active
+            if _gamescope_active:
+                prep["gamescope_res"] = _gamescope_resolution()
+                if game.get("hdr_enabled"):
+                    prep["gamescope_hdr_ok"] = _gamescope_supports_hdr()
+
+            # HDR enable — its own subprocess BEFORE the user pre_cmd so
+            # neither command can block the other. The restore command is
+            # stored in prep before the enable runs, so a timeout or crash
+            # past this point still knows how to put the display back.
+            if _hdr_states:
+                _hdr_pre, _hdr_post_cmd = _hdr_commands(
+                    game.get("hdr_monitor") or "*", states=_hdr_states)
+                prep["hdr_post_cmd"] = _hdr_post_cmd
+                if _hdr_pre:
+                    try:
+                        subprocess.run(_hdr_pre, shell=True, timeout=15,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+                    except subprocess.TimeoutExpired:
+                        _NAGOLog.launch("[warn] HDR enable timed out (15s)")
+                    except Exception as e:
+                        _NAGOLog.launch(f"[warn] HDR enable failed: {e}")
+                    finally:
+                        # The display state just changed; nothing cached
+                        # from before the switch may be reused.
+                        invalidate_display_probe()
+
+            # Pre-launch hook — failures logged and surfaced, never block.
+            pre_cmd = (game.get("pre_launch_cmd") or "").strip()
+            if pre_cmd:
+                try:
+                    subprocess.run(pre_cmd, shell=True, timeout=30,
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+                except subprocess.TimeoutExpired:
+                    prep["warnings"].append("Pre-launch command timed out (30s)")
+                    _NAGOLog.launch(f"[warn] Pre-launch command timed out (30s): {pre_cmd}")
+                except Exception as e:
+                    prep["warnings"].append(f"Pre-launch command failed: {e}")
+                    _NAGOLog.launch(f"[error] Pre-launch command failed: {e}  cmd={pre_cmd}")
+
+            # comet — here, not in phase 2: spawn_comet refreshes a stale GOG
+            # token over the network (up to 15s), which froze the whole UI
+            # when it ran on the main thread. Phase 2 registers the process,
+            # or stops it if the game never starts.
+            if game.get("use_comet") and game.get("game_type") == "gog":
+                prep["comet_ran"] = True
+                try:
+                    prep["comet_proc"], prep["comet_warn"] = spawn_comet(self._config)
+                except Exception as e:
+                    prep["comet_warn"] = f"comet skipped — {e}"
+        except Exception as e:
+            # Fail-soft: launch proceeds with whatever prep got through —
+            # including hdr_post_cmd if the enable already ran — rather than
+            # dying in prep.
+            _NAGOLog.launch(f"[warn] launch prep failed: {e}")
+        self.ready.emit(prep)
+
+
+class _UpscalerLaunchWorker(_NAGOThread):
+    """
+    Finds the game's window, then hands its exact title back on the main
+    thread (signal), where the upscaler is spawned. All Qt-touching code
+    (NAGOLog, _upscale_procs) stays on the main thread.
+
+    Finding the window, in order:
+      1. By process — the window whose _NET_WM_PID is one of the game's
+         processes: descendants of the launched process, plus (Proton/GOG)
+         the Windows processes running in the game's prefix, the game's own
+         exe preferred. Confirmed on hardware: through umu the window's PID
+         is Rance9.exe itself, WINEPREFIX = NAGO's prefix. Exact window, any
+         title language, no confusion with Steam/Discord/browser windows.
+         (WM_CLASS is useless here: umu gives every game steam_app_default.)
+      2. By title — whole-word overlap with the NAGO name, only after 8 s
+         without a process match, so a not-yet-mapped game window can't lose
+         to a lookalike title.
+
+    Polls every 0.5 s from 1 s after launch, for up to 90 s (first launches
+    that build a prefix or shader cache can take that long), and stops as
+    soon as the game is no longer running. Gives up with an empty title — no
+    more exe-stem guess, which almost never matched a Wine window and only
+    started an upscaler that exited with "no window found".
+
+    Each window is asked for its PID once (cached by window id), so after the
+    first poll a probe costs one xprop call plus one per new window.
+    """
+    ready = pyqtSignal(str, str, str, int, str)  # bin, title ('' = none), model, game_id, log_msg
+
+    _TITLE_FALLBACK_AFTER = 8.0
+
+    def __init__(self, upscale_bin: str, upscale_model: str, game: dict,
+                 running: dict, prefix: str = "",
+                 initial_delay: float = 1.0, interval: float = 0.5,
+                 timeout: float = 90.0, parent=None):
+        super().__init__(parent)
+        self._bin      = upscale_bin
+        self._model    = upscale_model
+        self._game     = game
+        self._running  = running   # LibraryPage._running_games — read only
+        self._prefix   = prefix
+        self._delay    = initial_delay
+        self._interval = interval
+        self._timeout  = timeout
+
+    def _game_pids(self) -> tuple:
+        """(all game pids, pids of the game's own exe)."""
+        gid = self._game["id"]
+        entry = self._running.get(gid)
+        pids: set = set()
+        if entry:
+            try:
+                pids |= _proc_descendants(entry[0].pid)
+            except Exception:
+                pass
+        exe_pids: set = set()
+        if self._prefix:
+            exe_name = Path(self._game.get("exe_path", "")).name.lower()
+            for procs in _wine_procs_by_prefix([self._prefix]).values():
+                for pid, winpath in procs:
+                    pids.add(pid)
+                    if exe_name and winpath.endswith("\\" + exe_name):
+                        exe_pids.add(pid)
+        return pids, exe_pids
+
+    def run(self):
+        gid       = self._game["id"]
+        game_name = self._game.get("name", "")
+        xprop_bin = shutil.which("xprop")
+        if not xprop_bin:
+            self.ready.emit(self._bin, "", self._model, gid,
+                            "  window         xprop not found — can't find the game "
+                            "window (install xorg-x11-utils / x11-utils)")
+            return
+        info: dict = {}   # wid -> (pid, title)
+        started = time.monotonic()
+        time.sleep(self._delay)
+        attempt = 0
+        while not self.isInterruptionRequested():
+            attempt += 1
+            elapsed = time.monotonic() - started
+            if gid not in self._running:
+                self.ready.emit(self._bin, "", self._model, gid,
+                                "  window         game exited before its window appeared "
+                                "— upscaler not started")
+                return
+            wids = _x11_client_windows(xprop_bin)
+            for wid in wids:
+                # Re-ask windows that had no title yet; PIDs never change.
+                if wid not in info or not info[wid][1]:
+                    info[wid] = _x11_window_info(xprop_bin, wid)
+            pids, exe_pids = self._game_pids()
+            # Newest-mapped first: a game's main window maps after any
+            # splash it shows, and _NET_CLIENT_LIST is oldest-first.
+            for want, how in ((exe_pids, "game exe"), (pids, "game process")):
+                for wid in reversed(wids):
+                    pid, title = info.get(wid, (None, ""))
+                    if pid in want and title:
+                        # Fresh title — it may have changed since cached.
+                        title = _x11_window_info(xprop_bin, wid)[1] or title
+                        self.ready.emit(
+                            self._bin, title, self._model, gid,
+                            f"  window         {title!r} — matched by {how} "
+                            f"(pid {pid}, {elapsed:.1f}s, probe {attempt})")
+                        return
+            if elapsed >= self._TITLE_FALLBACK_AFTER:
+                title = _match_window_title(
+                    game_name, [info.get(w, (None, ""))[1] for w in wids])
+                if title:
+                    self.ready.emit(
+                        self._bin, title, self._model, gid,
+                        f"  window         {title!r} — matched by title words, no "
+                        f"process match ({elapsed:.1f}s, probe {attempt})")
+                    return
+            if elapsed >= self._timeout:
+                self.ready.emit(self._bin, "", self._model, gid,
+                                f"  window         none found after {self._timeout:.0f}s "
+                                f"— upscaler not started (is the game on Wayland?)")
+                return
+            time.sleep(self._interval)
+
+
+class PrefixStats(QObject):
+    """Count and on-disk size of every Wine prefix, for the status bar.
+
+    Linux keeps no running per-folder total, so a size means walking every
+    file. That is done by `du` (compiled, and on every Linux) in a background
+    thread at idle I/O priority, and only when something can have changed:
+
+      • once, a few seconds after startup — the full measure;
+      • one prefix, after a game that uses it exits (shader caches grow
+        while you play);
+      • new folders only, when the prefix list changes (cheap scandir).
+
+    Nothing polls on a timer. The first walk also warms the kernel's inode
+    cache, so the per-game re-measures after it cost a fraction of a second.
+    """
+    updated = pyqtSignal()
+    _measured = pyqtSignal(dict)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sizes: dict[str, int] = {}
+        self._dirs: set[str] = set()
+        self._pending: set[str] = set()
+        self._busy = False
+        self._measured.connect(self._on_measured)
+
+    # ── what counts as a prefix ──────────────────────────────────────────
+    @staticmethod
+    def _collect_dirs() -> set[str]:
+        out: set[str] = set()
+        root = get_prefixes_root()
+        try:
+            with os.scandir(root) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        out.add(os.path.realpath(e.path))
+        except OSError:
+            pass
+        # Custom per-game prefixes outside the root count too.
+        try:
+            con = sqlite3.connect(DB_PATH)
+            try:
+                rows = con.execute(
+                    "SELECT prefix_path FROM games WHERE prefix_path != ''").fetchall()
+            finally:
+                con.close()
+            for (pp,) in rows:
+                rp = os.path.realpath(os.path.expanduser(pp))
+                if os.path.isdir(rp):
+                    out.add(rp)
+        except Exception:
+            pass
+        return out
+
+    # ── public ───────────────────────────────────────────────────────────
+    def refresh_list(self, measure: bool = True):
+        """Re-read the prefix list (no file walk). Measures only folders that
+        are new since last time (unless measure=False); drops ones that are
+        gone."""
+        dirs = self._collect_dirs()
+        gone = set(self._sizes) - dirs
+        for d in gone:
+            self._sizes.pop(d, None)
+        changed = bool(gone) or dirs != self._dirs
+        self._dirs = dirs
+        new = dirs - set(self._sizes) - self._pending
+        if new and measure:
+            self._measure(new)
+        if changed:
+            self.updated.emit()
+
+    def size_of(self, path: str):
+        """Last measured size of one prefix in bytes, or None if it hasn't
+        been measured yet (just after startup, or a brand-new prefix)."""
+        if not path:
+            return None
+        return self._sizes.get(os.path.realpath(str(path)))
+
+    def remeasure(self, path: str):
+        rp = os.path.realpath(path) if path else ""
+        if rp and rp in self._dirs:
+            self._measure({rp})
+
+    def summary(self) -> str:
+        n = len(self._dirs)
+        if not n:
+            return "no prefixes"
+        noun = "prefix" if n == 1 else "prefixes"
+        if self._pending or len(self._sizes) < n:
+            return f"{n} {noun} \u00b7 calculating\u2026"
+        return f"{n} {noun} \u00b7 {_human_size(sum(self._sizes.values()))}"
+
+    # ── worker ───────────────────────────────────────────────────────────
+    def _measure(self, paths: set[str]):
+        self._pending |= set(paths)
+        if self._busy:
+            return              # picked up when the running walk finishes
+        batch = sorted(self._pending)
+        self._busy = True
+        threading.Thread(target=self._run_du, args=(batch,), daemon=True).start()
+
+    def _run_du(self, batch: list[str]):
+        cmd = ["du", "-s", "-B1", "-x", "--", *batch]
+        # Idle I/O class and lowest CPU priority: the walk only gets the disk
+        # when nothing else wants it, so a game loading never waits on it.
+        if shutil.which("ionice"):
+            cmd = ["ionice", "-c", "3", *cmd]
+        if shutil.which("nice"):
+            cmd = ["nice", "-n", "19", *cmd]
+        sizes: dict[str, int] = {}
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            for line in r.stdout.splitlines():
+                b, _, path = line.partition("\t")
+                if b.isdigit() and path:
+                    sizes[os.path.realpath(path)] = int(b)
+        except Exception as e:
+            _NAGOLog.session(f"[prefix-stats] du failed: {e}")
+        # A folder du couldn't read still counts as measured (0) so the
+        # summary doesn't sit on "calculating…" forever.
+        for p in batch:
+            sizes.setdefault(p, 0)
+        self._measured.emit(sizes)
+
+    def _on_measured(self, sizes: dict):
+        for p, b in sizes.items():
+            self._pending.discard(p)
+            if p in self._dirs:
+                self._sizes[p] = b
+        self._busy = False
+        if self._pending:
+            self._measure(set())
+        self.updated.emit()

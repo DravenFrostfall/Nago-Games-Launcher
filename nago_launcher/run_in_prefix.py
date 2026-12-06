@@ -1,0 +1,248 @@
+"""Running an installer/exe inside a game's Wine prefix, and Steam post-exit commands."""
+
+import os
+import signal
+import subprocess
+import threading
+from pathlib import Path
+
+from PyQt6.QtCore import pyqtSignal
+
+from .logs import _NAGOLog, _prefix_run_bridge
+from .display import _join_shell
+from .threads import _NAGOThread
+from .processes import (
+    _kill_wineserver_for_prefix_async, _nago_entries_running_in_prefix,
+)
+from .wine_reg import _set_prefix_dpi
+
+
+class _RunInPrefixWorker(_NAGOThread):
+    """Runs an arbitrary .exe/.msi/.bat/.cmd inside a Wine prefix via umu —
+    or via the system `wine` when native_wine is set (System Wine entries).
+    `umu_bin` is whichever runner _resolve_prefix_run_runner picked; the
+    command shapes are the same except for batch files (see run()).
+    `returncode` holds the process exit code once it ends on its own.
+    Shared engine for GameDialog's Run in Prefix button and the game card's
+    right-click 'Run File in Prefix' menu item — one class, two entry
+    points, so the two never drift apart in behavior."""
+    finished_ok = pyqtSignal()
+    failed      = pyqtSignal(str)
+    cancelled   = pyqtSignal()
+
+    def __init__(self, umu_bin, exe_path, env, cwd, native_wine=False,
+                 pre_dpi: int = 0, pfx: str = "", detect_install: bool = False):
+        super().__init__()
+        self._native_wine = native_wine
+        self.returncode   = None
+        self._umu_bin   = umu_bin
+        self._exe_path  = exe_path
+        self._env       = env
+        self._cwd       = cwd
+        self._proc      = None
+        self._cancelled = False
+        # Optional pre/post steps, all on THIS thread (they used to block the
+        # dialog): pre_dpi > 0 writes the installer's Wine DPI through the reg
+        # tool first (only needed when user.reg couldn't be edited directly —
+        # a brand-new prefix, or a busy one); detect_install snapshots the
+        # prefix before the run and works out what got installed after it.
+        self._pre_dpi        = int(pre_dpi or 0)
+        self._pfx            = pfx
+        self._detect_install = detect_install
+        self.dpi_set_ok      = False
+        self.pre_exes: set   = set()
+        self.pre_uninstall: set = set()
+        self.install_result: "dict | None" = None
+
+    def _log(self, msg: str):
+        _NAGOLog.prefix_run(msg)
+        _prefix_run_bridge.line_ready.emit(msg)
+
+    def _set_proc(self, proc):
+        self._proc = proc
+        if self._cancelled:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                pass
+
+    def _finish(self):
+        """Emit the end signal, running install detection first on success."""
+        from .install_detect import compute_install_result  # late import: install_detect imports this module
+        if self._cancelled:
+            self.cancelled.emit()
+            return
+        if self._detect_install and self._pfx:
+            try:
+                self.install_result = compute_install_result(
+                    self._pfx, self.pre_exes, self.pre_uninstall)
+            except Exception:
+                self.install_result = None
+        self.finished_ok.emit()
+
+    def terminate_now(self):
+        """Force-kill the running process group + this prefix's
+        wineserver. Called from the UI thread (a button click or menu
+        action), so only touches OS-level process state directly — no Qt
+        objects — and fires the wineserver kill on a background thread
+        rather than blocking on it, since that call has a 5-second timeout
+        that would otherwise freeze the window. Same two-part kill as the
+        main game's Force Terminate: wineserver deliberately detaches from
+        the process group, so killpg() alone can't be trusted to take it
+        down."""
+        self._cancelled = True
+        if self._proc is not None:
+            try:
+                os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+        # log_fn routes to the prefix-run buffer specifically, not launch —
+        # this worker has no concept of the main launch log, and the
+        # buffer/bridge pair here matches what _prefix_run_log_header()
+        # already does for every other line in this stream. No game-name
+        # baking needed (unlike Force Terminate's case): this buffer only
+        # clears on an explicit manual Clear click, never automatically on
+        # a new run, so the line lands nested under the banner already
+        # printed for this run when it started.
+        def _log_fn(msg):
+            _NAGOLog.prefix_run(msg)
+            _prefix_run_bridge.line_ready.emit(msg)
+        # The sweep kills EVERYTHING in the prefix. With a game (or another
+        # Utility) running there, that used to take it down too — stopping a
+        # file you ran next to a game closed the game. The killpg above
+        # already ended this run's own process tree; stop there.
+        _others = _nago_entries_running_in_prefix(self._env.get("WINEPREFIX", ""))
+        if _others:
+            _log_fn(f"[stop] prefix sweep skipped — still running in this prefix: "
+                    f"{', '.join(_others)}")
+            return
+        _kill_wineserver_for_prefix_async(self._env.get("WINEPREFIX", ""), log_fn=_log_fn)
+
+    def run(self):
+        from .install_detect import _scan_prefix_exes, _scan_uninstall_keys  # late import: install_detect imports this module
+        try:
+            if self._pre_dpi:
+                self._log(f"[installer] Scale — setting Wine LogPixels={self._pre_dpi} "
+                          f"(a new prefix is built first — this can take a moment)")
+                self.dpi_set_ok = _set_prefix_dpi(self._umu_bin, self._env,
+                                                  self._pre_dpi, on_proc=self._set_proc)
+                self._proc = None
+                if self._cancelled:
+                    self.cancelled.emit()
+                    return
+                self._log(f"[installer] Scale ON — set Wine LogPixels={self._pre_dpi}"
+                          if self.dpi_set_ok else
+                          "[installer] Scale: reg write failed — running at default DPI")
+            if self._detect_install and self._pfx:
+                self.pre_exes = _scan_prefix_exes(self._pfx)
+                self.pre_uninstall = set(_scan_uninstall_keys(self._pfx))
+            suffix = Path(self._exe_path).suffix.lower()
+            if suffix == ".msi":
+                # MSI installers must go through msiexec, not direct exec
+                cmd = [self._umu_bin, "msiexec", "/i", self._exe_path]
+                _interactive = False
+            elif suffix in (".bat", ".cmd"):
+                # Batch files: hand the raw path to umu and let Proton's
+                # launcher invoke it (via Windows `start`), which spawns a
+                # real interactive cmd console. Do NOT use `cmd.exe /c` —
+                # /c runs non-interactively and exits, which starves
+                # interactive scripts (choice/pause/set /p) of input and
+                # makes menu installers fall straight through to their exit
+                # branch. This restores the pre-cmd.exe behaviour that
+                # worked.
+                if self._native_wine:
+                    # Plain Wine equivalent of what Proton does with a batch
+                    # file (hand it to the shell launcher): `start` opens a
+                    # real console; /wait keeps us attached until it closes;
+                    # /unix accepts the Linux path as-is.
+                    cmd = [self._umu_bin, "start", "/wait", "/unix", self._exe_path]
+                else:
+                    cmd = [self._umu_bin, self._exe_path]
+                _interactive = True
+            else:
+                cmd = [self._umu_bin, self._exe_path]
+                _interactive = False
+
+            if _interactive:
+                # Interactive batch installers (choice/pause/set /p) need a
+                # real console. Piping stdout/stderr suppresses Wine's cmd
+                # window and starves choice of keyboard input, which makes
+                # such scripts fall straight through to their exit branch.
+                # So for .bat/.cmd we DON'T pipe — Wine renders its own
+                # interactive cmd console. Trade-off: output isn't streamed
+                # into the in-app Run-in-Prefix log for this case.
+                _NAGOLog.prefix_run("[interactive batch — running in Wine's cmd console]")
+                _prefix_run_bridge.line_ready.emit(
+                    "[interactive batch — running in Wine's cmd console]")
+                proc = subprocess.Popen(
+                    cmd,
+                    env=self._env,
+                    cwd=self._cwd,
+                    start_new_session=True,
+                )
+                self._set_proc(proc)
+                proc.wait()
+                self.returncode = proc.returncode
+                self._finish()
+                return
+
+            proc = subprocess.Popen(
+                cmd,
+                env=self._env,
+                cwd=self._cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+            self._set_proc(proc)
+            for line in proc.stdout:
+                stripped = line.rstrip()
+                _NAGOLog.prefix_run(stripped)
+                _prefix_run_bridge.line_ready.emit(stripped)
+            proc.wait()
+            self.returncode = proc.returncode
+            self._finish()
+        except Exception as e:
+            if self._cancelled:
+                self.cancelled.emit()
+            else:
+                self.failed.emit(str(e))
+
+
+def _fire_steam_exit_post_cmd_async(post_exit_cmd: str, identifier: str = "",
+                                    hdr_restore_cmd: str = ""):
+    """Fire the user's post-exit command, plus this launch's HDR restore when
+    it has one, for a Steam game that just exited (normal exit OR Force
+    Terminate — both route through the same poll-loop cleanup).
+
+    hdr_restore_cmd comes from LibraryPage._release_hdr: it is "" unless this
+    entry has HDR ticked, NAGO switched a monitor into HDR for it, and no other
+    HDR game still needs the monitor. A Steam game without NAGO's HDR toggle
+    therefore leaves the display alone on exit — it used to switch every
+    HDR-capable monitor off on every Steam exit, which dropped an HDR desktop
+    to SDR after any Steam game.
+
+    Runs on a daemon thread so a slow shell can never touch the poll loop.
+
+    identifier: the Steam appid, baked into every log line so the log says
+    which game it was for. Logs even when there's nothing to fire."""
+    _tag = f"[steam-exit appid={identifier}]" if identifier else "[steam-exit]"
+    def _work():
+        cmd = _join_shell(post_exit_cmd, hdr_restore_cmd)
+        if not cmd:
+            _NAGOLog.launch(f"{_tag} nothing to fire (no post-exit cmd, no HDR to restore)")
+            return
+        try:
+            subprocess.Popen(cmd, shell=True,
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+            _hdr_note = "  (includes HDR restore)" if hdr_restore_cmd else ""
+            _NAGOLog.launch(f"{_tag} post-exit cmd started: {cmd}{_hdr_note}")
+        except Exception as e:
+            _NAGOLog.launch(f"{_tag} [error] post-exit command failed: {e}  cmd={cmd}")
+    threading.Thread(target=_work, daemon=True).start()

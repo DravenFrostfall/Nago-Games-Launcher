@@ -1,0 +1,516 @@
+"""Colours and theming: dark/light tokens, accent colours, stylesheet loading, card sizes and drop shadows."""
+
+import functools
+import re
+
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap
+from PyQt6.QtWidgets import QApplication
+
+from .assets import _nago_asset
+
+
+def _current_theme() -> str:
+    """Return 'light' or 'dark' from the running app's nagoTheme property.
+    Safe to call from paintEvent — never raises."""
+    app = QApplication.instance()
+    if app is None:
+        return "dark"
+    return (app.property("nagoTheme") or "dark")
+
+
+# ── Dark-theme blue tint ────────────────────────────────────────────────────
+# Every dark-theme surface/border grey is re-hued towards blue at the same
+# lightness, so the whole dark UI shifts together instead of colour by colour.
+# Applied in ONE place per route: DARK_TOKENS (QSS), _t() (inline styles),
+# _apply_palette (QPalette), and the painters' dark-branch literals.
+#   _DARK_TINT_SAT        — how much blue: 0 = the old neutral greys.
+#   _DARK_TINT_HUE        — hue for the darkest greys (backgrounds).
+#   _DARK_TINT_HUE_LIGHT  — hue the lighter greys (island, buttons, borders)
+#                           slide to. Any hue below 240° puts part of the tint
+#                           into GREEN (220° → a third of it); invisible on the
+#                           near-black backgrounds, but on lighter greys that
+#                           green step shows and reads teal. Ramping towards
+#                           pure blue as lightness rises keeps the backgrounds
+#                           exactly as tuned and stops the lighter ones drifting
+#                           green. Set equal to _DARK_TINT_HUE to disable.
+# Only near-neutral, dark colours are touched (channel spread ≤ 14 and
+# lightness ≤ 0.42): text greys, accents, status colours and every light-
+# theme value pass through unchanged.
+_DARK_TINT_SAT = 0.08
+_DARK_TINT_HUE = 220.0
+_DARK_TINT_HUE_LIGHT = 228.0
+# Per-colour strength overrides, keyed by the ORIGINAL (untinted) grey.
+# #222227 = cards, sidebar, game cards, Settings sections: a touch more blue
+# than everything else (0.10 → #212328 instead of #222327 at 0.08).
+_DARK_TINT_SAT_OVERRIDE = {"#222227": 0.10}
+
+
+@functools.lru_cache(maxsize=512)
+def _tint(color: str) -> str:
+    if not _DARK_TINT_SAT or not isinstance(color, str):
+        return color
+    c = color.strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", c):
+        return color
+    r, g, b = (int(c[i:i + 2], 16) for i in (1, 3, 5))
+    if max(r, g, b) - min(r, g, b) > 14:
+        return color
+    L = (max(r, g, b) + min(r, g, b)) / 510.0
+    if L > 0.42:
+        return color
+    _sat = _DARK_TINT_SAT_OVERRIDE.get(c.lower(), _DARK_TINT_SAT)
+    # Tint strength grows with lightness in HSL, so the lighter greys
+    # (island, buttons, borders) came out visibly bluer than the cards.
+    # Cap it at what the cards (#222227, L≈0.143) get: every grey from the
+    # cards up carries the SAME amount of blue, darker ones a little less.
+    C = min((1 - abs(2 * L - 1)) * _sat,
+            (1 - abs(2 * 0.143 - 1)) * _sat)
+    # Hue ramps from _DARK_TINT_HUE (L ≤ 0.12, backgrounds) to
+    # _DARK_TINT_HUE_LIGHT (L ≥ 0.20, island / buttons / borders).
+    _f = min(1.0, max(0.0, (L - 0.12) / 0.08))
+    h = ((_DARK_TINT_HUE + (_DARK_TINT_HUE_LIGHT - _DARK_TINT_HUE) * _f) / 60.0) % 6
+    X = C * (1 - abs(h % 2 - 1))
+    rgb = [(C, X, 0), (X, C, 0), (0, C, X), (0, X, C), (X, 0, C), (C, 0, X)][int(h)]
+    m = L - C / 2
+    return "#" + "".join(f"{max(0, min(255, round((v + m) * 255))):02x}" for v in rgb)
+
+
+# Every _t() pair seen so far, per theme: the value returned in that theme →
+# its counterpart in the other. Lets a live theme switch re-colour an icon
+# that was drawn with an explicit _t() colour (see refresh_ph_icons).
+_T_SWAP: dict[str, dict[str, str]] = {"dark": {}, "light": {}}
+
+
+def _t(dark: str, light: str) -> str:
+    """Return dark or light inline style value based on current theme.
+    Use for setStyleSheet() calls that can't be expressed as QSS object names.
+    The dark value gets the theme's blue tint (see _tint)."""
+    d = _tint(dark)
+    _T_SWAP["dark"].setdefault(d.lower(), light)
+    _T_SWAP["light"].setdefault(light.lower(), d)
+    return light if _current_theme() == "light" else d
+
+
+# ── Stylesheet ─────────────────────────────────────────────────────────────────
+# Palette — midpoint between original (#0d0d0f base) and lifted (#26262a base):
+#   bg       #18181b  sidebar  #222227  surface  #2d2d32
+#   surface2 #3d3d42  border   #424248  border2  #505058
+#   text     #f4f4f5  text2    #a1a1aa  text3    #7e7e88
+#   accent   #6366f1  accent2  #818cf8
+# Fonts: all bumped +1px vs previous version
+
+
+# Accent color palette — main color + lighter variant used for text/borders.
+# Order matches the swatch order in SettingsPage.
+ACCENT_COLORS = {
+    "#4f46e5": "#818cf8",   # indigo   (default)
+    "#dc2626": "#f87171",   # red
+    "#ea580c": "#fb923c",   # orange
+    "#eab308": "#fde047",   # yellow
+    "#16a34a": "#4ade80",   # green
+    "#0d9488": "#2dd4bf",   # teal
+    "#0ea5e9": "#7dd3fc",   # sky
+    "#2563eb": "#60a5fa",   # blue
+    "#9333ea": "#c084fc",   # purple
+    "#db2777": "#f472b6",   # pink
+    "#92400e": "#d08a4e",   # brown
+    "#475569": "#94a3b8",   # slate
+}
+DEFAULT_ACCENT  = "#4f46e5"
+DEFAULT_ACCENT2 = "#818cf8"
+
+
+# ── Theme token palettes ───────────────────────────────────────────────────────
+# Every __T_*__ placeholder in nago-launcher.qss maps to one of these dicts.
+# Token substitution happens in _apply_stylesheet BEFORE accent tokens so that
+# a light-mode token value of "__ACCENT__" expands correctly in the second pass.
+#
+# Semantic groupings:
+#   BG / SIDEBAR_BG / SURFACE / SURFACE2 / SURFACE_HOVER / TOPBAR_BG / DIALOG_BG /
+#   SECTION_BG / CARD_BG / CARD_HOVER / ENV_HDR_BG — backgrounds
+#   BORDER / BORDER2 / BORDER3 / BORDER_H — borders by weight/context
+#   TEXT … TEXT8 / TEXT_DISABLED / PLACEHOLDER / MUTED / EMPTY — text
+#   HOVER / HOVER2 / SEG_HOVER / WINBTN_PRESS / SURFACE_CHK — interactive states
+#   SCROLLBAR / SEPARATOR / COMBO_BG / COMBO_BORDER / SEC_CHK_BORDER — misc
+#   BTN_HOVER_OVERLAY — rgba overlay (white in dark, black in light)
+#   LOG_BG / LOG_TEXT / LOG_BORDER / TOOLTIP_BG — log viewer & tooltip
+DARK_TOKENS: dict[str, str] = {
+    # Backgrounds
+    "__T_BG__":              "#18181b",
+    "__T_SIDEBAR_BG__":      "#222227",
+    "__T_SURFACE__":         "#2d2d32",
+    "__T_SURFACE2__":        "#1b1b1c",
+    "__T_SURFACE_HOVER__":   "#353539",
+    "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
+    "__T_TOPBAR_BG__":       "#19191c",
+    "__T_PRESS__":            "#141417",
+    "__T_DIALOG_BG__":       "#18181b",
+    "__T_SECTION_BG__":      "#222227",
+    # Settings island (and its checked tab): its own level so the island
+    # never matches the sidebar or the cards it holds. Disabled fields: a
+    # level above the card so they read greyed-out, not invisible.
+    "__T_ISLAND_BG__":       "#2c2c32",
+    "__T_INPUT_DIS_BG__":    "#2c2c32",
+    "__T_DISABLED_BG__":     "#26262b",
+    "__T_CARD_BG__":         "#222227",
+    "__T_CARD_HOVER__":      "#32323a",
+    "__T_COMBO_BG__":        "#141417",
+    # Borders
+    "__T_BORDER__":          "#3d3d43",
+    "__T_BORDER2__":         "#333338",
+    "__T_BORDER3__":         "#353539",
+    "__T_BORDER_H__":        "#444448",
+    "__T_COMBO_BORDER__":    "#5a5a66",
+    "__T_SEC_CHK_BORDER__":  "__ACCENT__",  # expands in 2nd pass — matches light theme
+    # Text
+    "__T_TEXT__":            "#f4f4f5",
+    "__T_TEXT2__":           "#d4d4d8",
+    "__T_TEXT3__":           "#a1a1aa",
+    "__T_TEXT4__":           "#7e7e88",
+    "__T_TEXT5__":           "#636370",
+    "__T_TEXT6__":           "#505058",
+    "__T_TEXT7__":           "#c4c4cf",
+    "__T_TEXT8__":           "#909098",
+    "__T_TEXT_DISABLED__":   "#3d3d44",
+    "__T_PILL_FG__":         "#4ade80",
+    "__T_PILL_BG__":         "#274438",
+    "__T_PILL_WARN_FG__":    "#fbbf24",
+    "__T_PILL_WARN_BG__":    "#3b2e0a",
+    "__T_PILL_ERR_FG__":     "#f87171",
+    "__T_PILL_ERR_BG__":     "#3b1c1c",
+    "__T_PILL_PEND_FG__":    "#7e7e88",
+    "__T_PILL_PEND_BG__":    "#2d2d32",
+    "__T_PLACEHOLDER__":     "#38383e",
+    "__T_PLACEHOLDER_HI__":  "#45454d",   # search box — hint must stay readable
+    "__T_EMPTY__":           "#424248",
+    # Interactive
+    "__T_HOVER__":           "#424248",
+    "__T_HOVER2__":          "#2d2d32",
+    "__T_WINBTN_PRESS__":    "#2a2a2e",
+    "__T_BTN_HOVER_OVERLAY__": "rgba(255,255,255,0.04)",
+    # Misc
+    "__T_SCROLLBAR__":       "#3a3a40",
+    "__T_SEPARATOR__":       "#3a3a42",
+    # Log & tooltip
+    "__T_LOG_BG__":          "#111114",
+    "__T_LOG_TEXT__":        "#c4c4cf",
+    "__T_LOG_BORDER__":      "#333338",
+    "__T_TOOLTIP_BG__":      "#2a2a30",
+    # Danger button states
+    "__T_DANGER_HOVER__":    "#3f1a1a",
+    "__T_DANGER_PRESS__":    "#2a0f0f",
+    "__T_ENVDEL_PRESS__":    "#1a0a0a",
+    # New semantic tokens
+    "__T_STAT_BG__":         "#1b1b1c",
+    "__T_CAT_BADGE_FG__":    "#cbd5e1",
+    "__T_CAT_BADGE_BG__":    "#1e293b",
+}
+
+# Dark tokens carry the blue tint (see _tint) — applied once, here.
+DARK_TOKENS = {_k: _tint(_v) for _k, _v in DARK_TOKENS.items()}
+
+
+LIGHT_TOKENS: dict[str, str] = {
+    # Backgrounds
+    "__T_BG__":              "#f0f0f3",
+    "__T_SIDEBAR_BG__":      "#dcdce2",
+    "__T_SURFACE__":         "#ffffff",
+    "__T_SURFACE2__":        "#ffffff",
+    "__T_SURFACE_HOVER__":   "#e8e8ec",
+    "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
+    "__T_TOPBAR_BG__":       "#fafafa",
+    "__T_PRESS__":            "#d4d4dc",
+    "__T_DIALOG_BG__":       "#ffffff",
+    "__T_SECTION_BG__":      "#ececf1",
+    "__T_ISLAND_BG__":       "#dcdce2",
+    "__T_INPUT_DIS_BG__":    "#dcdce2",
+    "__T_DISABLED_BG__":     "#e6e6ea",
+    "__T_CARD_BG__":         "#ffffff",
+    "__T_CARD_HOVER__":      "#f5f5fa",
+    "__T_COMBO_BG__":        "#ffffff",
+    # Borders
+    "__T_BORDER__":          "#c8c8d0",
+    "__T_BORDER2__":         "#cfcfd7",
+    "__T_BORDER3__":         "#d2d2d9",
+    "__T_BORDER_H__":        "#b0b0b8",
+    "__T_COMBO_BORDER__":    "#c4c4cf",
+    "__T_SEC_CHK_BORDER__":  "__ACCENT__",  # expands in 2nd pass
+    # Text
+    "__T_TEXT__":            "#18181b",
+    "__T_TEXT2__":           "#3f3f46",
+    "__T_TEXT3__":           "#52525b",
+    "__T_TEXT4__":           "#71717a",
+    "__T_TEXT5__":           "#71717a",
+    "__T_TEXT6__":           "#a1a1aa",
+    "__T_TEXT7__":           "#52525b",
+    "__T_TEXT8__":           "#71717a",
+    "__T_TEXT_DISABLED__":   "#c6c6ce",
+    "__T_PILL_FG__":         "#166534",
+    "__T_PILL_BG__":         "#dcfce7",
+    "__T_PILL_WARN_FG__":    "#92400e",
+    "__T_PILL_WARN_BG__":    "#fef3c7",
+    "__T_PILL_ERR_FG__":     "#991b1b",
+    "__T_PILL_ERR_BG__":     "#fee2e2",
+    "__T_PILL_PEND_FG__":    "#71717a",
+    "__T_PILL_PEND_BG__":    "#e4e4e8",
+    "__T_PLACEHOLDER__":     "#d2d2da",
+    "__T_PLACEHOLDER_HI__":  "#c4c4cf",   # search box — hint must stay readable
+    "__T_EMPTY__":           "#c4c4cf",
+    # Interactive
+    "__T_HOVER__":           "#f0f0f4",
+    "__T_HOVER2__":          "#e0e0e5",
+    "__T_WINBTN_PRESS__":    "#e0e0e4",
+    "__T_BTN_HOVER_OVERLAY__": "rgba(0,0,0,0.04)",
+    # Misc
+    "__T_SCROLLBAR__":       "#c4c4cf",
+    "__T_SEPARATOR__":       "#d4d4d8",
+    # Log & tooltip
+    "__T_LOG_BG__":          "#f0f2f5",
+    "__T_LOG_TEXT__":        "#18181b",
+    "__T_LOG_BORDER__":      "#d4d4d8",
+    "__T_TOOLTIP_BG__":      "#ffffff",
+    # Danger button states
+    "__T_DANGER_HOVER__":    "#fff0f0",
+    "__T_DANGER_PRESS__":    "#ffe0e0",
+    "__T_ENVDEL_PRESS__":    "#fff0f0",
+    # New semantic tokens
+    "__T_STAT_BG__":         "#f0f0f4",
+    "__T_CAT_BADGE_FG__":    "#3730a3",
+    "__T_CAT_BADGE_BG__":    "#e0e7ff",
+}
+
+
+@functools.lru_cache(maxsize=1)
+def _load_stylesheet() -> str:
+    """Load the QSS stylesheet from assets/nago-launcher.qss.
+    Result is cached (lru_cache) — the file never changes at runtime; theme
+    and accent substitutions happen on a copy in _apply_stylesheet.
+    Falls back to an empty string so the app still launches if the file is missing."""
+    qss_path = _nago_asset("assets", "nago-launcher.qss")
+    try:
+        return qss_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        import sys
+        print(f"Warning: stylesheet not found at {qss_path}", file=sys.stderr)
+        return ""
+
+
+def _hex_to_rgba(hex_color: str, opacity: float) -> str:
+    """Convert a #rrggbb hex color to an rgba() string for QSS."""
+    c = QColor(hex_color)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{opacity})"
+
+
+def _lighten_hex(hex_color: str, amount: int = 20) -> str:
+    """Lighten a hex color by adding amount to each RGB channel (clamped to 255)."""
+    c = QColor(hex_color)
+    return QColor(min(255, c.red()+amount),
+                  min(255, c.green()+amount),
+                  min(255, c.blue()+amount)).name()
+
+
+def _darken_hex(hex_color: str, amount: int = 20) -> str:
+    """Darken a hex color by subtracting amount from each RGB channel (clamped to 0)."""
+    c = QColor(hex_color)
+    return QColor(max(0, c.red()-amount),
+                  max(0, c.green()-amount),
+                  max(0, c.blue()-amount)).name()
+
+
+CARD_W = 180
+COVER_H = CARD_W * 3 // 2   # true 2:3 ratio, no clipping ever
+CARD_H = COVER_H              # no strip — name lives inside cover over gradient
+CARD_RADIUS  = round(CARD_W * 0.0667)  # ~12px at 175px; scales with card width
+COVER_RADIUS = CARD_RADIUS - 2          # inner edge; offset by the 2px card border
+
+
+def _apply_card_width(width: int):
+    """Update all CARD_W-derived module globals. Call before reload()."""
+    global CARD_W, COVER_H, CARD_H, CARD_RADIUS, COVER_RADIUS
+    CARD_W       = max(140, min(280, int(width)))
+    COVER_H      = CARD_W * 3 // 2
+    CARD_H       = COVER_H
+    CARD_RADIUS  = round(CARD_W * 0.0667)
+    COVER_RADIUS = CARD_RADIUS - 2
+    _SHADOW_CACHE.clear()
+
+
+def _pill_sizes() -> tuple[int, int, int, int, int]:
+    """Return (icon_px, text_px, pad_v, pad_h, radius) scaled to CARD_W.
+    Baseline: icon=13, text=14, pad=4/9, radius=6 at CARD_W=185."""
+    scale   = CARD_W / 185.0
+    icon_px = max(10, round(13 * scale))
+    text_px = max(11, round(14 * scale))
+    pad_v   = max(3,  round(4  * scale))
+    pad_h   = max(6,  round(9  * scale))
+    radius  = max(4,  round(6  * scale))
+    return icon_px, text_px, pad_v, pad_h, radius
+
+
+_SHADOW_CACHE: dict[tuple, "QPixmap"] = {}
+_SHADOW_BLUR  = 16   # logical px
+_SHADOW_OY    =  6   # downward offset
+_SHADOW_M     = _SHADOW_BLUR + 6   # margin around card
+
+
+def _build_shadow_pixmap(card_w: int, card_h: int, radius: int) -> "QPixmap":
+    """Render a proper Gaussian drop-shadow using Pillow.
+    Falls back to a simple radial gradient if Pillow is unavailable."""
+    screen = QApplication.primaryScreen()
+    dpr    = screen.devicePixelRatio() if screen else 1.0
+    blur   = _SHADOW_BLUR
+    oy     = _SHADOW_OY
+    m      = _SHADOW_M
+    pw_l   = card_w + m * 2
+    ph_l   = card_h + m * 2 + oy
+    pw_p   = round(pw_l * dpr)
+    ph_p   = round(ph_l * dpr)
+
+    try:
+        from PIL import Image, ImageFilter, ImageDraw
+        blur_p   = max(1, round(blur * dpr * 0.55))
+        r_p      = round(radius * dpr)
+        x0, y0   = round(m * dpr), round((m + oy) * dpr)
+        x1, y1   = x0 + round(card_w * dpr), y0 + round(card_h * dpr)
+
+        mask = Image.new("L", (pw_p, ph_p), 0)
+        draw = ImageDraw.Draw(mask)
+        try:
+            draw.rounded_rectangle([x0, y0, x1, y1], radius=r_p, fill=225)
+        except AttributeError:
+            draw.rectangle([x0, y0, x1, y1], fill=230)   # Pillow < 8.2 fallback
+
+        blurred  = mask.filter(ImageFilter.GaussianBlur(radius=blur_p * 0.5))
+        black    = Image.new("L", (pw_p, ph_p), 0)
+        shadow   = Image.merge("RGBA", [black, black, black, blurred])
+        raw      = shadow.tobytes()
+        qimg     = QImage(raw, pw_p, ph_p, pw_p * 4,
+                          QImage.Format.Format_RGBA8888)
+        # Keep a reference so the buffer isn't freed before QPixmap copies it
+        qimg._raw = raw
+        px = QPixmap.fromImage(qimg)
+
+    except ImportError:
+        # Pillow not installed — plain semi-transparent rect as last resort
+        px = QPixmap(pw_p, ph_p)
+        px.fill(Qt.GlobalColor.transparent)
+        p = QPainter(px)
+        p.setPen(QPen(Qt.PenStyle.NoPen))
+        p.setBrush(QColor(0, 0, 0, 80))
+        p.drawRoundedRect(
+            QRectF(round(m * dpr), round((m + oy) * dpr),
+                   round(card_w * dpr), round(card_h * dpr)),
+            radius * dpr, radius * dpr)
+        p.end()
+
+    px.setDevicePixelRatio(dpr)
+    return px
+
+
+def _card_shadow_px() -> "QPixmap":
+    screen = QApplication.primaryScreen()
+    dpr    = round((screen.devicePixelRatio() if screen else 1.0) * 4) / 4
+    key    = (CARD_W, CARD_H, CARD_RADIUS, dpr)
+    if key not in _SHADOW_CACHE:
+        _SHADOW_CACHE[key] = _build_shadow_pixmap(CARD_W, CARD_H, CARD_RADIUS)
+    return _SHADOW_CACHE[key]
+
+
+def _apply_palette(app: "QApplication", cfg: dict):
+    """Set Qt's application-wide QPalette for dark or light theme.
+    Called from _apply_stylesheet — no need to call directly."""
+    theme = cfg.get("theme", "dark")
+    accent = cfg.get("accent_color", DEFAULT_ACCENT)
+    pal = QPalette()
+    _c  = QColor
+    if theme == "light":
+        pal.setColor(QPalette.ColorRole.Window,          _c("#f0f0f3"))
+        pal.setColor(QPalette.ColorRole.WindowText,      _c("#18181b"))
+        pal.setColor(QPalette.ColorRole.Base,            _c("#ffffff"))
+        pal.setColor(QPalette.ColorRole.AlternateBase,   _c("#ececf1"))
+        pal.setColor(QPalette.ColorRole.ToolTipBase,     _c("#ffffff"))
+        pal.setColor(QPalette.ColorRole.ToolTipText,     _c("#18181b"))
+        pal.setColor(QPalette.ColorRole.Text,            _c("#18181b"))
+        pal.setColor(QPalette.ColorRole.Button,          _c("#ffffff"))
+        pal.setColor(QPalette.ColorRole.ButtonText,      _c("#18181b"))
+        pal.setColor(QPalette.ColorRole.BrightText,      _c("#000000"))
+        pal.setColor(QPalette.ColorRole.Link,            _c(accent))
+        pal.setColor(QPalette.ColorRole.Highlight,       _c(accent))
+        pal.setColor(QPalette.ColorRole.HighlightedText, _c("#ffffff"))
+        # Placeholder text — kept in sync with the __T_PLACEHOLDER__ QSS token
+        # (light). See dark-theme branch for why both exist.
+        pal.setColor(QPalette.ColorRole.PlaceholderText, _c("#d2d2da"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,       _c("#c6c6ce"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, _c("#c6c6ce"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, _c("#c6c6ce"))
+    else:
+        _c = lambda _h: QColor(_tint(_h))
+        pal.setColor(QPalette.ColorRole.Window,          _c("#18181b"))
+        pal.setColor(QPalette.ColorRole.WindowText,      _c("#f4f4f5"))
+        pal.setColor(QPalette.ColorRole.Base,            _c("#2d2d32"))
+        pal.setColor(QPalette.ColorRole.AlternateBase,   _c("#222227"))
+        pal.setColor(QPalette.ColorRole.ToolTipBase,     _c("#2d2d32"))
+        pal.setColor(QPalette.ColorRole.ToolTipText,     _c("#f4f4f5"))
+        pal.setColor(QPalette.ColorRole.Text,            _c("#f4f4f5"))
+        pal.setColor(QPalette.ColorRole.Button,          _c("#2d2d32"))
+        pal.setColor(QPalette.ColorRole.ButtonText,      _c("#f4f4f5"))
+        pal.setColor(QPalette.ColorRole.BrightText,      _c("#ffffff"))
+        pal.setColor(QPalette.ColorRole.Link,            _c("#818cf8"))
+        pal.setColor(QPalette.ColorRole.Highlight,       _c("#6366f1"))
+        pal.setColor(QPalette.ColorRole.HighlightedText, _c("#ffffff"))
+        # Placeholder text — kept in sync with the __T_PLACEHOLDER__ QSS token
+        # (dark). QSS-styled inputs use placeholder-text-color from the
+        # stylesheet; this palette role covers the manually-painted name field.
+        pal.setColor(QPalette.ColorRole.PlaceholderText, _c("#38383e"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,       _c("#3d3d44"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, _c("#3d3d44"))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, _c("#3d3d44"))
+    app.setPalette(pal)
+
+
+def _apply_stylesheet(app: "QApplication", cfg: dict):
+    """Load QSS, substitute theme tokens then accent tokens, apply to app.
+    Also updates the QPalette via _apply_palette."""
+    _apply_card_width(cfg.get("card_width", CARD_W))
+    theme   = cfg.get("theme", "dark")
+    accent  = cfg.get("accent_color", DEFAULT_ACCENT)
+    accent2 = ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
+    app.setProperty("nagoAccent",  accent)
+    app.setProperty("nagoAccent2", accent2)
+    app.setProperty("nagoTheme",   theme)
+
+    tokens = LIGHT_TOKENS if theme == "light" else DARK_TOKENS
+    style  = _load_stylesheet()
+    # Pass 1: theme tokens (some light values contain __ACCENT__ for 2nd-pass expansion)
+    for token, value in tokens.items():
+        style = style.replace(token, value)
+    # Pass 2: accent tokens
+    style = (style
+             .replace("__ACCENT__",       accent)
+             .replace("__ACCENT2__",      accent2)
+             .replace("__ACCENT_LIGHT__", _lighten_hex(accent, 35))
+             .replace("__ACCENT_DARK__",  _darken_hex(accent, 20))
+             .replace("__ACCENT_BG__",    _hex_to_rgba(accent, 0.18))
+             .replace("__ACCENT_BG2__",   _hex_to_rgba(accent, 0.3))
+             .replace("__CARD_RADIUS__",  f"{CARD_RADIUS}px"))
+    _apply_palette(app, cfg)
+    # Fixed-height buttons marked by _tight_btn: their height is set, so the
+    # QSS's 8 px top/bottom padding only ate the text's room (a 32 px button
+    # left 14 px for 16 px text, cutting the g / p / y). ID + property beats
+    # the plain #secondary / #primary rule.
+    style += ('\nQPushButton#secondary[tight="true"], QPushButton#primary[tight="true"]'
+              ' { padding-top: 0px; padding-bottom: 0px; }\n')
+    app.setStyleSheet(style)
+
+
+# ── Card look (Settings › Library) ────────────────────────────────────────────
+# Card details: name, playtime badge and the dark name-fade appear only on the
+# card under the pointer, so the grid shows the cover art itself instead of
+# the same three layers on every card. Set from the config by LibraryPage.
+_CARD_HOVER_DETAILS = True
+
+
+def _set_card_style_flags(cfg: dict) -> None:
+    global _CARD_HOVER_DETAILS
+    _CARD_HOVER_DETAILS = bool(cfg.get("card_hover_details", True))

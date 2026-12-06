@@ -107,39 +107,42 @@ NAGO does not bundle Proton. Install at least one:
 
 1. Clone or download this repository.
 2. Place all files in a directory of your choice, e.g. `~/nago-launcher/`.
-3. Make sure the **`icons/`** and **`assets/`** folders are present alongside `nago-launcher.py`. NAGO loads its stylesheet and fonts from `assets/` and will not display correctly without it.
+3. Make sure the **`nago_launcher/`** and **`assets/`** folders are present alongside `nago.py`. `nago_launcher/` is the app's code; NAGO loads its stylesheet, fonts and icons from `assets/` and will not display correctly without it.
 4. Run:
 
 ```bash
 python nago.py
 ```
 
-`nago.py` is a small launcher stub that caches NAGO's compiled bytecode, so every start after the first is a few hundred milliseconds faster. You can also run the main script directly:
-
-```bash
-python nago-launcher.py
-```
-
-Both work identically — `nago.py` is just the faster path. All development happens in `nago-launcher.py`.
+`python nago-launcher.py` and `python -m nago_launcher` also work; all three start the same app.
 
 ### Folder layout
 
-NAGO resolves its files relative to `nago-launcher.py` (or from `~/.local/share/nago-launcher/` when installed there). The expected layout is:
+NAGO resolves its files relative to the folder holding `nago.py` (or from `~/.local/share/nago-launcher/` when installed there). The expected layout is:
 
 ```
 nago-launcher/
-├── nago-launcher.py            # main application
-├── nago.py                     # optional fast-launch stub (bytecode cache)
-├── icons/                      # logo + SVG icons
-│   ├── nago-logo.png
-│   └── ...
-└── assets/                     # stylesheet + fonts (required)
+├── nago.py                     # start here
+├── nago-launcher.py            # same as nago.py (kept for old shortcuts)
+├── nago_launcher/              # the application code (required)
+│   ├── app.py                  # startup, main()
+│   ├── main_window.py
+│   ├── library_page.py
+│   ├── game_dialog.py
+│   └── ...                     # one module per area, each with a one-line summary at the top
+└── assets/                     # stylesheet, fonts, icons (required)
     ├── nago-launcher.qss
     ├── Inter-Regular.ttf
     ├── Inter-Medium.ttf
+    ├── Phosphor-Bold.ttf
     ├── Phosphor.ttf
-    └── Phosphor-Fill-stars.ttf
+    ├── Phosphor-Fill-stars.ttf
+    └── icons/
+        ├── nago-logo.png
+        └── ...
 ```
+
+The version and build stamp (`VERSION`, `BUILD`) are in `nago_launcher/common.py`.
 
 If a file in `assets/` is missing, the corresponding part of the UI degrades: no `nago-launcher.qss` means an unstyled window, missing Phosphor fonts means blank icons, and missing Inter falls back to the system sans-serif. The app still launches, but it will look broken — keep the folder intact.
 
