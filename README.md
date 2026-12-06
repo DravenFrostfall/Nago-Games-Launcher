@@ -4,7 +4,7 @@ Smooth to use, good looking GUI, light and compact Linux Games-Launcher.
 
 A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, plus Proton-based tools. Built with Python and PyQt6. In active development.
 
-<p align="center"><img src="icons/2nago-logo.png" width="200"/></p>
+<p align="center"><img src="assets/icons/og2-nago-logo.png" width="200"/></p>
 
 ---
 
