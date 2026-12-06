@@ -38,25 +38,6 @@ QPushButton#sideBtn:checked {
     background: transparent;
     color: __ACCENT2__;
 }
-QPushButton#sideSubBtn {
-    background: transparent;
-    border: none;
-    color: __T_TEXT5__;
-    font-size: 14px;
-    font-weight: 500;
-    text-align: left;
-    padding: 7px 10px 7px 32px;
-    border-radius: 6px;
-}
-QPushButton#sideSubBtn:hover {
-    background: __T_HOVER2__;
-    color: __T_TEXT2__;
-}
-QPushButton#sideSubBtn:checked {
-    background: transparent;
-    color: __ACCENT2__;
-    padding-left: 32px;
-}
 
 /* ── Tab widget (used in the Edit Game dialog) ── */
 QTabWidget#dlgTabs::pane {
@@ -84,7 +65,6 @@ QTabWidget#dlgTabs QTabBar::tab:selected {
     border-bottom: 2px solid __ACCENT__;
 }
 
-
 /* ── Settings island ── */
 QFrame#settingsIsland {
     background: transparent;
@@ -92,11 +72,6 @@ QFrame#settingsIsland {
 }
 QWidget#settingsTabBar {
     background: transparent;
-}
-QFrame#settingsTabDivider {
-    background: __T_BORDER3__;
-    border: none;
-    margin: 0px;
 }
 QPushButton#settingsTabBtn {
     background: transparent;
@@ -115,8 +90,11 @@ QPushButton#settingsTabBtn:hover {
     color: __T_TEXT3__;
     background: __T_BTN_HOVER_OVERLAY__;
 }
+/* Island colour has its own token (__T_ISLAND_BG__) so the island can differ
+   from the sidebar and from the settingsSection cards it holds. The checked
+   tab must match the island exactly — it is drawn as part of it. */
 QPushButton#settingsTabBtn:checked {
-    background: __T_SIDEBAR_BG__;
+    background: __T_ISLAND_BG__;
     border: 1px solid __T_BORDER__;
     border-bottom: 2px solid transparent;
     border-top: 2px solid __ACCENT__;
@@ -125,7 +103,6 @@ QPushButton#settingsTabBtn:checked {
     color: __T_TEXT__;
 }
 
-/* ── Top bar ── */
 /* ── Settings page themed widgets ── */
 QFrame#settingsSep {
     background: __T_BORDER2__;
@@ -133,6 +110,17 @@ QFrame#settingsSep {
     max-height: 1px;
     min-height: 1px;
     margin: 4px 0;
+}
+
+/* Vertical separator. settingsSep pins max-height:1px, which is right for a
+   horizontal rule but collapses a vertical one to a 1x1 dot regardless of
+   setFixedSize(). Same colour, clamp on the other axis. */
+QFrame#settingsVSep {
+    background: __T_BORDER2__;
+    border: none;
+    max-width: 1px;
+    min-width: 1px;
+    margin: 0 0;
 }
 QLabel#settingsMuted {
     font-size: 12px;
@@ -161,22 +149,6 @@ QLabel#settingsPill[pillState="error"] {
 QLabel#settingsPill[pillState="pending"] {
     color: __T_PILL_PEND_FG__;
     background: __T_PILL_PEND_BG__;
-}
-
-QPushButton#addGameBtn {
-    background: transparent;
-    color: __T_TEXT3__;
-    border: none;
-    padding: 6px 12px;
-    font-weight: 700;
-    font-size: 14px;
-    border-radius: 6px;
-}
-QPushButton#addGameBtn:hover {
-    background: __T_SURFACE_HOVER__;
-}
-QPushButton#addGameBtn:pressed {
-    background: __T_BORDER2__;
 }
 
 QWidget#rightSection {
@@ -221,6 +193,13 @@ QLineEdit#search:focus {
     border: 1px solid __ACCENT__;
     background: __T_SURFACE2__;
 }
+/* The main window's library search lifts to the sidebar colour on hover
+   only — a quiet "this is interactive" cue without drawing the eye at rest.
+   Scoped by a property so the cover picker's search (same objectName) is
+   untouched. */
+QLineEdit#search[mainSearch="true"]:hover {
+    background: __T_SIDEBAR_BG__;
+}
 
 /* ── Buttons ── */
 QPushButton#primary {
@@ -237,46 +216,7 @@ QWidget QWidget QPushButton#primary { color: #ffffff; }
 QPushButton#primary:hover {
     background: __ACCENT_LIGHT__;
 }
-QPushButton#primary:pressed {
-    background: __ACCENT_DARK__;
-}
-QPushButton#secondary:pressed {
-    background: __T_TOPBAR_BG__;
-    color: __T_TEXT__;
-    border-color: __T_BORDER_H__;
-}
-QPushButton#danger:pressed {
-    background: __T_DANGER_PRESS__;
-    border-color: #c85050;
-}
-QPushButton#sideBtn:pressed {
-    background: __T_TOPBAR_BG__;
-}
-QPushButton#sideSubBtn:pressed {
-    background: __T_TOPBAR_BG__;
-}
-QPushButton#catBtn:pressed {
-    background: __T_TOPBAR_BG__;
-}
-QPushButton#addCatBtn:pressed {
-    background: __T_TOPBAR_BG__;
-}
-QPushButton#segActive:pressed {
-    background: __ACCENT_DARK__;
-}
-QPushButton#segInactive:pressed {
-    background: __T_HOVER2__;
-}
-QPushButton#envDelBtn:pressed {
-    background: __T_ENVDEL_PRESS__;
-    border-color: #f87171;
-}
-QPushButton#winBtn:pressed {
-    background: __T_WINBTN_PRESS__;
-}
-QPushButton#winCloseBtn:pressed {
-    background: #be1840;
-}
+
 QPushButton#secondary {
     background: __T_SURFACE__;
     color: __T_TEXT7__;
@@ -349,6 +289,23 @@ QScrollBar::handle:vertical:hover { background: __ACCENT__; }
 QScrollBar::handle:vertical:pressed { background: __ACCENT_DARK__; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
+/* Library / Utilities grid: same 6 px bar to look at, but a 14 px grab area.
+   The grid's scrollbar sits against the window's right edge, where the
+   frameless resize strip (outer 6 px) used to swallow the right part of a
+   6 px bar — the cursor flipped to the resize arrow after ~4 px. The
+   transparent padding now takes that overlap; the visible bar stays clear. */
+QScrollArea#libraryScroll QScrollBar:vertical {
+    width: 14px;
+}
+QScrollArea#libraryScroll QScrollBar::handle:vertical {
+    margin: 0 4px 0 4px;
+}
+/* Auto-hide: LibraryPage sets sbIdle after 1.2 s without scrolling, hover
+   or drag. The bar keeps its gutter (the card flow always reserves it), so
+   hiding never reflows the grid. */
+QScrollArea#libraryScroll QScrollBar[sbIdle="true"]::handle:vertical {
+    background: transparent;
+}
 
 /* ── Dialogs ── */
 QDialog {
@@ -432,7 +389,13 @@ QLineEdit#dlgInput, QComboBox#dlgCombo {
     font-size: 14px;
     selection-background-color: __ACCENT__;
 }
-QLineEdit#dlgInputMono {
+/* QTextEdit is listed alongside QLineEdit because the Steam Launch Options
+   generator's read-only result box is a QTextEdit (it needs to wrap across
+   three rows). A type selector matches the named class and its subclasses
+   only, and QTextEdit is not a QLineEdit — without it here the box fell back
+   to the generic input rule and rendered in Inter 14 on the wrong background
+   while every other mono field beside it used Fira Code 13. */
+QLineEdit#dlgInputMono, QTextEdit#dlgInputMono {
     background: __T_SURFACE2__;
     border: 1px solid __T_BORDER2__;
     border-radius: 8px;
@@ -442,9 +405,16 @@ QLineEdit#dlgInputMono {
     font-size: 13px;
     selection-background-color: __ACCENT__;
 }
-QLineEdit#dlgInputMono:focus {
+QLineEdit#dlgInputMono:focus, QTextEdit#dlgInputMono:focus {
     border-color: __ACCENT__;
     background: __T_SURFACE2__;
+}
+/* Reserved env key (NAGO_MANAGED_ENV) typed into the global env grid — the
+   value would be dropped at launch, so flag the field while the user is
+   still looking at it. Property set live in SettingsPage._add_env_row. */
+QLineEdit#dlgInputMono[envKeyBad="true"] {
+    border-color: #f87171;
+    color: #f87171;
 }
 QLineEdit#dlgInput:focus, QComboBox#dlgCombo:focus {
     border-color: __ACCENT__;
@@ -474,59 +444,32 @@ QPushButton#envDelBtn:hover {
     border-color: #f87171;
     background: transparent;
 }
+/* Env list: no box, no row lines, no header band — fields sit straight on
+   the section card like every other field in Settings. */
 QWidget#envGrid {
-    border: 1px solid __T_BORDER__;
-    border-radius: 8px;
-    background: __T_SIDEBAR_BG__;
+    border: none;
+    background: transparent;
 }
 QFrame#envGridHeader {
-    background: __T_ENV_HDR_BG__;
-    border-bottom: 1px solid __T_BORDER__;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
+    background: transparent;
+    border: none;
 }
 QWidget#envGridRow {
-    border-bottom: 1px solid __T_ENV_ROW_BDR__;
+    border: none;
 }
-QWidget#envGridRow:last-child {
-    border-bottom: none;
-}
+/* Disabled fields have their own token (__T_INPUT_DIS_BG__): lighter than
+   the card they sit on, so they read as greyed-out rather than vanishing
+   into it, and distinct from the darker enabled fields. */
 QComboBox#dlgCombo:disabled,
 QLineEdit#dlgInput:disabled,
-QLineEdit#dlgInputMono:disabled {
+QLineEdit#dlgInputMono:disabled,
+QTextEdit#dlgInputMono:disabled {
     color: __T_TEXT_DISABLED__;
-    background: __T_SIDEBAR_BG__;
+    background: __T_INPUT_DIS_BG__;
     border-color: __T_BORDER3__;
 }
 QComboBox#dlgCombo::drop-down { border: none; width: 28px; subcontrol-origin: padding; subcontrol-position: right center; }
 
-/* Cover picker source segmented toggle */
-QFrame#sourceSegment {
-    border: 1px solid __T_BORDER2__;
-    border-radius: 8px;
-    background: __T_SURFACE__;
-}
-QPushButton#segActive {
-    background: __ACCENT__;
-    color: #ffffff;
-    border: none;
-    border-radius: 7px;
-    padding: 5px 14px;
-    font-size: 13px;
-    font-weight: 600;
-}
-QPushButton#segInactive {
-    background: transparent;
-    color: __T_TEXT7__;
-    border: none;
-    border-radius: 7px;
-    padding: 5px 14px;
-    font-size: 13px;
-}
-QPushButton#segInactive:hover {
-    color: __T_TEXT__;
-    background: __T_SEG_HOVER__;
-}
 QComboBox#dlgCombo QAbstractItemView {
     background: __T_COMBO_BG__;
     border: 1px solid __T_COMBO_BORDER__;
@@ -543,7 +486,6 @@ QComboBox#dlgCombo QAbstractItemView::separator {
 }
 
 /* ── Settings ── */
-QWidget#settingsPage { background: transparent; }
 QFrame#settingsSection {
     background: __T_SECTION_BG__;
     border: 1px solid __T_BORDER__;
@@ -589,7 +531,7 @@ QCheckBox::indicator:checked:hover {
 }
 QCheckBox::indicator:disabled {
     border-color: __T_BORDER3__;
-    background: __T_SIDEBAR_BG__;
+    background: __T_INPUT_DIS_BG__;
 }
 QCheckBox:disabled { color: __T_TEXT_DISABLED__; }
 QLabel#statusBar {
@@ -601,15 +543,6 @@ QLabel#statusBar {
     border-bottom: 1px solid __T_BORDER__;
     background: __T_BG__;
     border-bottom-right-radius: 10px;
-}
-QFrame#coverResult {
-    background: __T_SURFACE__;
-    border: 1px solid __T_BORDER2__;
-    border-radius: 8px;
-}
-QFrame#coverResult:hover {
-    border: 2px solid __ACCENT__;
-    background: __T_SURFACE_HOVER__;
 }
 QLabel#emptyTitle {
     font-size: 21px;
@@ -648,13 +581,6 @@ QPushButton#winCloseBtn:hover {
 }
 
 /* ── Categories ── */
-QLabel#sideSection {
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 1.5px;
-    color: __T_TEXT6__;
-    padding: 4px 14px 2px 14px;
-}
 QFrame#sideSeparator {
     background: __T_SEPARATOR__;
     max-height: 1px;
@@ -750,11 +676,6 @@ QLabel#fieldHintSm {
 QLabel#bkInfo {
     color: __T_TEXT3__;
     font-size: 13px;
-    background: transparent;
-}
-QLabel#mutedHint {
-    color: __T_MUTED__;
-    font-size: 12px;
     background: transparent;
 }
 
@@ -864,38 +785,11 @@ QLabel#catBadge {
     font-weight: 700;
 }
 
-/* ── Runner badge (edit dialog) ── */
-/* Colors set via inline style — badge is dynamic per game type */
-
-/* ── Runner segmented selector frame ── */
-QFrame#runnerSegFrame {
-    background: __T_SEG_BG__;
-    border: 1px solid __T_BORDER2__;
-    border-radius: 7px;
-}
-
 /* ── Combo popup items ── */
-QLabel#comboItemNormal {
-    color: __T_TEXT__;
-    font-size: 14px;
-    background: transparent;
-}
-QLabel#comboItemCurrent {
-    font-size: 14px;
-    background: transparent;
-    /* color set inline — needs accent value */
-}
 QLabel#comboItemDisabled {
     color: __T_TEXT6__;
     font-size: 14px;
     background: transparent;
-}
-QLabel#comboItemHighlight {
-    color: __T_TEXT__;
-    font-size: 14px;
-    background: __T_HOVER2__;
-    border-radius: 6px;
-    margin: 0 4px;
 }
 QFrame#comboSepLine {
     background: __T_BORDER2__;
@@ -909,12 +803,6 @@ QLabel#menuRowText {
     font-size: 14px;
     color: __T_TEXT__;
     background: transparent;
-}
-QFrame#menuRowSepLine {
-    background: __T_BORDER2__;
-    border: none;
-    max-height: 1px;
-    min-height: 1px;
 }
 
 /* ── Cover art dialog labels ── */
@@ -931,53 +819,10 @@ QLabel#selectionStatus {
 QLabel#selectionStatus[status="ok"] { color: #34d399; }
 QLabel#selectionStatus[status="selected"] { color: #818cf8; }
 
-/* ── Store / GOG hints ── */
-QLabel#storeHintLbl {
-    color: #34d399;
-    font-size: 11px;
-    background: transparent;
-}
-QLabel#storeHintLblGog { color: #34d399; font-size: 11px; background: transparent; }
-
-/* ── ASI (Advanced Settings Info) label ── */
-QLabel#asiLabel {
-    color: #a78bfa;
-    font-size: 13px;
-    background: transparent;
-}
-
-/* ── Steam general info block ── */
-QLabel#steamGeneralInfo {
-    color: __T_TEXT4__;
-    font-size: 13px;
-    background: transparent;
-    line-height: 1.6;
-}
-
-/* ── Steam advanced warning ── */
-QLabel#steamAdvWarning {
-    color: #a78bfa;
-    font-size: 11px;
-    background: __T_STEAM_WARN_BG__;
-    border: 1px solid __T_STEAM_WARN_BORDER__;
-    border-radius: 6px;
-    padding: 8px 10px;
-}
-
 /* ── Cover dialog hint ── */
 QLabel#coverHintLbl {
     color: __T_TEXT6__;
     font-size: 12px;
-    background: transparent;
-}
-
-/* ── Dialog pill (cover search) ── */
-QLabel#dialogPill {
-    font-size: 12px;
-    background: transparent;
-}
-QLabel#dialogIdLbl {
-    font-size: 11px;
     background: transparent;
 }
 
@@ -1017,6 +862,7 @@ QPushButton#compatBtn:hover {
     background: __T_HOVER__;
     border-color: __T_TEXT6__;
 }
+
 QPushButton#compatBtn:disabled {
     color: __T_TEXT_DISABLED__;
     border-color: __T_BORDER3__;
@@ -1029,13 +875,6 @@ QLabel#envHdrKey, QLabel#envHdrVal {
     color: __T_TEXT6__;
     text-transform: uppercase;
     background: transparent;
-}
-
-/* ── Proton count pill in settings ── */
-QLabel#protonCountPill {
-    font-size: 11px;
-    border-radius: 8px;
-    padding: 1px 8px;
 }
 
 /* ── Separator lines inside dialogs ── */
@@ -1052,13 +891,6 @@ QFrame#dialogSepFlush {
     max-height: 1px;
     min-height: 1px;
     margin: 0;
-}
-/* Vertical variant — used for 1px-wide column separators in compat grid */
-QFrame#dialogSepV {
-    background: __T_BORDER2__;
-    border: none;
-    max-width: 1px;
-    min-width: 1px;
 }
 
 /* ── NAGOMessageBox title/message ── */
@@ -1084,18 +916,77 @@ QFrame#transparentBg {
 }
 
 /* ── Drop zone (cover drag target) ── */
-QFrame#dropZone {
-    background: __T_SURFACE__;
-    border-radius: 6px;
-    border: 2px solid __T_BORDER2__;
-}
-QFrame#dropZone[dragOver="true"] {
-    border: 3px solid __ACCENT__;
-    background: __T_SURFACE_HOVER__;
-}
 
 /* ── Library scrollarea ── */
 QScrollArea#libraryScroll { background: __T_BG__; border: none; }
 QWidget#libraryGrid { background: __T_BG__; }
 QWidget#libraryViewport { background: __T_BG__; }
-QWidget#settingsIslandFull { background: transparent; border: none; }
+
+/* ══ Button :pressed states — MUST STAY LAST IN THIS FILE ═══════════════════
+   Qt gives QPushButton#name:hover and QPushButton#name:pressed IDENTICAL
+   specificity (one ID selector, one pseudo-class), so when both states are
+   active — which is every mouse click, since the pointer is over the button
+   while the button is down — the rule written LAST wins.
+
+   These rules used to sit around line 250, above most of the :hover rules that
+   appear later in the file. Eight of them were therefore dead: secondary,
+   danger, catBtn, addCatBtn, segInactive, envDelBtn, winBtn and winCloseBtn all
+   defined a pressed colour that could never paint, so clicking Save, Cancel,
+   Winecfg, Winetricks or Rescan Proton left the button sitting in its hover
+   colour. Only the five whose :hover happened to come first (primary, sideBtn,
+   sideSubBtn, addGameBtn, and later compatBtn/iconBtn) ever worked.
+
+   Collecting them here makes the ordering an invariant rather than an accident.
+   Do not move a :pressed rule back up beside its base rule, and do not add a
+   new :hover rule below this block.
+
+   These use __T_PRESS__, not __T_TOPBAR_BG__ as they did before. That token
+   is the topbar's background, which sits BELOW the surface colour in dark
+   (#1e1e22 vs #2d2d32) but ABOVE it in light (#fafafa vs #ffffff). On the light
+   theme that made pressing a button 2% darker than its resting state and
+   actually LIGHTER than its hover state (250 vs 240), so a click read as the
+   pointer leaving the button. __T_PRESS__ is a dedicated value per theme,
+   darker than hover in both: 20 vs 66 dark, 213 vs 240 light.
+
+   settingsTabBtn is intentionally absent: it is a toggle, and its :checked rule
+   is the feedback. phIcon likewise: transparent background, nothing to darken.
+   ═══════════════════════════════════════════════════════════════════════════ */
+QPushButton#primary:pressed {
+    background: __ACCENT_DARK__;
+}
+QPushButton#secondary:pressed {
+    background: __T_PRESS__;
+    color: __T_TEXT__;
+    border-color: __T_BORDER_H__;
+}
+QPushButton#danger:pressed {
+    background: __T_DANGER_PRESS__;
+    border-color: #c85050;
+}
+QPushButton#sideBtn:pressed {
+    background: __T_PRESS__;
+}
+QPushButton#catBtn:pressed {
+    background: __T_PRESS__;
+}
+QPushButton#addCatBtn:pressed {
+    background: __T_PRESS__;
+}
+QPushButton#envDelBtn:pressed {
+    background: __T_ENVDEL_PRESS__;
+    border-color: #f87171;
+}
+QPushButton#winBtn:pressed {
+    background: __T_WINBTN_PRESS__;
+}
+QPushButton#winCloseBtn:pressed {
+    background: #be1840;
+}
+QPushButton#iconBtn:pressed {
+    background: __T_PRESS__;
+    color: __T_TEXT__;
+}
+QPushButton#compatBtn:pressed {
+    background: __T_PRESS__;
+    border-color: __T_BORDER_H__;
+}
