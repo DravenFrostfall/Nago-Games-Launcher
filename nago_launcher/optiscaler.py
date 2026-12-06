@@ -322,6 +322,7 @@ def optiscaler_deploy(game: dict, dll_name: str, wineprefix: str) -> "int | None
         state[gid] = rec
         _save_state(state)          # written first, so a crash mid-way is still cleaned up
         kept = []
+        failed = None
         try:
             for entry in sorted(src.iterdir()):
                 low = entry.name.lower()
@@ -347,10 +348,19 @@ def optiscaler_deploy(game: dict, dll_name: str, wineprefix: str) -> "int | None
                 shutil.copy2(src / "OptiScaler.ini", ini)
             shutil.copy2(ini, target / "OptiScaler.ini")
             rec["ini"] = True
+        except OSError as e:
+            # Typically a drive that can't hold symlinks (exFAT, FAT32).
+            failed = e
         finally:
             state = _load_state()
             state[gid] = rec
             _save_state(state)
+        if failed is not None:
+            _undeploy(gid)          # takes back whatever was linked before the failure
+            _NAGOLog.launch(f"[warn] optiscaler    couldn't link it into {target} ({failed.strerror or failed}). "
+                            "The game's drive may not support links (exFAT/FAT32) — "
+                            "game started without OptiScaler.")
+            return None
     _NAGOLog.launch(f"optiscaler     {src.name} as {dll_name} in {target}"
                     + (f" (game's own kept: {', '.join(kept)})" if kept else ""))
     return gen
