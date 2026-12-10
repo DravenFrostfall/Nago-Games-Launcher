@@ -12,7 +12,7 @@ from PyQt6.QtCore import pyqtSignal, QRect, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QListWidget, QMenu, QPushButton, QSizeGrip, QSizePolicy, QStyle,
+    QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizeGrip, QSizePolicy, QStyle,
     QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -1512,34 +1512,34 @@ class LudusaviVersionSizeWorker(_NAGOThread):
 
 class RestoreVersionPickerDialog(_NAGODialog):
     """
-    Pick which versioned backup to restore for one game.
+    "Show backups": every ludusavi backup of one game, newest first — from the
+    manual and the auto folder in one list (tagged when both exist). Restore
+    the selected one (button or left double-click), move one to the Trash
+    (Delete — the differentials built on it go with it), or every backup of
+    the game (Delete all). Always shown, even for a single backup, so it can
+    be used just to look. File count and size fill in per row as
+    LudusaviVersionSizeWorker returns them.
 
-    Shown only when a title has 2+ versions in the chosen backup root. Each row
-    shows the local date/time, a relative age, a lock marker, and — filled in
-    progressively by LudusaviVersionSizeWorker — the file count and total size.
-    Restore is clickable immediately (restoring doesn't need the size); rows show
-    "…" until their preview returns. Newest version is pre-selected.
-
-    Uses the standard NAGO frameless chrome (_NAGODialog shadow/drag/auto-delete,
-    #dialogRoot frame, #dlgTitle, #primary/#secondary buttons) so it matches every
-    other launcher dialog rather than falling back to the native window frame.
+    versions: dicts with name / when / locked / root. root_labels: root →
+    "Manual" / "Auto". After exec: chosen() is (root, backup id) when
+    accepted; deleted_any says whether anything went to the Trash.
     """
 
-    def __init__(self, parent, game_name: str, title: str, root: str, versions: list,
-                 overwrite_count: int = -1):
+    def __init__(self, parent, game_name: str, title: str, versions: list,
+                 overwrite_count: int = -1, root_labels: "dict | None" = None):
         super().__init__(parent)
-        # overwrite_count: how many files already exist at the restore target
-        # (from LudusaviRestorePreviewWorker). -1 = probe inconclusive → keep the
-        # old blanket warning. 0 = nothing to clobber, so don't imply otherwise.
         self._overwrite_count = int(overwrite_count)
+        self._game_name = game_name
+        self._title = title
         self._versions = list(versions)
-        self._name_to_row: dict = {}
-        self._row_base:    dict = {}          # row index -> base text (date/age/lock)
-        self._size_worker = None
+        self._labels = dict(root_labels or {})
+        self._tagged = len({v.get("root", "") for v in self._versions}) > 1
+        self._size_workers = []
+        self.deleted_any = False
 
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        _min_w = 520 + self._SHADOW * 2
+        _min_w = 560 + self._SHADOW * 2
         _min_h = 300 + self._SHADOW * 2
         self.setMinimumSize(_min_w, _min_h)
 
@@ -1554,20 +1554,19 @@ class RestoreVersionPickerDialog(_NAGODialog):
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setSpacing(10)
 
-        title_lbl = QLabel(f"Restore saves for {game_name}")
+        title_lbl = QLabel(f"Backups of {game_name}")
         title_lbl.setObjectName("dlgTitle")
         title_lbl.setWordWrap(True)
         lay.addWidget(title_lbl)
 
         if self._overwrite_count > 0:
-            _sub_txt = (f"Choose which version to restore. This replaces "
-                        f"{self._overwrite_count} existing save file(s).")
+            _sub_txt = (f"Restoring one replaces {self._overwrite_count} existing "
+                        f"save file(s).")
         elif self._overwrite_count == 0:
-            _sub_txt = ("Choose which version to restore. No save files exist "
-                        "yet — nothing will be overwritten.")
+            _sub_txt = "No save files exist yet, so restoring overwrites nothing."
         else:
-            _sub_txt = "Choose which version to restore. This overwrites current save files."
-        sub = QLabel(_sub_txt)
+            _sub_txt = "Restoring one overwrites the current save files."
+        sub = QLabel(_sub_txt + " Deleted backups go to the Trash.")
         sub.setWordWrap(True)
         lay.addWidget(sub)
 
@@ -1575,40 +1574,48 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self._list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._list.setSizePolicy(QSizePolicy.Policy.Expanding,
                                  QSizePolicy.Policy.Expanding)
-        for i, v in enumerate(self._versions):
-            base = self._base_text(v)
-            self._list.addItem(f"{base}      …")
-            it = self._list.item(i)
-            it.setData(Qt.ItemDataRole.UserRole, v["name"])
-            self._name_to_row[v["name"]] = i
-            self._row_base[i] = base
-        self._list.setCurrentRow(0)
+        self._fill()
         self._list.itemDoubleClicked.connect(lambda *_: self.accept())
         lay.addWidget(self._list)
 
         lay.addSpacing(6)
         btn_row = QHBoxLayout()
-        btn_cancel  = QPushButton("  Cancel")
-        btn_cancel.setObjectName("secondary")
-        btn_cancel.setIcon(ph_icon("x", 22))
-        btn_restore = QPushButton("Restore")
-        btn_restore.setObjectName("primary")
-        btn_cancel.clicked.connect(self.reject)
-        btn_restore.clicked.connect(self.accept)
-        btn_row.addWidget(btn_cancel)
+        btn_row.setSpacing(8)
+        self._del_btn = QPushButton("  Delete")
+        self._del_btn.setObjectName("secondary")
+        self._del_btn.setIcon(ph_icon("trash", 18))
+        self._del_btn.setToolTip("Move the selected backup to the Trash. Backups\n"
+                                 "built on it (differential) go with it.")
+        self._del_btn.clicked.connect(self._on_delete)
+        self._del_all_btn = QPushButton("  Delete all")
+        self._del_all_btn.setObjectName("secondary")
+        self._del_all_btn.setIcon(ph_icon("trash", 18))
+        self._del_all_btn.setToolTip("Move every backup of this game to the Trash.")
+        self._del_all_btn.clicked.connect(self._on_delete_all)
+        btn_close = QPushButton("  Close")
+        btn_close.setObjectName("secondary")
+        btn_close.setIcon(ph_icon("x", 22))
+        self._restore_btn = QPushButton("  Restore")
+        self._restore_btn.setObjectName("primary")
+        self._restore_btn.setIcon(ph_icon("arrows-counter-clockwise", 18, "#ffffff"))
+        btn_close.clicked.connect(self.reject)
+        self._restore_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self._del_btn)
+        btn_row.addWidget(self._del_all_btn)
         btn_row.addStretch()
-        btn_row.addWidget(btn_restore)
+        btn_row.addWidget(btn_close)
+        btn_row.addWidget(self._restore_btn)
         lay.addLayout(btn_row)
 
         # One fixed default size, then whatever you last resized it to
         # (config "restore_picker_size"). It used to size itself from the
         # number of versions, so it opened at a different height every time
         # and never kept a size you chose.
-        row_h  = self._list.sizeHintForRow(0)
+        row_h = self._list.sizeHintForRow(0)
         if row_h <= 0:
             row_h = 28
         self._list.setMinimumHeight(2 * row_h + 10)
-        _w, _h = 560 + self._SHADOW * 2, 190 + self._SHADOW * 2 + 8 * row_h
+        _w, _h = 620 + self._SHADOW * 2, 190 + self._SHADOW * 2 + 8 * row_h
         try:
             _saved = load_config().get("restore_picker_size") or []
             if len(_saved) == 2:
@@ -1622,7 +1629,29 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self._grip = QSizeGrip(self)
         self._grip.setFixedSize(16, 16)
 
-        self._start_sizing(title, root)
+        self._start_sizing()
+
+    # ── rows ──
+    def _fill(self):
+        self._list.clear()
+        self._row_base = {}
+        for v in self._versions:
+            tag = (f"{self._labels.get(v.get('root', ''), '')}   ·   "
+                   if self._tagged else "")
+            base = tag + self._base_text(v)
+            it = QListWidgetItem(f"{base}      …")
+            it.setData(Qt.ItemDataRole.UserRole, (v.get("root", ""), v["name"]))
+            self._list.addItem(it)
+            self._row_base[(v.get("root", ""), v["name"])] = base
+        if self._list.count():
+            self._list.setCurrentRow(0)
+
+    def _row_of(self, key) -> "QListWidgetItem | None":
+        for i in range(self._list.count()):
+            it = self._list.item(i)
+            if it.data(Qt.ItemDataRole.UserRole) == key:
+                return it
+        return None
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1670,21 +1699,23 @@ class RestoreVersionPickerDialog(_NAGODialog):
             return f"{int(days)} d ago"
         return when.strftime("%b %d, %Y")
 
-    def _start_sizing(self, title: str, root: str):
-        names = [v["name"] for v in self._versions]
-        self._size_worker = LudusaviVersionSizeWorker(title, root, names)
-        self._size_worker.sized.connect(self._on_sized)
-        self._size_worker.finished.connect(self._size_worker.deleteLater)
-        self._size_worker.start()
+    # ── sizes, one worker per backup folder ──
+    def _start_sizing(self):
+        by_root: dict = {}
+        for v in self._versions:
+            by_root.setdefault(v.get("root", ""), []).append(v["name"])
+        for root, names in by_root.items():
+            w = LudusaviVersionSizeWorker(self._title, root, names)
+            w.sized.connect(lambda n, c, b, r=root: self._on_sized(r, n, c, b))
+            w.finished.connect(w.deleteLater)
+            self._size_workers.append(w)
+            w.start()
 
-    def _on_sized(self, name: str, count: int, total_bytes: int):
-        row = self._name_to_row.get(name)
-        if row is None:
-            return
-        it = self._list.item(row)
+    def _on_sized(self, root: str, name: str, count: int, total_bytes: int):
+        it = self._row_of((root, name))
         if it is None:
             return
-        base = self._row_base.get(row, "")
+        base = self._row_base.get((root, name), "")
         if count < 0 or total_bytes < 0:
             tail = "size unavailable"
         else:
@@ -1692,11 +1723,82 @@ class RestoreVersionPickerDialog(_NAGODialog):
             tail = f"{count} file(s) · {mb:.1f} MB"
         it.setText(f"{base}      {tail}")
 
-    def chosen_backup_id(self) -> str:
+    # ── delete ──
+    def _selected(self):
         it = self._list.currentItem()
-        if it is None:
-            return ""
-        return str(it.data(Qt.ItemDataRole.UserRole) or "")
+        return it.data(Qt.ItemDataRole.UserRole) if it is not None else None
+
+    def _on_delete(self):
+        key = self._selected()
+        if not key:
+            return
+        root, name = key
+        plan = backup_delete_plan(root, self._title, name)
+        if plan.get("error"):
+            NAGOMessageBox.warning(self, "Delete Backup", plan["error"])
+            return
+        it = self._list.currentItem()
+        what = self._row_base.get(key, name)
+        extra = len(plan["names"]) - 1
+        msg = f"Move this backup to the Trash?\n\n{what}"
+        if extra:
+            msg += (f"\n\n{extra} later backup(s) only store changes on top of it, "
+                    f"so they go to the Trash with it.")
+        if plan.get("only"):
+            msg += "\n\nIt's the last one in this folder, so the whole folder goes."
+        if NAGOMessageBox.question(self, "Delete Backup", msg) != QMessageBox.StandardButton.Yes:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            err = delete_backup_version(root, self._title, name)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if err:
+            NAGOMessageBox.warning(self, "Delete Backup", err)
+            return
+        self.deleted_any = True
+        gone = set(plan["names"])
+        self._versions = [v for v in self._versions
+                          if not (v.get("root", "") == root and v["name"] in gone)]
+        row = self._list.row(it) if it is not None else 0
+        for n in gone:
+            r = self._row_of((root, n))
+            if r is not None:
+                self._list.takeItem(self._list.row(r))
+        if not self._list.count():
+            self.reject()
+            return
+        self._list.setCurrentRow(min(row, self._list.count() - 1))
+
+    def _on_delete_all(self):
+        folders = [f for f in (ludusavi_backup_folder(r, self._title)
+                               for r in sorted({v.get("root", "") for v in self._versions}))
+                   if f is not None]
+        if not folders:
+            return
+        n = len(self._versions)
+        where = " and ".join(self._labels.get(str(f.parent), "") or str(f.parent)
+                             for f in folders) if self._tagged else ""
+        msg = (f"Move all {n} backup(s) of {self._game_name} to the Trash?"
+               + (f"\n\nFrom both folders: {where}." if where else ""))
+        if NAGOMessageBox.question(self, "Delete All Backups", msg) != QMessageBox.StandardButton.Yes:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            err = delete_all_backups(folders)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if err:
+            NAGOMessageBox.warning(self, "Delete All Backups", err)
+        self.deleted_any = True
+        self.reject()
+
+    def chosen(self) -> tuple:
+        """(root, backup id) of the selected row, or ('', '')."""
+        return self._selected() or ("", "")
+
+    def chosen_backup_id(self) -> str:
+        return self.chosen()[1]
 
     def _keep_size(self):
         try:
@@ -1710,14 +1812,15 @@ class RestoreVersionPickerDialog(_NAGODialog):
         super().reject()
 
     def accept(self):
+        if not self._selected():
+            return
         self._stop_worker()
         self._keep_size()
         super().accept()
 
     def _stop_worker(self):
-        w = self._size_worker
-        self._size_worker = None
-        if w is not None:
+        ws, self._size_workers = self._size_workers, []
+        for w in ws:
             try:
                 # Ask it to stop after the preview in flight, then detach. It
                 # used to be waited on for up to 3 s on the UI thread — a
@@ -1726,6 +1829,212 @@ class RestoreVersionPickerDialog(_NAGODialog):
                 w.stop_safely(150)
             except Exception:
                 pass
+
+
+# ── Deleting ludusavi backups (to the Trash) ────────────────────────────────
+# Ludusavi has no delete command. Its own retention does it by dropping the
+# backup's entry from the game folder's mapping.yaml; the next backup then
+# removes any backup-* folder the index no longer names. NAGO does the same,
+# but moves the files to the Trash instead (restorable). mapping.yaml is the
+# block YAML ludusavi writes: each full backup a "  - name:" item under
+# "backups:", its differentials "      - name:" items under "    children:".
+# Anything that doesn't look like that is refused, never guessed at; after the
+# edit ludusavi itself must read the index back, or the edit is undone.
+import re as _re
+
+_MAP_ITEM_RE = _re.compile(r"^( *)- name: *(.*?)\s*$")
+
+
+def ludusavi_backup_folder(root: str, title: str) -> "Path | None":
+    """<root>/<title folder> when it holds a ludusavi index, else None."""
+    if not (root and title):
+        return None
+    p = Path(root) / _ludusavi_sanitize_title(title)
+    return p if (p / "mapping.yaml").is_file() else None
+
+
+def _trash_only(path) -> str:
+    """Move to the desktop Trash with gio. '' on success, else why not — never
+    falls back to a hard delete (unlike _trash_or_delete_path)."""
+    gio = shutil.which("gio")
+    if not gio:
+        return "gio isn't installed, so NAGO can't move files to the Trash"
+    try:
+        r = subprocess.run([gio, "trash", str(path)], capture_output=True,
+                           text=True, timeout=60)
+    except Exception as e:
+        return str(e)
+    return "" if r.returncode == 0 else (r.stderr.strip() or f"gio exit {r.returncode}")
+
+
+def _unquote(v: str) -> str:
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+        v = v[1:-1]
+    return v
+
+
+def _mapping_entries(lines: list) -> "list | None":
+    """The backups in a mapping.yaml, as dicts: name, kind ('full'/'diff'),
+    start/end line (end exclusive), locked, parent (full's index for a diff),
+    children (diff indexes for a full). None when the layout isn't the one
+    ludusavi writes."""
+    try:
+        b0 = next(i for i, l in enumerate(lines) if l.rstrip() == "backups:")
+    except StopIteration:
+        return None
+    entries, cur_full = [], None
+    i = b0 + 1
+    while i < len(lines):
+        l = lines[i]
+        if l.strip() and not l.startswith(" "):
+            break                                   # next top-level key
+        m = _MAP_ITEM_RE.match(l)
+        if m and len(m.group(1)) in (2, 6):
+            ind = len(m.group(1))
+            if ind == 6 and cur_full is None:
+                return None
+            j = i + 1
+            while j < len(lines) and (not lines[j].strip()
+                                      or len(lines[j]) - len(lines[j].lstrip(" ")) > ind):
+                j += 1                              # a full's block includes its children
+            e = {"name": _unquote(m.group(2)), "kind": "full" if ind == 2 else "diff",
+                 "start": i, "end": j, "locked": False, "parent": None, "children": []}
+            # Own "locked: true" only — at the entry's own key indent.
+            key_ind = " " * (ind + 2)
+            for k in range(i + 1, j):
+                if lines[k].startswith(key_ind + "children:"):
+                    break
+                if lines[k].rstrip() == key_ind + "locked: true":
+                    e["locked"] = True
+            if ind == 2:
+                cur_full = len(entries)
+            else:
+                e["parent"] = cur_full
+                entries[cur_full]["children"].append(len(entries))
+            entries.append(e)
+            i = i + 1 if ind == 2 else j
+            continue
+        i += 1
+    return entries if entries else None
+
+
+def backup_delete_plan(root: str, title: str, name: str) -> dict:
+    """What deleting one backup takes: {'error'} or {'names': [the backup and
+    the differentials built on it], 'only': True when nothing would be left
+    in this folder}. Locked backups (or a full one with a locked
+    differential) are refused, like ludusavi's own retention does."""
+    folder = ludusavi_backup_folder(root, title)
+    if folder is None:
+        return {"error": "This backup's folder wasn't found."}
+    try:
+        lines = (folder / "mapping.yaml").read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        return {"error": f"Couldn't read the backup index: {e}"}
+    entries = _mapping_entries(lines)
+    if entries is None:
+        return {"error": "The backup index isn't in a layout NAGO knows, so it "
+                         "won't edit it. Use Delete all, or ludusavi itself."}
+    idx = next((k for k, e in enumerate(entries) if e["name"] == name), None)
+    if idx is None:
+        return {"error": f"Backup {name} isn't in the index."}
+    e = entries[idx]
+    names = [name] + [entries[c]["name"] for c in e["children"]]
+    if e["locked"] or any(entries[c]["locked"] for c in e["children"]):
+        return {"error": "This backup is locked in ludusavi (or one built on it "
+                         "is), so it isn't deleted. Unlock it in ludusavi first."}
+    return {"names": names, "only": len(names) == len(entries), "folder": folder}
+
+
+def delete_backup_version(root: str, title: str, name: str) -> str:
+    """Move one backup (and the differentials built on it) to the Trash and
+    drop it from mapping.yaml. A copy of the index goes to the Trash too.
+    '' on success, else the reason; nothing is changed on failure."""
+    plan = backup_delete_plan(root, title, name)
+    if plan.get("error"):
+        return plan["error"]
+    if plan["only"]:
+        return delete_all_backups([plan["folder"]])
+    folder: Path = plan["folder"]
+    mp = folder / "mapping.yaml"
+    original = mp.read_text(encoding="utf-8")
+    lines = original.splitlines()
+    entries = _mapping_entries(lines)
+    idx = next(k for k, e in enumerate(entries) if e["name"] == name)
+    e = entries[idx]
+    drop = set(range(e["start"], e["end"]))
+    new = [l for k, l in enumerate(lines) if k not in drop]
+    if e["kind"] == "diff":
+        par = entries[e["parent"]]
+        if len(par["children"]) == 1:              # its last differential
+            for k in range(par["start"], par["end"]):
+                if lines[k].rstrip() == "    children:":
+                    pos = k - sum(1 for d in drop if d < k)
+                    new[pos] = "    children: []"
+                    break
+    files = []
+    for n in plan["names"]:
+        if n == ".":
+            # The first, legacy-style backup lives loose in the game folder.
+            files += [p for p in folder.iterdir()
+                      if p.name.startswith("drive-") or p.name.startswith("registry.")]
+        else:
+            p = folder / n
+            if p.exists():
+                files.append(p)
+    keep = folder / f"mapping (before deleting {name}).yaml"
+    try:
+        keep.write_text(original, encoding="utf-8")
+        mp.write_text("\n".join(new) + "\n", encoding="utf-8")
+    except OSError as e:
+        try:
+            mp.write_text(original, encoding="utf-8")
+            keep.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return f"Couldn't update the backup index: {e}"
+
+    def _undo(msg):
+        try:
+            mp.write_text(original, encoding="utf-8")
+            keep.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return msg
+
+    # Ludusavi must still read the index, and without this backup.
+    data, err = _run_ludusavi_json(["backups", "--api", "--path", str(root), title],
+                                   timeout=60, tag="versions:verify")
+    games = (data.get("games") or {}) if isinstance(data, dict) else {}
+    ent = games.get(title) or (next(iter(games.values())) if len(games) == 1 else None)
+    left = {str(b.get("name")) for b in ((ent or {}).get("backups") or []) if isinstance(b, dict)}
+    if not left or set(plan["names"]) & left:
+        return _undo("Ludusavi didn't accept the edited backup index, so nothing "
+                     "was deleted." + (f" ({err})" if err else ""))
+    for k, p in enumerate(files):
+        why = _trash_only(p)
+        if why and k == 0:
+            return _undo(f"Couldn't move {p.name} to the Trash: {why}. Nothing was deleted.")
+        if why:
+            # Part of it is already in the Trash: keep the index edited (the
+            # backup is gone either way); ludusavi removes the leftover
+            # backup-* folder on its next backup.
+            return (f"Couldn't move {p.name} to the Trash: {why}. The backup is "
+                    f"removed from the list; that leftover folder isn't.")
+    _trash_only(keep)
+    _NAGOLog.session(f"[backups] '{title}': moved {', '.join(plan['names'])} to the Trash ({root})")
+    return ""
+
+
+def delete_all_backups(folders: list) -> str:
+    """Move whole ludusavi game folders (index included) to the Trash.
+    '' on success, else the reason."""
+    for f in folders:
+        why = _trash_only(f)
+        if why:
+            return f"Couldn't move {f} to the Trash: {why}"
+        _NAGOLog.session(f"[backups] moved {f} to the Trash")
+    return ""
 
 
 class ManualBackupWorker(_NAGOThread):

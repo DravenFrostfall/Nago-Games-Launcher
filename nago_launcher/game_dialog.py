@@ -17,7 +17,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
@@ -4261,13 +4261,14 @@ class GameDialog(_NAGODialog):
         self._bk_backup_btn.setMinimumWidth(0)
         self._bk_backup_btn.setToolTip(_bk_tip)
         self._bk_backup_btn.clicked.connect(self._on_backup_now)
-        self._bk_restore_btn = QPushButton("  Restore…")
-        self._bk_restore_btn.setIcon(ph_icon("arrows-counter-clockwise", 18))
+        self._bk_restore_btn = QPushButton("  Show backups")
+        self._bk_restore_btn.setIcon(ph_icon("clock", 18))
         self._bk_restore_btn.setIconSize(QSize(18, 18))
         self._bk_restore_btn.setObjectName("secondary")
         self._bk_restore_btn.setStyleSheet(_BK_BTN_CSS)
         self._bk_restore_btn.setMinimumWidth(0)
-        self._bk_restore_btn.setToolTip("Restores save files from the most recent backup.")
+        self._bk_restore_btn.setToolTip("Lists this game's backups: restore one, or move\n"
+                                        "old ones to the Trash.")
         self._bk_restore_btn.clicked.connect(self._on_restore)
         self._bk_edit_paths_btn = QPushButton("  Save paths")
         self._bk_edit_paths_btn.setIcon(ph_icon("folder-simple", 18))
@@ -5376,26 +5377,13 @@ class GameDialog(_NAGODialog):
                 "No backup files were found on disk for this game.")
             return
 
-        if manual_exists and auto_exists:
-            chosen = self._pick_restore_source(
-                last_manual, manual_summary, last_auto, auto_summary
-            )
-            if chosen is None:
-                return
-            self._bk_restore_root = str(LUDUSAVI_MANUAL_BACKUPS if chosen == "manual"
-                                        else LUDUSAVI_AUTO_BACKUPS)
-            # The source picker (manual/auto) is itself a deliberate confirm, so
-            # the downstream single-version prompt is suppressed for this path.
-            self._rs_source_confirmed = True
-        else:
-            source = "manual" if manual_exists else "auto"
-            self._bk_restore_root = str(LUDUSAVI_MANUAL_BACKUPS if source == "manual"
-                                        else LUDUSAVI_AUTO_BACKUPS)
-            # No confirm here anymore. Restore is gated by exactly one dialog:
-            # the version picker when there are 2+ versions, or a single-version
-            # confirm downstream when there aren't. The old Yes/No fired BEFORE
-            # the picker, double-prompting every multi-version restore.
-            self._rs_source_confirmed = False
+        # Both folders (manual and auto) go into one list in the backups
+        # window; there is no separate Manual/Auto picker any more.
+        self._bk_restore_roots = [str(r) for r, ok in
+                                  ((LUDUSAVI_MANUAL_BACKUPS, manual_exists),
+                                   (LUDUSAVI_AUTO_BACKUPS, auto_exists)) if ok]
+        self._bk_restore_root = self._bk_restore_roots[0]
+        self._rs_source_confirmed = False
 
         live_exe = self._current_exe_from_ui()
         if live_exe:
@@ -5422,60 +5410,6 @@ class GameDialog(_NAGODialog):
         self._bk_set_busy(True, "Reading versions...")
         self._on_find_resolved_for_restore([stored_title])
 
-    def _pick_restore_source(self, last_manual: str, manual_summary: str,
-                              last_auto: str, auto_summary: str) -> "str | None":
-        """Show a picker dialog; return 'manual', 'auto', or None (cancelled)."""
-        import datetime as _dt
-
-        def _parse_stamp(s: str):
-            try:
-                d, t = s.split(" ")
-                day, mon, year = d.split("-")
-                h, m = t.split(":")
-                _MONTHS = {"Jan":1,"Feb":2,"Mar":3,"Apr":4,"May":5,"Jun":6,
-                           "Jul":7,"Aug":8,"Sep":9,"Oct":10,"Nov":11,"Dec":12}
-                return _dt.datetime(int(year), _MONTHS[mon], int(day), int(h), int(m))
-            except Exception:
-                return _dt.datetime.min
-
-        suggest_manual = _parse_stamp(last_manual) >= _parse_stamp(last_auto)
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Restore Saves")
-        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
-        lay = QVBoxLayout(dlg)
-        lay.setSpacing(12)
-        lay.setContentsMargins(20, 20, 20, 20)
-
-        lay.addWidget(QLabel(f"<b>Restore saves for <i>{self.game.get('name', '')}</i></b>"))
-        lay.addWidget(QLabel("Choose which backup to restore from:"))
-
-        manual_info = f"{last_manual}  ·  {manual_summary}" if manual_summary else last_manual
-        auto_info   = f"{last_auto}  ·  {auto_summary}"     if auto_summary   else last_auto
-
-        rb_manual = QRadioButton(f"Manual    {manual_info}")
-        rb_auto   = QRadioButton(f"Auto        {auto_info}")
-        rb_manual.setChecked(suggest_manual)
-        rb_auto.setChecked(not suggest_manual)
-
-        lay.addWidget(rb_manual)
-        lay.addWidget(rb_auto)
-
-        btn_row = QHBoxLayout()
-        btn_cancel  = QPushButton("Cancel")
-        btn_restore = QPushButton("Restore")
-        btn_restore.setObjectName("primary")
-        btn_cancel.clicked.connect(dlg.reject)
-        btn_restore.clicked.connect(dlg.accept)
-        btn_row.addStretch()
-        btn_row.addWidget(btn_cancel)
-        btn_row.addWidget(btn_restore)
-        lay.addLayout(btn_row)
-
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return None
-        return "manual" if rb_manual.isChecked() else "auto"
-
     def _on_find_resolved_for_restore(self, titles: list):
         # Restore every verified title (mirrors backup). Sequential queue.
         if not titles:
@@ -5495,19 +5429,38 @@ class GameDialog(_NAGODialog):
         # versions we show the picker; with 0/1 we restore latest as before.
         # The list call may fail (e.g. `backups --path` unsupported) → degrade
         # to the prior latest-restore behavior, never a broken picker.
-        root = getattr(self, "_bk_restore_root", "")
+        # Every backup folder that has this title (manual and/or auto), one
+        # after the other, into one list tagged with its folder.
+        self._rs_list_roots = list(getattr(self, "_bk_restore_roots", None)
+                                   or [getattr(self, "_bk_restore_root", "")])
+        self._rs_list_acc = []
+        self._rs_list_next()
+
+    def _rs_list_next(self):
+        title = getattr(self, "_rs_current_title", "")
+        if not self._rs_list_roots:
+            vs = sorted(self._rs_list_acc,
+                        key=lambda v: v["when"].timestamp() if v.get("when") else 0.0,
+                        reverse=True)
+            self._on_restore_versions_listed(vs)
+            return
+        root = self._rs_list_roots.pop(0)
+
+        def _got(versions, root=root):
+            self._rs_list_acc += [dict(v, root=root) for v in versions]
+            self._rs_list_next()
         # The backup card already ran this exact query to render its count
         # label. Reuse that result rather than spawning an identical ~600ms
-        # subprocess. Cache is cleared on every backup, so a stale list can't
-        # survive a change to the backup set.
+        # subprocess. Cache is cleared on every backup or delete, so a stale
+        # list can't survive a change to the backup set.
         _cached = getattr(self, "_bk_versions", {}).get((title, root))
         if _cached is not None:
-            self._on_restore_versions_listed(list(_cached))
+            _got(list(_cached))
             return
         self._bk_set_busy(True, "Reading versions...")
         self._rs_list_worker = LudusaviBackupsListWorker(title, root)
-        self._rs_list_worker.listed.connect(self._on_restore_versions_listed)
-        self._rs_list_worker.failed.connect(lambda _m: self._rs_proceed(""))
+        self._rs_list_worker.listed.connect(_got)
+        self._rs_list_worker.failed.connect(lambda _m: _got([]))
         self._rs_list_worker.finished.connect(self._rs_list_worker.deleteLater)
         self._rs_list_worker.start()
 
@@ -5543,21 +5496,35 @@ class GameDialog(_NAGODialog):
         self._rs_probe_ctx = dict(ctx) if ctx else {}
         versions = getattr(self, "_rs_versions", [])
         title    = getattr(self, "_rs_current_title", "")
-        if len(versions) >= 2:
-            root = getattr(self, "_bk_restore_root", "")
+        if versions:
+            # Always the backups window, one backup or many: restoring from
+            # it is the confirm, and it can be opened just to look or delete.
+            _probe_root = getattr(self, "_bk_restore_root", "")
             dlg = RestoreVersionPickerDialog(
-                self, self.game.get("name", ""), title, root, versions,
+                self, self.game.get("name", ""), title, versions,
                 overwrite_count=n_overwrite,
+                root_labels={str(LUDUSAVI_MANUAL_BACKUPS): "Manual",
+                             str(LUDUSAVI_AUTO_BACKUPS): "Auto"},
             )
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                # Cancelled this title — skip it and continue the batch.
+            _ok = dlg.exec() == QDialog.DialogCode.Accepted
+            if dlg.deleted_any:
+                self._bk_versions = {}
+                self._bk_list_key = None
+                self._refresh_backup_card()
+            if not _ok:
+                # Closed — skip this title and continue the batch.
                 self._restore_next_in_queue()
                 return
-            self._rs_proceed(dlg.chosen_backup_id())
+            root, backup_id = dlg.chosen()
+            self._bk_restore_root = root
+            # The probe's plan and "latest" only hold for its own folder.
+            self._rs_versions = [v for v in versions if v.get("root") == root]
+            if root != _probe_root:
+                self._rs_probe_ctx = {}
+            self._rs_proceed(backup_id)
             return
-        # 0 or 1 version → no picker. This is the ONLY place the overwrite is
-        # confirmed for those cases, unless the source picker already confirmed
-        # it (both-roots path). Restores the latest as before.
+        # The list couldn't be read → no window. This is the ONLY place the
+        # overwrite is confirmed for that case. Restores the latest.
         if n_overwrite == 0:
             # Probe resolved files and none of them exist at the target — there
             # is nothing to warn about, so don't interrupt.
