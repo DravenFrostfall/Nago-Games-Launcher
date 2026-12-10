@@ -23,6 +23,7 @@ from .menus import NAGOEditMenuFilter
 from .prefix import _since_launch_ms
 from .display import invalidate_display_probe
 from .main_window import MainWindow
+from . import terminal_capture
 
 
 # Quit-path refcount pin: _run_app() parks (app, win) here so QApplication is
@@ -119,6 +120,9 @@ def _acquire_instance_lock() -> socket.socket:
 def main():
     # Single-instance check — exits here if another instance is running
     _srv = _acquire_instance_lock()
+    # From here everything printed also goes to the logs drawer's Terminal
+    # tab (after the lock, so a second instance's message stays plain).
+    terminal_capture.start()
 
     # Force Fusion style BEFORE QApplication so file dialogs inherit dark palette
     os.environ.setdefault("QT_QPA_PLATFORMTHEME", "")
@@ -160,6 +164,13 @@ def main():
     # when the process exits.
     try:
         _srv.close()
+    except Exception:
+        pass
+    # os._exit skips Python's flush: pass the last lines on to the terminal.
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        terminal_capture.pump()
     except Exception:
         pass
     os._exit(_exit_code)

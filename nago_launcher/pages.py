@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
 
 from .common import _home_short, _human_size
 from .logs import _NAGOLog
+from . import terminal_capture
 from .db import db_con, format_playtime
 from .theme import _t
 from .icons import ph_icon
@@ -601,18 +602,24 @@ class HistoryPage(QWidget):
         self.refresh()
 
 class LogsPage(QWidget):
-    """Read-only log viewer, three tabs:
+    """Read-only log viewer, four tabs:
       NAGO   — the session log.
       Game   — the last launch: its record, comet's lines (GOG games with
                comet), then the game's own output, followed live.
       Proton — Winetricks and Run in Prefix runs, in order, each under its
                banner.
+      Terminal — everything NAGO's process writes to stdout/stderr, the
+               same as starting it from a terminal (terminal_capture.py).
     (Was six tabs: Session, Last Launch, Game Log, Winetricks, Run in Prefix,
     comet — the halves of one launch, and tool output in three places.)"""
 
     TAB_SESSION = 0
     TAB_GAME    = 1
     TAB_PROTON  = 2
+    TAB_TERMINAL = 3
+    _TERMINAL_EMPTY = "(nothing printed yet)"
+    _TERMINAL_OFF = ("(terminal capture is off: NAGO_NO_CAPTURE is set, or "
+                     "logs/terminal.log couldn't be opened)")
     _PROTON_EMPTY = "(no Winetricks or Run in Prefix run yet)"
 
     def __init__(self, parent=None):
@@ -662,6 +669,15 @@ class LogsPage(QWidget):
         self._tabs.addTab(self._game_edit, "Game")
         self._proton_edit = self._make_text_edit()
         self._tabs.addTab(self._proton_edit, "Proton")
+        self._terminal_edit = self._make_text_edit()
+        # Monospace like a terminal; old lines drop off past the cap so a
+        # chatty driver can't slow the view down.
+        self._terminal_edit.setStyleSheet(
+            "font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 12px;")
+        self._terminal_edit.document().setMaximumBlockCount(5000)
+        self._terminal_edit.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self._tabs.addTab(self._terminal_edit, "Terminal")
+        terminal_capture.bridge.text_ready.connect(self._append_terminal)
 
         self._tabs.currentChanged.connect(self._on_tab_changed)
         # Initial state — Session tab is active, clear not applicable
@@ -839,6 +855,29 @@ class LogsPage(QWidget):
             self._proton_edit.setPlainText(_NAGOLog.proton_text())
             sb = self._proton_edit.verticalScrollBar()
             sb.setValue(sb.maximum())
+        elif idx == self.TAB_TERMINAL:
+            self._terminal_edit.setPlainText(
+                terminal_capture.text() or (self._TERMINAL_EMPTY if terminal_capture.active()
+                                            else self._TERMINAL_OFF))
+            sb = self._terminal_edit.verticalScrollBar()
+            sb.setValue(sb.maximum())
+
+    def _append_terminal(self, chunk: str):
+        """New terminal output, live — only while the tab is on screen; it
+        is rebuilt from the buffer when you switch to it."""
+        if self._tabs.currentIndex() != self.TAB_TERMINAL or not self.isVisible():
+            return
+        edit = self._terminal_edit
+        if edit.document().blockCount() <= 1 and edit.toPlainText() in (
+                self._TERMINAL_EMPTY, self._TERMINAL_OFF):
+            edit.clear()
+        sb = edit.verticalScrollBar()
+        at_bottom = sb.value() >= sb.maximum() - 4
+        cur = edit.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        cur.insertText(chunk)
+        if at_bottom:
+            sb.setValue(sb.maximum())
 
     def _append_proton(self, line: str):
         """One Winetricks or Run in Prefix line, live, on the Proton tab."""
@@ -862,6 +901,8 @@ class LogsPage(QWidget):
             text = _NAGOLog.session_text()
         elif idx == self.TAB_PROTON:
             text = _NAGOLog.proton_text()
+        elif idx == self.TAB_TERMINAL:
+            text = terminal_capture.text()
         else:
             text = self._game_edit.toPlainText()    # record + comet + output, one paste
         QApplication.clipboard().setText(text)
@@ -877,3 +918,7 @@ class LogsPage(QWidget):
         elif idx == self.TAB_PROTON:
             _NAGOLog.clear_proton()
             self._proton_edit.setPlainText(_NAGOLog.proton_text())
+        elif idx == self.TAB_TERMINAL:
+            # The view and its buffer; logs/terminal.log keeps everything.
+            terminal_capture.clear()
+            self._terminal_edit.setPlainText(self._TERMINAL_EMPTY)
