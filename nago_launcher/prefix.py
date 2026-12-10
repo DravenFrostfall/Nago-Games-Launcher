@@ -840,6 +840,23 @@ def parse_dll_overrides(value: str) -> tuple:
     return names, problems
 
 
+def no_wine_menu_entries(env: dict) -> None:
+    """Stop Wine adding entries to your Linux app menu.
+
+    Wine's winemenubuilder copies every Start-menu shortcut and file type a
+    Windows program registers into ~/.local/share/applications (and mime,
+    icons), pointing at NAGO's prefix. They clutter the menu, take over file
+    types (.chm, .reg, ...) and go stale when the prefix is deleted.
+    Disabled with an empty-mode override, added to the WINEDLLOVERRIDES
+    already in env. A winemenubuilder entry you set yourself is left alone
+    (Rule 12). Call after your env vars are applied."""
+    wdo = (env.get("WINEDLLOVERRIDES") or "").strip()
+    names, _ = parse_dll_overrides(wdo)
+    if names & {"winemenubuilder", "winemenubuilder.exe"}:
+        return
+    env["WINEDLLOVERRIDES"] = ";".join(g for g in (wdo.strip(";"), "winemenubuilder.exe=") if g)
+
+
 def add_dll_overrides(raw: str, dlls) -> str:
     """Add `dlls` as native-then-builtin to the WINEDLLOVERRIDES in an env
     field's text: into the value's first n,b group if it has one

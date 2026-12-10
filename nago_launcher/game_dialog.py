@@ -44,7 +44,8 @@ from .prefix import (
     derive_prefix_path, find_proxy_dlls, find_umu_run, game_bin_folders,
     get_prefixes_root, host_locale_available, is_wine_prefix,
     mangohud_add_no_display, mangohud_fps_cycle, mangohud_uncapped_config,
-    merge_mangohud_fps_limit, nago_fps_cycle, name_from_path, parse_dll_overrides,
+    merge_mangohud_fps_limit, nago_fps_cycle, name_from_path, no_wine_menu_entries,
+    parse_dll_overrides,
     PREFIX_ID_SEP, prepare_prefix_for_run, resolve_prefix, slugify,
 )
 from .display import _gamescope_resolution
@@ -7441,6 +7442,7 @@ class GameDialog(_NAGODialog):
                 # Filtered: a user WINEPREFIX/PROTONPATH here would point the
                 # tool at a prefix NAGO isn't tracking. See apply_user_env().
                 apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
+            no_wine_menu_entries(env)
             return env, _sw["wine"], ""
 
         umu_bin = find_umu_run()
@@ -7483,6 +7485,7 @@ class GameDialog(_NAGODialog):
             # Filtered — see apply_user_env(). WINEPREFIX/PROTONPATH here would
             # send winetricks/winecfg at a different prefix than NAGO tracks.
             apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
+        no_wine_menu_entries(env)
 
         return env, umu_bin, ""
 
@@ -7901,6 +7904,7 @@ class GameDialog(_NAGODialog):
             # Filtered — see apply_user_env(). An installer must run in the
             # prefix NAGO pinned, not one a stray env var redirects it to.
             apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
+        no_wine_menu_entries(env)
 
         # ── Installer options ─────────────────────────────────────────────────
         _inst_scale = (self._inst_scale_cb is not None and

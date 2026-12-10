@@ -39,7 +39,7 @@ from .prefix import (
     apply_user_env, find_umu_run, host_locale_available, log_locked_folders,
     mangohud_add_launcher_blacklist, mangohud_add_no_display, mangohud_fps_cycle,
     MANGOHUD_FPS_CYCLE_EXTRA, mangohud_uncapped_config, merge_mangohud_fps_limit,
-    nago_fps_cycle, NAGO_MANAGED_ENV, parse_dll_overrides, parse_env_lines,
+    nago_fps_cycle, NAGO_MANAGED_ENV, no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
     prefix_location_error, resolve_prefix,
 )
 from .proton import find_system_wine, resolve_proton_value
@@ -562,6 +562,8 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
             _optiscaler_proton(plan, dll, why)
         elif env.get("WINEPREFIX"):
             _optiscaler_nago(plan, dll)
+    if plan.pfx:            # Proton or System Wine ran it
+        no_wine_menu_entries(env)
     _report_env(plan)
 
 

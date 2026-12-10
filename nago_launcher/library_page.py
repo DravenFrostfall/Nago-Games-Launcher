@@ -37,6 +37,7 @@ from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothS
 from .prefix import (
     _norm_prefix_path, _set_pdeathsig_sigterm, _trash_or_delete_path,
     apply_user_env, derive_prefix_path, find_prefix_references, find_umu_run,
+    no_wine_menu_entries,
     prepare_prefix_for_run, resolve_prefix, slugify,
 )
 from .optiscaler import optiscaler_forget_game, optiscaler_sweep_stale
@@ -3343,6 +3344,7 @@ class LibraryPage(QWidget):
                 self.status_message.emit(
                     f"Ignored {len(_blocked)} reserved env var(s): {', '.join(_blocked)}"
                 )
+        no_wine_menu_entries(env)
 
         cwd = str(Path(exe_path).parent)
         worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd,
