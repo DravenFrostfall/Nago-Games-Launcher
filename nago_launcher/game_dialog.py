@@ -4105,8 +4105,7 @@ class GameDialog(_NAGODialog):
             tips.BK_AUTO
         )
         self._bk_auto_cb.setSwitch("")
-        _cb_row.addWidget(self._bk_auto_cb, 1, Qt.AlignmentFlag.AlignVCenter)
-        v.addLayout(_cb_row)
+        v.addLayout(_cb_row)     # Save paths joins this row below, once built
         _bk_sep = _HairLine()
         _bk_sep.setFrameShape(QFrame.Shape.HLine)
         _bk_sep.setObjectName("dialogSepFlush")
@@ -4152,17 +4151,20 @@ class GameDialog(_NAGODialog):
         # setChecked above, so it never fires during construction. The manifest-
         # miss auto-disable rides the same toggled signal.
         self._bk_use_ludusavi_cb.toggled.connect(lambda _: self._refresh_backup_card())
-        # Save paths (sets up where saves are) on the left edge; Back up and
-        # Restore (act on them) on the right, so the two jobs read apart.
-        # All three one width: the widest label's own.
+        # One row per topic. Top: where saves come from, with Save paths
+        # beside Custom paths, the mode it sets up (greyed out under
+        # Ludusavi, which reads right next to that choice). Bottom: backing
+        # up: Back up and Show backups on the left, Back up on exit on the
+        # right. All three buttons one width: the widest label's own.
         _bw = max(b.sizeHint().width() for b in
                   (self._bk_backup_btn, self._bk_restore_btn, self._bk_edit_paths_btn))
         for _b in (self._bk_backup_btn, self._bk_restore_btn, self._bk_edit_paths_btn):
             _b.setFixedWidth(_bw)
-        btn_row.addWidget(self._bk_edit_paths_btn)
-        btn_row.addStretch(1)
+        _cb_row.addWidget(self._bk_edit_paths_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         btn_row.addWidget(self._bk_backup_btn)
         btn_row.addWidget(self._bk_restore_btn)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self._bk_auto_cb, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(btn_row)
 
         # Title-match picker (hidden until needed)
