@@ -1118,3 +1118,14 @@ class _ElideLabel(QLabel):
             super().setText(shown)
         if self._tip:
             self.setToolTip(self._full if shown != self._full else "")
+
+
+class LeftDoubleClickList(QListWidget):
+    """QListWidget whose double-click acts only for the left button. Qt emits
+    itemDoubleClicked for any button, so a right double-click used to
+    act like a left one (restored a backup, picked an exe)."""
+    def mouseDoubleClickEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)

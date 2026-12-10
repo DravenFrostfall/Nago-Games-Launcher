@@ -21,10 +21,10 @@ from .common import (
     LUDUSAVI_BIN, LUDUSAVI_CONFIG_DIR, NAGO_MANUAL_BACKUPS, VERSION,
 )
 from .logs import _NAGOLog
-from .db import db_con, load_config, save_config
+from .db import db_con, load_config, merge_save_config, save_config
 from .theme import _t
 from .icons import ph_icon
-from .widgets_base import _NAGODialog, NAGOMessageBox
+from .widgets_base import _NAGODialog, LeftDoubleClickList, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
 from .prefix import _current_prefix_base
 from .threads import _NAGOThread
@@ -1571,7 +1571,7 @@ class RestoreVersionPickerDialog(_NAGODialog):
         sub.setWordWrap(True)
         lay.addWidget(sub)
 
-        self._list = QListWidget()
+        self._list = LeftDoubleClickList()
         self._list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._list.setSizePolicy(QSizePolicy.Policy.Expanding,
                                  QSizePolicy.Policy.Expanding)
@@ -1600,16 +1600,22 @@ class RestoreVersionPickerDialog(_NAGODialog):
         btn_row.addWidget(btn_restore)
         lay.addLayout(btn_row)
 
-        # Default size fits ~8 rows; the list expands to fill on resize. The
-        # dialog is resizable via the bottom-right grip, so a long version list
-        # scrolls and the window can be grown to see more at once.
-        rows   = max(3, min(len(self._versions), 8))
+        # One fixed default size, then whatever you last resized it to
+        # (config "restore_picker_size"). It used to size itself from the
+        # number of versions, so it opened at a different height every time
+        # and never kept a size you chose.
         row_h  = self._list.sizeHintForRow(0)
         if row_h <= 0:
             row_h = 28
         self._list.setMinimumHeight(2 * row_h + 10)
-        _chrome_h = 190 + self._SHADOW * 2   # header + subtitle + buttons + margins
-        self.resize(560 + self._SHADOW * 2, _chrome_h + rows * row_h)
+        _w, _h = 560 + self._SHADOW * 2, 190 + self._SHADOW * 2 + 8 * row_h
+        try:
+            _saved = load_config().get("restore_picker_size") or []
+            if len(_saved) == 2:
+                _w, _h = max(_min_w, int(_saved[0])), max(_min_h, int(_saved[1]))
+        except Exception:
+            pass
+        self.resize(_w, _h)
 
         # Bottom-right resize handle. Same primitive as ManualPathsDialog; on
         # Wayland (Qt6) QSizeGrip routes through startSystemResize.
@@ -1692,12 +1698,20 @@ class RestoreVersionPickerDialog(_NAGODialog):
             return ""
         return str(it.data(Qt.ItemDataRole.UserRole) or "")
 
+    def _keep_size(self):
+        try:
+            merge_save_config({"restore_picker_size": [self.width(), self.height()]})
+        except Exception:
+            pass
+
     def reject(self):
         self._stop_worker()
+        self._keep_size()
         super().reject()
 
     def accept(self):
         self._stop_worker()
+        self._keep_size()
         super().accept()
 
     def _stop_worker(self):

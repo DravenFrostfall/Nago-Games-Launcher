@@ -6,14 +6,14 @@ from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget, QPushButton,
+    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QPushButton,
     QSizeGrip, QVBoxLayout,
 )
 
 from .logs import _NAGOLog
 from .db import load_config, merge_save_config
 from .icons import ph_icon
-from .widgets_base import _NAGODialog, NAGOCheckBox
+from .widgets_base import _NAGODialog, LeftDoubleClickList, NAGOCheckBox
 
 
 def _format_last_played(last_played: str, exact: bool = False) -> str:
@@ -527,7 +527,7 @@ class _InstalledExePicker(_NAGODialog):
         lbl.setWordWrap(True)
         layout.addWidget(lbl)
 
-        self._list = QListWidget()
+        self._list = LeftDoubleClickList()
         self._list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._list.itemDoubleClicked.connect(lambda *_: self._accept())
         layout.addWidget(self._list)
