@@ -1761,7 +1761,7 @@ class GameDialog(_NAGODialog):
 
         self._vn_jp_locale_cb = NAGOCheckBox("Japanese locale")
         self._vn_jp_locale_cb.setChecked(_jp_active)
-        self._vn_jp_locale_cb.setToolTip("Appends LANG=ja_JP.UTF-8  HOST_LC_ALL=ja_JP.UTF-8  LANGUAGE=ja_JP\nto environment at launch")
+        self._vn_jp_locale_cb.setToolTip("Appends LANG=ja_JP.UTF-8  HOST_LC_ALL=ja_JP.UTF-8  LANGUAGE=ja_JP\nto environment at launch, and to Run in prefix (as set here, saved or not)")
 
         # The "*" legacy marker was removed 02-09-2026. It was added on the
         # strength of Valve's proton_11.0 README (which does list
@@ -8046,9 +8046,16 @@ class GameDialog(_NAGODialog):
         _inst_jp    = (self._inst_jp_locale_cb is not None and
                        self._inst_jp_locale_cb.isChecked() and
                        self._exe_browse_is_install_mode())
+        # Edit → Proton's Japanese locale switch counts too, live (as it is
+        # now, saved or not): Run in prefix then starts the exe the way a
+        # launch would, e.g. a JP patcher or config tool for that game.
+        if getattr(self, "_vn_jp_locale_cb", None) is not None and \
+                self._vn_jp_locale_cb.isChecked():
+            _inst_jp = True
 
         _pre_lines: list = []   # logged under this run's banner, below
         if _inst_jp:
+            _pre_lines.append("[run-in-prefix] Japanese locale on (LANG=ja_JP.UTF-8)")
             # Same variables as a launch. Proton throws LC_ALL away unless
             # HOST_LC_ALL is set (it copies HOST_LC_ALL into LC_ALL), so the
             # old LC_ALL-only installer env never fully reached Wine. System

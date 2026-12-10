@@ -4323,6 +4323,15 @@ class LibraryPage(QWidget):
             env["PROTON_VERB"] = "runinprefix"
             _NAGOLog.launch(f"[run-in-prefix] prefix in use by {', '.join(_busy_with)} "
                             f"— PROTON_VERB=runinprefix")
+        if game.get("vn_jp_locale"):
+            # The game's Japanese locale switch (saved): same variables as a
+            # launch. Proton only passes LC_ALL on via HOST_LC_ALL.
+            env["LANG"], env["LANGUAGE"] = "ja_JP.UTF-8", "ja_JP"
+            if _runner["native_wine"]:
+                env["LC_ALL"] = "ja_JP.UTF-8"
+            else:
+                env["HOST_LC_ALL"] = "ja_JP.UTF-8"
+            _NAGOLog.launch("[run-in-prefix] Japanese locale on (LANG=ja_JP.UTF-8)")
         raw_env = (game.get("env_vars") or "").strip()
         if raw_env:
             # Filtered — see apply_user_env(). This was the reported bypass:
