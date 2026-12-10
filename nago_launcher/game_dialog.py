@@ -1944,8 +1944,9 @@ class GameDialog(_NAGODialog):
         # Availability greying + shadow check. Deferred like the FSR scan: both
         # read self.game/exe_path, and _on_type_change fires during Edit init
         # and would otherwise race this.
-        if self.game:
-            QTimer.singleShot(0, self._refresh_opti_dll_states)
+        # Always, Add included: it's also what greys the picker, OptiPatcher
+        # and the ini buttons while OptiScaler is off.
+        QTimer.singleShot(0, self._refresh_opti_dll_states)
 
         # ── rt-upscaler (not for Steam or tools) ──────────────────────────
         _upscale_enabled = bool(self.game.get("upscale_enabled", 0) if self.game else 0)
@@ -3434,6 +3435,14 @@ class GameDialog(_NAGODialog):
                     self._install_dir_input.textChanged.connect(_dh._rescan)
                 self._opti_cb.toggled.connect(_dh._sync)
                 self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
+                # A different exe is a different game folder: re-check what
+                # OptiScaler would find there (blocker, the game's own ASI
+                # loader) — the warning and subtitle on the Display tab.
+                _ore = lambda *_a: self._refresh_opti_dll_states()
+                self._active_exe_input().textChanged.connect(_ore)
+                if cur == "gog":
+                    self.gog_exe_input.textChanged.connect(_ore)
+                    self.gog_combo.currentIndexChanged.connect(_ore)
                 v.addWidget(_dh)
             # Footer, pinned to the card's bottom (the stretch goes above it):
             # GOG online, then the shader cache — each behind a separator, so

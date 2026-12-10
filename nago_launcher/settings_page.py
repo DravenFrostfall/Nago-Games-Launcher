@@ -1058,7 +1058,7 @@ class SettingsPage(QWidget):
         self._opti_install_btn.setIcon(ph_icon("upload-simple", 20))
         self._opti_install_btn.setToolTip("Install OptiScaler")
         self._opti_install_btn.clicked.connect(self._on_opti_btn)
-        # Who runs OptiScaler. Saved at once (like an install), not on Save.
+        # Who runs OptiScaler. Saved with Save (Cancel leaves it as it was).
         self._opti_mgr_combo = NAGOComboBox()
         self._opti_mgr_combo.setObjectName("dlgCombo")
         self._opti_mgr_combo.addItem("By NAGO", userData="nago")
@@ -1074,9 +1074,6 @@ class SettingsPage(QWidget):
             "for every program in the prefix, launchers included; dxgi, d3d12,\n"
             "dbghelp or winmm only.\n"
             "Set to NAGO but not installed: games fall back to Proton's.")
-        self._opti_mgr_combo.currentIndexChanged.connect(
-            lambda _i: merge_save_config(
-                {"optiscaler_manager": self._opti_mgr_combo.currentData() or "nago"}))
         self._refresh_opti_status()
         self._patcher_ver_pill = _pill_lbl(width=110)
         self._patcher_install_btn = QPushButton()
@@ -2020,6 +2017,7 @@ class SettingsPage(QWidget):
             "per_game_shader_cache": self._pg_shader_cache_chk.isChecked(),
             "comet_username":   self.comet_username_input.text().strip(),
             "nwjs_path":        self._nwjs_path_for_save(),
+            "optiscaler_manager": self._opti_mgr_combo.currentData() or "nago",
         }
         self.config = merge_save_config(owned)
         self._last_save_ok = True
