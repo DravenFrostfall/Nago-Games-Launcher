@@ -120,8 +120,8 @@ def _acquire_instance_lock() -> socket.socket:
 def main():
     # Single-instance check — exits here if another instance is running
     _srv = _acquire_instance_lock()
-    # From here everything printed also goes to the logs drawer's Terminal
-    # tab (after the lock, so a second instance's message stays plain).
+    # From here what NAGO prints also goes to the logs drawer's Terminal tab
+    # (after the lock, so a second instance's message stays plain).
     terminal_capture.start()
 
     # Force Fusion style BEFORE QApplication so file dialogs inherit dark palette
@@ -166,7 +166,7 @@ def main():
         _srv.close()
     except Exception:
         pass
-    # os._exit skips Python's flush: pass the last lines on to the terminal.
+    # os._exit skips Python's own flush.
     try:
         sys.stdout.flush()
         sys.stderr.flush()
