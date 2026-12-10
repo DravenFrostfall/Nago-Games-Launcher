@@ -3206,29 +3206,12 @@ class GameDialog(_NAGODialog):
                 v.addWidget(_pair)
                 v.addWidget(self._v2_sep())     # MangoHud + its cap read as their own row
                 v.addWidget(self._v2_row(self._mangohud_cb, self._fps_limit_combo))
-            v.addStretch(1)
-            _add("display", "monitor", "Display", pg)
-
-            # ── Upscaling ───────────────────────────────────────────────────
-            # Its own tab since OptiScaler grew a loader, OptiPatcher and ini
-            # buttons: on one page with HDR/Gamescope/MangoHud it was a wall
-            # of switches. Sub-options only show while their switch is on.
-            # Top: what the game itself ships (_run_fsr_scan) — the thing you
-            # look at before choosing what to swap it for.
-            pg, v = self._v2_page()
-            v.setSpacing(14)
-            self._fsr_detect_lbl.setWordWrap(True)
-            # Shown from the start for games that get a scan, so the dialog
-            # sizes itself with the line in place.
-            if (self.game and self.game.get("id") and
-                    (self.game.get("game_type") or "").lower() in ("proton", "gog", "steam")):
-                self._fsr_detect_lbl.setTextFormat(Qt.TextFormat.RichText)
-                self._fsr_detect_lbl.setStyleSheet("font-size: 13px;")
-                self._fsr_detect_lbl.setText(
-                    f'<span style="color:{_t("#71717a", "#a1a1aa")};">Checking game files…</span>')
-                self._fsr_detect_lbl.setVisible(True)
-            v.addWidget(self._v2_take(self._fsr_detect_lbl))
             v.addWidget(self._v2_sep())
+            _uh = QHBoxLayout()
+            _uh.setContentsMargins(0, 0, 0, 0)
+            _uh.addWidget(self._v2_sub("Upscaling"))
+            _uh.addStretch(1)
+            v.addLayout(_uh)
             if is_steam:
                 self._st_fsr4_sw = NAGOCheckBox()
                 self._st_fsr4_sw.setSwitch("Swaps FSR 3.1 for FSR 4", label="FSR4 upgrade")
@@ -3255,38 +3238,23 @@ class GameDialog(_NAGODialog):
                     # OptiPatcher and FSR4 share the next, half each (as HDR
                     # and Gamescope do) — two rows, so no scrollbar.
                     v.addWidget(self._v2_row(self._opti_cb, self._opti_dll_combo))
-                    # OptiScaler's own options, indented under it, only while
-                    # it is on: OptiPatcher, and the game's ini.
+                    # OptiScaler's own options, indented under it and shown
+                    # only while it is on: OptiPatcher, and the game's ini.
+                    # Off, the section is just its switches.
                     self._opti_patcher_cb.setSwitch("Unlocks DLSS inputs without spoofing",
                                                     label="OptiPatcher")
                     self._opti_sub = QWidget()
-                    _osv = QVBoxLayout(self._opti_sub)
-                    _osv.setContentsMargins(52, 0, 0, 0)
-                    _osv.setSpacing(10)
-                    _osv.addWidget(self._v2_solo(self._opti_patcher_cb))
-                    _oini = QHBoxLayout()
-                    _oini.setContentsMargins(0, 0, 0, 0)
-                    _oini.setSpacing(8)
-                    _oil = QLabel("Settings file")
-                    _oil.setObjectName("fieldHint")
-                    _oini.addWidget(_oil)
-                    _oini.addStretch(1)
-                    for _b, _ic, _tx in ((self._opti_ini_edit_btn, "note-pencil", "Edit"),
-                                         (self._opti_ini_reset_btn, "arrows-counter-clockwise",
-                                          "Reset")):
-                        self._v2_take(_b)
-                        _b.setText(f" {_tx}")
-                        _b.setIcon(ph_icon(_ic, 18))
-                        _b.setMinimumWidth(0)
-                        _b.setMaximumWidth(16777215)
-                        _b.setFixedHeight(32)
-                        _oini.addWidget(_b)
-                    _osv.addLayout(_oini)
-                    _osv.addWidget(self._v2_take(self._opti_warn_lbl))
+                    _osh = QHBoxLayout(self._opti_sub)
+                    _osh.setContentsMargins(52, 0, 0, 0)
+                    _osh.setSpacing(8)
+                    _osh.addWidget(self._v2_take(self._opti_patcher_cb), 1,
+                                   Qt.AlignmentFlag.AlignVCenter)
+                    for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
+                        _osh.addWidget(self._v2_take(_b), 0, Qt.AlignmentFlag.AlignVCenter)
                     v.addWidget(self._opti_sub)
                     self._opti_sub.setVisible(self._opti_cb.isChecked())
                     self._opti_cb.toggled.connect(self._opti_sub.setVisible)
-                    v.addWidget(self._v2_sep())
+                    v.addWidget(self._v2_take(self._opti_warn_lbl))
                     v.addWidget(self._v2_solo(self._fsr4_cb))
                 # Works on Wayland sessions too: the launch path forces the game
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the
@@ -3383,8 +3351,32 @@ class GameDialog(_NAGODialog):
                     rc.setVisible(on)
                 _rt_vis(self._upscale_cb.isChecked())
                 self._upscale_cb.toggled.connect(_rt_vis)
-            v.addStretch(1)
-            _add("upscale", "sparkle", "Upscaling", pg)
+            # What the game ships (_run_fsr_scan): pinned to the bottom of the
+            # card, on the switches' left edge; wraps instead of widening the
+            # dialog. Steam entries included. The stretch and the label share
+            # one container so the page's 12 px row spacing isn't added above
+            # the label — the Steam card (shorter, the command box sits below
+            # it) has only ~19 px of slack and would otherwise scroll.
+            self._fsr_detect_lbl.setWordWrap(True)
+            # Show a placeholder from the start for games that get a scan, so
+            # the dialog sizes itself with the line in place. The scan result
+            # arrives after the dialog has picked its height; a line that only
+            # appeared then pushed the Steam card into scrolling.
+            if (self.game and self.game.get("id") and
+                    (self.game.get("game_type") or "").lower() in ("proton", "gog", "steam")):
+                self._fsr_detect_lbl.setTextFormat(Qt.TextFormat.RichText)
+                self._fsr_detect_lbl.setStyleSheet("font-size: 13px;")
+                self._fsr_detect_lbl.setText(
+                    f'<span style="color:{_t("#71717a", "#a1a1aa")};">Checking game files…</span>')
+                self._fsr_detect_lbl.setVisible(True)
+            _tail = QWidget()
+            _tl = QVBoxLayout(_tail)
+            _tl.setContentsMargins(0, 0, 0, 0)
+            _tl.setSpacing(0)
+            _tl.addStretch(1)
+            _tl.addWidget(self._v2_take(self._fsr_detect_lbl))
+            v.addWidget(_tail, 1)
+            _add("display", "monitor", "Display", pg)
 
         # ── Launch ──────────────────────────────────────────────────────────
         pg, v = self._v2_page()
@@ -3521,7 +3513,7 @@ class GameDialog(_NAGODialog):
             _bf.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
             v.addWidget(_bf)
             v.addStretch(1)
-            _add("backup", "floppy-disk", "Saves", pg)
+            _add("backup", "floppy-disk", "Save backups", pg)
 
         # ── Steam: the generated line, always in view above the footer ──────
         if is_steam:
@@ -3694,6 +3686,10 @@ class GameDialog(_NAGODialog):
                     parts.append(f"{_sfps} FPS" if _sfps else "MangoHud")
                 elif _sfps:
                     parts.append(f"{_sfps} FPS")
+                if self._st_fsr4_combo.currentData():
+                    parts.append("FSR4")
+                if self._st_opti_combo.currentData():
+                    parts.append("OptiScaler")
             else:
                 if on("_gamescope_cb"):
                     parts.append("Gamescope")
@@ -3702,22 +3698,13 @@ class GameDialog(_NAGODialog):
                     parts.append(f"{_fps} FPS" if _fps else "MangoHud")
                 elif _fps and self._fps_limit_combo.isEnabled():
                     parts.append(f"{_fps} FPS")
-            nav["display"].setStatus(" · ".join(parts) if parts else "Defaults")
-        if "upscale" in nav:
-            parts = []
-            if kind == "steam":
-                if self._st_opti_combo.currentData():
-                    parts.append("OptiScaler")
-                if self._st_fsr4_combo.currentData():
-                    parts.append("FSR4")
-            else:
-                if on("_opti_cb") and kind in ("proton", "gog"):
-                    parts.append("OptiScaler")
                 if on("_fsr4_cb") and kind in ("proton", "gog"):
                     parts.append("FSR4")
+                if on("_opti_cb") and kind in ("proton", "gog"):
+                    parts.append("OptiScaler")
                 if on("_upscale_cb"):
                     parts.append("rt-upscaler")
-            nav["upscale"].setStatus(" · ".join(parts) if parts else "Off")
+            nav["display"].setStatus(" · ".join(parts) if parts else "Defaults")
         if kind == "steam":
             parts = []
             if self._st_ntsync_combo.currentData() == "off":
