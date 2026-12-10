@@ -4314,7 +4314,9 @@ class LibraryPage(QWidget):
             return
 
         proton_arg = _runner["proton_arg"]
-        env = _prefix_run_env(_runner, pfx, exe_path)
+        env = _prefix_run_env(_runner, pfx, exe_path,
+                              also_share=(game.get("exe_path") or "",
+                                          game.get("install_dir") or ""))
         # Same rule as a launch into a shared prefix: with something already
         # running here, umu's default verb waits for the prefix to go idle, so
         # the file just sits there with no window. See the launch path.

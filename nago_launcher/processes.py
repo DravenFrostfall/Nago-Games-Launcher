@@ -624,10 +624,16 @@ def _nago_entries_running_in_prefix(pfx: str) -> list:
     return []
 
 
-def _prefix_run_env(runner: dict, pfx: str, exe_path: str) -> dict:
+def _prefix_run_env(runner: dict, pfx: str, exe_path: str, also_share=()) -> dict:
     """Base environment for a Run in Prefix, before the user's filtered env
     vars. System Wine gets WINEPREFIX only — the same top-level prefix the
-    launch path hands it — and none of umu's Steam-runtime variables."""
+    launch path hands it — and none of umu's Steam-runtime variables.
+
+    also_share: the game's own exe / install folder. umu's sandbox only sees
+    $HOME plus the drives listed in STEAM_COMPAT_LIBRARY_PATHS; sharing just
+    the picked file's drive left a game on /mnt/… invisible, so an expansion
+    installer read the right path from the registry, found nothing there and
+    said "game installation not found" (Honey Select 2's DX expansion)."""
     if runner["native_wine"]:
         env = os.environ.copy()
         env["WINEPREFIX"] = pfx
@@ -638,7 +644,7 @@ def _prefix_run_env(runner: dict, pfx: str, exe_path: str) -> dict:
         proton_path=runner["proton_arg"],
         game_id="",   # empty → build_umu_env omits GAMEID → umu defaults to umu-default (same convention as game launches)
         store="",
-        extra_share_paths=[exe_path],
+        extra_share_paths=[exe_path, *[p for p in also_share if p]],
         disable_protonfixes=True,  # arbitrary exe, no fixes wanted — see build_umu_env
     )
 

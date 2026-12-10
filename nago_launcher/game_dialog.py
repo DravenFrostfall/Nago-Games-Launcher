@@ -8025,7 +8025,18 @@ class GameDialog(_NAGODialog):
 
         # Environment for the runner picked above (umu or system wine).
         proton_arg = _runner["proton_arg"]
-        env = _prefix_run_env(_runner, pfx, exe_path)
+        # The game's own folder too (live fields, then saved): an add-on or
+        # expansion installer must see the game on its drive. _prefix_run_env.
+        _share = []
+        try:
+            if self.game:
+                _share.append(self._current_exe_from_ui())
+                _share += [self.game.get("exe_path") or "", self.game.get("install_dir") or ""]
+            if getattr(self, "_install_dir_input", None) is not None:
+                _share.append(self._install_dir_input.text().strip())
+        except Exception:
+            pass
+        env = _prefix_run_env(_runner, pfx, exe_path, also_share=tuple(_share))
         # Prefix already in use by a running entry → runinprefix, as on the
         # card's Run File in Prefix and the launch path.
         _busy_with = _nago_entries_running_in_prefix(pfx)
