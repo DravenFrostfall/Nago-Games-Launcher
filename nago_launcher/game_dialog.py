@@ -2685,10 +2685,11 @@ class GameDialog(_NAGODialog):
         v.addWidget(self._v2_take(widget))
         return box
 
-    # Width of every switch-row dropdown on the Display tab. 180 so the
-    # MangoHud switch ("Performance overlay", 172 px) fits above its FPS cap
-    # in the same column, with a few px to spare for font differences.
-    _V2_COMBO_W = 180
+    # Width of every switch-row dropdown on the Display tab: the span of the
+    # two OptiScaler ini buttons below them (2 x _V2_PAIR_BTN_W + 8 px gap),
+    # so dropdowns and button pairs share one right-hand column.
+    _V2_PAIR_BTN_W = 100
+    _V2_COMBO_W = 2 * _V2_PAIR_BTN_W + 8
 
     def _v2_row(self, cb, combo) -> QWidget:
         """Switch on the left, its value combo on the right."""
@@ -3085,6 +3086,7 @@ class GameDialog(_NAGODialog):
                     _prh.addWidget(self._v2_take(self._opti_patcher_cb), 1,
                                    Qt.AlignmentFlag.AlignVCenter)
                     for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
+                        _b.setFixedWidth(self._V2_PAIR_BTN_W)
                         _prh.addWidget(self._v2_take(_b), 0, Qt.AlignmentFlag.AlignVCenter)
                     v.addWidget(_prow)
                     v.addWidget(self._v2_take(self._opti_warn_lbl))
@@ -6197,7 +6199,8 @@ class GameDialog(_NAGODialog):
         QTimer.singleShot(1500, _restore)
 
     _MH_DESC_ON = "Performance overlay"
-    _MH_DESC_HIDDEN = "Hidden · FPS capped"
+    _MH_DESC_CAPPED = "Overlay on · FPS capped"
+    _MH_DESC_HIDDEN = "Overlay hidden · FPS capped"
 
     def _sync_mh_desc(self):
         """MangoHud switch subtitle: says when MangoHud will run hidden (switch
@@ -6207,9 +6210,9 @@ class GameDialog(_NAGODialog):
                           (getattr(self, "_st_mangohud", None), getattr(self, "_st_fps_combo", None))):
             if cb is None or combo is None or not getattr(cb, "_switch", False):
                 continue
-            hidden = (not cb.isChecked() and bool(combo.currentData() or 0)
-                      and combo.isEnabled())
-            want = self._MH_DESC_HIDDEN if hidden else self._MH_DESC_ON
+            capped = bool(combo.currentData() or 0) and combo.isEnabled()
+            want = (self._MH_DESC_ON if not capped else
+                    self._MH_DESC_CAPPED if cb.isChecked() else self._MH_DESC_HIDDEN)
             if getattr(cb, "_desc", "") != want:
                 cb.setDescription(want)
 
