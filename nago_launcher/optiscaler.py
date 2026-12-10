@@ -68,7 +68,7 @@ ASI_LOADER_NAMES = ["dinput8.dll", "winmm.dll", "version.dll", "dsound.dll",
                     "xinputuap.dll"]
 # Auto tries these in order and takes the first name the game folder doesn't
 # use. dinput8 first: the name the loader's own docs say usually works.
-_ASI_AUTO_ORDER = ASI_LOADER_NAMES[:9]
+ASI_AUTO_ORDER = ASI_LOADER_NAMES[:9]
 _UASI_API = "https://api.github.com/repos/ThirteenAG/Ultimate-ASI-Loader/releases/latest"
 _UASI_ASSET = "Ultimate-ASI-Loader_x64.zip"
 _PATCHER_API = "https://api.github.com/repos/optiscaler/OptiPatcher/releases/tags/rolling"
@@ -597,8 +597,8 @@ def optiscaler_plan(game: dict, setting: str) -> dict:
                             info=f"{n} in the game folder looks like an ASI loader — "
                                  "OptiScaler.asi will load through it.")
                 return plan
-        busy = [n for n in _ASI_AUTO_ORDER if _taken(d / n)]
-        for n in _ASI_AUTO_ORDER:
+        busy = [n for n in ASI_AUTO_ORDER if _taken(d / n)]
+        for n in ASI_AUTO_ORDER:
             if n not in busy:
                 plan["loader"] = n
                 plan["info"] = (f"NAGO's ASI loader goes in as {n}"
