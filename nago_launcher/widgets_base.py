@@ -57,6 +57,30 @@ class _ScrimOverlay(QWidget):
         p.end()
 
 
+def fit_wrapped_labels(dialog, labels) -> None:
+    """Give each word-wrapped label the height its text needs at the width it
+    got, then refit the dialog. Qt sizes a window from a wrapping label's
+    size hint, a guess made before the label's real width is known; with a
+    larger system font the guess comes up a line short and the text clips.
+    Call once the dialog is shown (widths are real then)."""
+    lay = dialog.layout()
+    if lay is not None:
+        lay.activate()
+    grew = False
+    for lbl in labels:
+        try:
+            if not lbl.isVisible() or not lbl.wordWrap():
+                continue
+            need = lbl.heightForWidth(lbl.width())
+        except RuntimeError:
+            continue
+        if need > lbl.height():
+            lbl.setMinimumHeight(need)
+            grew = True
+    if grew:
+        dialog.adjustSize()
+
+
 class _NAGODialog(QDialog):
     """Base class for all NAGO dialogs — adds a painted drop shadow and dragging."""
     _SHADOW = 12
@@ -101,6 +125,13 @@ class _NAGODialog(QDialog):
         except Exception:
             pass
         self._scrim = None
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if getattr(self, "_wrap_labels", None):
+            fit_wrapped_labels(self, self._wrap_labels)
+            # Again once the first layout pass has settled the widths.
+            QTimer.singleShot(0, lambda: fit_wrapped_labels(self, self._wrap_labels))
 
     def exec(self):
         """Run the modal loop, then schedule self-destruction.
@@ -234,6 +265,7 @@ class NAGOMessageBox(_NAGODialog):
         msg_lbl.setObjectName("msgBoxMessage")
         msg_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         vbox.addWidget(msg_lbl)
+        self._wrap_labels = [msg_lbl]
 
         # ── Buttons ────────────────────────────────────────────────────────
         btn_row = QHBoxLayout()

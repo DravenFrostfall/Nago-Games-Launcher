@@ -977,6 +977,7 @@ class RemoveEntryDialog(_NAGODialog):
         msg.setObjectName("msgBoxMessage")
         msg.setStyleSheet("font-size: 14px;")   # msgBox default (13px) reads small here
         v.addWidget(msg)
+        self._wrap_labels = [msg]
 
         self.sw = {}
         rows = []
