@@ -17,7 +17,8 @@ from .gog import sweep_orphan_comets
 from .assets import LOGO_PATH
 from .theme import _apply_palette, _apply_stylesheet
 from .icons import _load_inter_font, _load_phosphor_font
-from .widgets_base import NAGOStyle, NAGOToolTipFilter
+from .widgets_base import NAGOStyle
+from .tooltips import NAGOToolTipFilter
 from .menus import NAGOEditMenuFilter
 from .prefix import _since_launch_ms
 from .display import invalidate_display_probe

@@ -91,7 +91,7 @@ from .stores import (
     find_gog_games_minigalaxy, find_steam_games, nwjs_runtime_ok,
     scan_install_dir_for_store, steam_appid_from_exe_path,
 )
-from .removal import _LEGACY_DX_ENV, _LEGACY_DX_TIP
+from .removal import _LEGACY_DX_ENV
 from .art_workers import SGDBWorker
 from .cards import StarRating
 from .combos import _AdaptiveStack, NAGOComboBox, OptiPanesCombo, ProtonComboBox
@@ -103,6 +103,7 @@ from .widgets import (
     _HeroBanner, _ImportListDelegate, _SegTab, _tight_btn, _v2_segbar,
     CategoryPillStrip, NAGOChoiceBar,
 )
+from . import tooltips as tips
 
 
 class GameDialog(_NAGODialog):
@@ -306,8 +307,7 @@ class GameDialog(_NAGODialog):
                     # Import item and shows this tooltip.
                     _btn.setEnabled(False)
                     _btn.setToolTip(
-                        "No supported launcher detected — install Steam, Heroic, "
-                        "or Lutris to import games from it."
+                        tips.NO_LAUNCHER
                     )
                 # toggled: fires on both programmatic and user changes — used
                 # to keep the pills in sync when auto-switching runner from
@@ -530,12 +530,7 @@ class GameDialog(_NAGODialog):
             )
             _nw_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             _nw_badge.setToolTip(
-                "Running through the NW.js runtime instead of Proton.\n"
-                "The Proton settings still apply as the fallback: if the\n"
-                "runtime is missing or the checkbox is cleared, this game\n"
-                "launches under Proton with its prefix as normal.\n"
-                "\n"
-                "Toggle: Game ▸ NW.js runtime.")
+                tips.NWJS_BADGE)
             _bb.addWidget(_nw_badge)
             _nw_badge.setVisible(_show_nwjs_badge)
             # Same height as the category badges they share the banner with
@@ -612,7 +607,7 @@ class GameDialog(_NAGODialog):
         self._pt_minutes_staged = int(_pt_minutes or 0)
         self._playtime_dirty = False
         if self.game and self.game.get("id"):
-            self._pt_stat_widget.setToolTip("Right-click to edit playtime")
+            self._pt_stat_widget.setToolTip(tips.PLAYTIME)
             self._pt_stat_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self._pt_stat_widget.customContextMenuRequested.connect(self._edit_playtime_popup)
         stats_h.addWidget(self._pt_stat_widget)
@@ -804,15 +799,12 @@ class GameDialog(_NAGODialog):
             self._inst_scale_cb = NAGOCheckBox("Scale")
             self._inst_scale_cb.setChecked(True)
             self._inst_scale_cb.setToolTip(
-                "Sets Wine screen DPI to match your display's logical DPI for this\n"
-                "installer run only. Restored (key deleted) when the installer exits."
+                tips.INSTALLER_SCALE
             )
             self._inst_jp_locale_cb = NAGOCheckBox("Japanese locale")
             self._inst_jp_locale_cb.setChecked(False)
             self._inst_jp_locale_cb.setToolTip(
-                "Runs the installer with a Japanese locale (LANG=ja_JP.UTF-8,\n"
-                "HOST_LC_ALL=ja_JP.UTF-8, LANGUAGE=ja_JP — the same variables a\n"
-                "launch uses). Also saved as the game's launch locale."
+                tips.INSTALLER_JP
             )
             self._inst_scale_cb.setSwitch("Matches your DPI", label="Scale to display")
             self._inst_jp_locale_cb.setSwitch("")
@@ -1130,21 +1122,21 @@ class GameDialog(_NAGODialog):
         self._winecfg_btn = QPushButton()
         self._winecfg_btn.setIcon(ph_icon("paint-brush", 22))
         self._winecfg_btn.setObjectName("secondary")
-        self._winecfg_btn.setToolTip(f"Winecfg — configure this {self._noun}'s Wine prefix")
+        self._winecfg_btn.setToolTip(tips.WINECFG)
         self._winecfg_btn.setFixedSize(36, 36)
         self._winecfg_btn.clicked.connect(self._run_winecfg)
 
         self._winetricks_btn = QPushButton()
         self._winetricks_btn.setIcon(ph_icon("wrench", 22))
         self._winetricks_btn.setObjectName("secondary")
-        self._winetricks_btn.setToolTip("Winetricks — install DLLs and runtimes into this prefix")
+        self._winetricks_btn.setToolTip(tips.WINETRICKS)
         self._winetricks_btn.setFixedSize(36, 36)
         self._winetricks_btn.clicked.connect(self._run_winetricks)
 
         self._run_in_prefix_btn = QPushButton()
         self._run_in_prefix_btn.setIcon(ph_icon("file-archive", 22))
         self._run_in_prefix_btn.setObjectName("secondary")
-        self._run_in_prefix_btn.setToolTip("Run executable in prefix — install software (e.g. Ubisoft Connect)\ninto this game's Wine prefix")
+        self._run_in_prefix_btn.setToolTip(tips.RUN_IN_PREFIX)
         self._run_in_prefix_btn.setFixedSize(36, 36)
         self._run_in_prefix_btn.clicked.connect(lambda: self._run_exe_in_prefix())
         if self.game:
@@ -1221,18 +1213,7 @@ class GameDialog(_NAGODialog):
         self._hdr_cb.setChecked(_hdr_enabled)
         # Base tooltip text — the monitor scan result is appended to this after a
         # scan, so we keep the base around to rebuild the full tooltip each time.
-        self._hdr_tooltip_base = (
-            "Enables HDR + wide colour gamut on all HDR-capable monitors before the\n"
-            "game starts, and restores SDR on exit.\n"
-            "KDE Plasma: uses kscreen-doctor.\n"
-            "GNOME 48+:  uses gdctl.\n"
-            "Silently skipped if the required tool is not found.\n"
-            "\n"
-            "Applies to all game types, Steam included — flips the monitor at the\n"
-            "OS level regardless of who starts the game. For Proton/GOG it also sets\n"
-            "PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1 so the runtime emits\n"
-            "HDR signals."
-        )
+        self._hdr_tooltip_base = tips.HDR
         self._hdr_cb.setToolTip(self._hdr_tooltip_base)
 
         def _hdr_scan_monitors():
@@ -1246,10 +1227,7 @@ class GameDialog(_NAGODialog):
             _HDRScanWorker._keepalive.add(_worker)
 
             def _on_done(items):
-                if items:
-                    _detected = "Detected HDR-capable monitors:\n  " + "\n  ".join(items)
-                else:
-                    _detected = "No HDR-capable monitors detected."
+                _detected = tips.hdr_monitors(list(items or []))
                 try:
                     self._hdr_cb.setToolTip(self._hdr_tooltip_base + "\n\n" + _detected)
                 except RuntimeError:
@@ -1282,13 +1260,7 @@ class GameDialog(_NAGODialog):
         _gs_enabled = bool(self.game.get("gamescope_enabled", 0) if self.game else 0)
         self._gamescope_cb = NAGOCheckBox("Gamescope")
         self._gamescope_cb.setChecked(_gs_enabled)
-        self._gamescope_cb.setToolTip(
-            "Wraps the launch command with gamescope.\n"
-            "Resolution is auto-detected from your primary screen.\n"
-            "When HDR is also on: adds --hdr-enabled and injects DXVK_HDR=1.\n"
-            "Requires gamescope to be installed (dnf install gamescope).\n"
-            "Not applied to Steam-type games."
-        )
+        self._gamescope_cb.setToolTip(tips.GAMESCOPE)
         # Disable + grey the checkbox at dialog init if gamescope isn't installed.
         # Saves the user from checking it and only discovering at launch that it
         # was silently skipped. We stash the original DB value in
@@ -1300,9 +1272,7 @@ class GameDialog(_NAGODialog):
             self._gamescope_cb.setChecked(False)
             self._gamescope_cb.setEnabled(False)
             self._gamescope_cb.setToolTip(
-                "Gamescope is not installed.\n"
-                "Install via:  dnf install gamescope\n"
-                "Then reopen this dialog."
+                tips.GAMESCOPE_MISSING
             )
 
         # Gamescope on/off changes whether HDR needs PROTON_ENABLE_WAYLAND —
@@ -1317,21 +1287,14 @@ class GameDialog(_NAGODialog):
         _mh_enabled = bool(self.game.get("mangohud_enabled", 0) if self.game else 0)
         self._mangohud_cb = NAGOCheckBox("MangoHud")
         self._mangohud_cb.setChecked(_mh_enabled)
-        self._mangohud_cb.setToolTip(
-            "Forces the MangoHud performance overlay on for this game.\n"
-            "Overrides MANGOHUD set in global or per-game environment variables.\n"
-            "Unchecked: existing MANGOHUD settings (or none) apply as normal.\n"
-            "Requires MangoHud to be installed."
-        )
+        self._mangohud_cb.setToolTip(tips.MANGOHUD)
         self._mh_tooltip = self._mangohud_cb.toolTip()  # restored by _sync_mangohud_state
         if not shutil.which("mangohud"):
             self._mh_missing_pref = _mh_enabled
             self._mangohud_cb.setChecked(False)
             self._mangohud_cb.setEnabled(False)
             self._mangohud_cb.setToolTip(
-                "MangoHud is not installed.\n"
-                "Install via your distro's package manager.\n"
-                "Then reopen this dialog."
+                tips.MANGOHUD_MISSING
             )
 
         # ── FPS limit dropdown — sets MANGOHUD_CONFIG=fps_limit=N at launch.
@@ -1363,13 +1326,7 @@ class GameDialog(_NAGODialog):
         # Usable with the switch off too: MangoHud then runs with its HUD
         # hidden, just for the cap (mangohud_add_no_display).
         self._fps_limit_combo.setEnabled(self._mangohud_cb.isEnabled())
-        self._fps_limit_combo.setToolTip(
-            "Starting frame-rate cap via MangoHud, for this game only.\n"
-            "Shift+F1 in-game cycles from this value through the fps_limit\n"
-            "list in your MangoHud config, then 240. Does not modify\n"
-            "MangoHud.conf. With MangoHud off, the cap still applies\n"
-            "and the HUD stays hidden (Right Shift+F12 shows it)."
-        )
+        self._fps_limit_combo.setToolTip(tips.FPS_LIMIT)
         self._fps_tooltip = self._fps_limit_combo.toolTip()  # restored by _sync_mangohud_state
         self._mangohud_cb.toggled.connect(lambda _c: self._sync_mh_desc())
         self._fps_limit_combo.currentIndexChanged.connect(lambda _i: self._sync_mh_desc())
@@ -1428,7 +1385,7 @@ class GameDialog(_NAGODialog):
         # environment variable.
         self._st_gamescope = _so_cb(
             "Enable", 92,
-            "Wraps the command: gamescope -W <w> -H <h> -r <hz> -f -- %command%")
+            tips.ST_GAMESCOPE)
 
         # Resolution is BAKED IN, unlike NAGO's own launch path which re-reads
         # it from the display every time. A launch-options string is static
@@ -1454,9 +1411,9 @@ class GameDialog(_NAGODialog):
         # "<w>x<h>@<r>" that the display probe last wrote into the three fields.
         # Persisted in the blob; see _prefill_steam_gs_res for what it is for.
         self._st_gs_probed = ""
-        self._st_gs_w = _st_num("", tip="gamescope -W (output width in physical pixels)")
-        self._st_gs_h = _st_num("", tip="gamescope -H (output height in physical pixels)")
-        self._st_gs_r = _st_num("", tip="gamescope -r (refresh rate in Hz)")
+        self._st_gs_w = _st_num("", tip=tips.ST_GS_W)
+        self._st_gs_h = _st_num("", tip=tips.ST_GS_H)
+        self._st_gs_r = _st_num("", tip=tips.ST_GS_R)
 
         # HDR is NOT gated on gamescope. A Proton build carrying the Wayland
         # driver (Proton-CachyOS, TKG, GE with it enabled) reaches HDR directly
@@ -1475,21 +1432,14 @@ class GameDialog(_NAGODialog):
         # No switch of its own: the Edit layout ties it to the Display HDR box.
         self._st_hdr = _so_cb("HDR", 64)
 
-        self._st_mangohud = _so_cb("MangoHud", 0, "Emits MANGOHUD=1")
+        self._st_mangohud = _so_cb("MangoHud", 0, tips.ST_MANGOHUD)
         self._st_fps_combo = NAGOComboBox()
         self._st_fps_combo.setObjectName("dlgCombo")
         for _fl, _fv in (("Off", 0), ("30", 30), ("60", 60), ("72", 72),
                          ("90", 90), ("120", 120), ("144", 144), ("165", 165), ("240", 240)):
             self._st_fps_combo.addItem(_fl, userData=_fv)
         self._st_fps_combo.setFixedWidth(88)
-        self._st_fps_combo.setToolTip(
-            "Emits MANGOHUD_CONFIG=read_cfg,fps_limit=N+<your list>+240: N is\n"
-            "the starting cap, followed by the fps_limit list in your global\n"
-            "MangoHud.conf and 240, so Shift+F1 still cycles. Requires MangoHud\n"
-            "ticked — the config var does nothing on its own.\n"
-            "read_cfg is not optional: MangoHud honours it only as the first\n"
-            "parameter, and without it MANGOHUD_CONFIG replaces your config\n"
-            "file rather than adding to it.")
+        self._st_fps_combo.setToolTip(tips.ST_FPS)
 
         # ntsync is a three-way value, not a checkbox. On the Proton builds
         # that carry ntsync it is OPT-IN (PROTON_USE_NTSYNC=1 turns it on,
@@ -1508,22 +1458,18 @@ class GameDialog(_NAGODialog):
                              ("ntsync off", "off")):
             self._st_ntsync_combo.addItem(_lbl_t, userData=_val)
 
-        self._st_no_esync = _so_cb("No Esync", 0, "Emits PROTON_NO_ESYNC=1")
-        self._st_no_fsync = _so_cb("No Fsync", 0, "Emits PROTON_NO_FSYNC=1")
+        self._st_no_esync = _so_cb("No Esync", 0, tips.ST_NO_ESYNC)
+        self._st_no_fsync = _so_cb("No Fsync", 0, tips.ST_NO_FSYNC)
         self._st_wow64 = _so_cb(
             "wow64", 0,
-            "Emits PROTON_USE_WOW64=1 — new wow64 path for 32-bit games.")
+            tips.ST_WOW64)
         self._st_jp_locale = _so_cb("JP locale", 0)
-        self._st_legacy_dx = _so_cb("Legacy DirectX", 0, _LEGACY_DX_TIP)
+        self._st_legacy_dx = _so_cb("Legacy DirectX", 0, tips.LEGACY_DX)
         # HOST_LC_ALL, not LC_ALL or a bare LANG. Modern Proton starts Wine
         # with LC_ALL=C, which swallows a LANG set in launch options;
         # HOST_LC_ALL is the documented way to have Proton set the locale
         # itself. LANG rides along for the non-Wine side of the container.
-        self._st_jp_locale.setToolTip(
-            "Emits HOST_LC_ALL=ja_JP.UTF-8 and LANG=ja_JP.UTF-8.\n"
-            "HOST_LC_ALL is required: current Proton starts Wine with\n"
-            "LC_ALL=C, which ignores a bare LANG set in launch options.\n"
-            "The ja_JP.UTF-8 locale must exist on the host.")
+        self._st_jp_locale.setToolTip(tips.ST_JP)
 
         # ── Upscaling ─────────────────────────────────────────────────────────
         # Both of these are handled by the Proton build itself when it sees the
@@ -1568,30 +1514,17 @@ class GameDialog(_NAGODialog):
         # plus the 55px of arrow and padding the dlgCombo style adds.
         self._st_opti_combo.setFixedWidth(133)
         self._st_opti_combo.setToolTip(
-            "Auto — PROTON_USE_OPTISCALER=1 only. protonfixes then uses its own\n"
-            "       default of dxgi.dll. Start here.\n"
-            "A name — also emits PROTON_OPTISCALER_NAME=<dll>, overriding it.\n"
-            "Redirects in-game upscaler calls (DLSS/XeSS/FSR); pulls DLSS and\n"
-            "XeSS into the prefix (~300 MB).\n"
-            "Only pick a name if dxgi.dll is shadowed by a dxgi.dll shipped in\n"
-            "the game's own folder — that one wins on DLL search order and\n"
-            "OptiScaler never initialises. A name whose symlink the installed\n"
-            "package doesn't have fails silently the same way, and unlike the\n"
-            "Proton card this one cannot check: a Steam entry has no prefix\n"
-            "path for NAGO to read.")
+            tips.ST_OPTI)
 
         # ── The generated line ────────────────────────────────────────────────
         self._st_env_input = QLineEdit()
         self._st_env_input.setObjectName("dlgInputMono")
         self._st_env_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps")
-        self._st_env_input.setToolTip(
-            "Extra VAR=value pairs, space separated. Emitted after the\n"
-            "generated vars, so a duplicate here wins.")
+        self._st_env_input.setToolTip(tips.ST_ENV)
         self._st_args_input = QLineEdit()
         self._st_args_input.setObjectName("dlgInputMono")
         self._st_args_input.setPlaceholderText("e.g. -novid +exec user.cfg")
-        self._st_args_input.setToolTip(
-            "Appended after %command%, so the game receives them as argv.")
+        self._st_args_input.setToolTip(tips.ST_ARGS)
         # Read-only and wrapping, but the CONTENT is a single logical line
         # with no newline in it. The wrap is WidgetWidth (visual only), so
         # both the copy button and a manual Ctrl+A/Ctrl+C hand Steam exactly
@@ -1605,8 +1538,7 @@ class GameDialog(_NAGODialog):
         self._st_output.setMinimumHeight(56)
         self._st_output.setSizePolicy(QSizePolicy.Policy.Expanding,
                                       QSizePolicy.Policy.Expanding)
-        self._st_output.setToolTip(
-            "One line. Paste into Steam → Properties → General → Launch Options.")
+        self._st_output.setToolTip(tips.ST_OUTPUT)
         self._st_copy_btn = QPushButton()
         self._st_copy_btn.setIcon(ph_icon("copy", 22))
         self._st_copy_btn.setObjectName("secondary")
@@ -1656,7 +1588,7 @@ class GameDialog(_NAGODialog):
         self.launch_args_input = QLineEdit(self.game.get("launch_args", "") if self.game else "")
         self.launch_args_input.setObjectName("dlgInputMono")
         self.launch_args_input.setPlaceholderText("e.g. -windowed -novid -skipintro")
-        self.launch_args_input.setToolTip("Appended to the game's executable as command-line arguments.\nIgnored for Steam-type games (Steam manages launch options itself).")
+        self.launch_args_input.setToolTip(tips.LAUNCH_ARGS)
         self._park_lay.addWidget(self.launch_args_input)
 
         # NW.js override checkbox — both layouts show it beside the executable
@@ -1666,17 +1598,7 @@ class GameDialog(_NAGODialog):
         self._use_nwjs_cb = NAGOCheckBox("Run through the NW.js runtime")
         self._use_nwjs_cb.setChecked(bool((self.game or {}).get("use_nwjs", 0)))
         self._use_nwjs_cb.setToolTip(
-            "RPG Maker MV/MZ games are NW.js apps, so a Windows-only build can\n"
-            "run on a Linux NW.js runtime — no Wine prefix, and markedly faster.\n"
-            "\n"
-            "exe_path is unchanged — this only redirects what gets executed. If\n"
-            "the runtime is missing or cleared, the game falls back to Proton on\n"
-            "its own, prefix and all — nothing to fix.\n"
-            "\n"
-            "Runtime path: Settings \u25b8 Tools.\n"
-            "MangoHud is unavailable while this is on (it hangs NW.js).\n"
-            "Roughly one game in five fails on case-sensitive asset paths; untick\n"
-            "this if the game shows a black screen or 'Failed to load: img/...'.")
+            tips.USE_NWJS)
         self._use_nwjs_cb.toggled.connect(lambda _c: self._refresh_nwjs_pill())
         # The Edit nav's Proton page tracks this box — see _sync_wine_toggle_state.
         # getattr because _sync_wine_toggle_state is assigned further down in
@@ -1692,20 +1614,20 @@ class GameDialog(_NAGODialog):
         self.env_vars_input = QLineEdit(self.game.get("env_vars", "") if self.game else "")
         self.env_vars_input.setObjectName("dlgInputMono")
         self.env_vars_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps MANGOHUD=1")
-        self.env_vars_input.setToolTip("Prepended to the launch command.\nUseful for DXVK/VKD3D tuning, Proton flags, MangoHud, FSR overrides.\nQuote values with spaces.")
+        self.env_vars_input.setToolTip(tips.ENV_VARS)
         self._park_lay.addWidget(self.env_vars_input)
 
         # Launch hooks — pre/post commands
         self.pre_launch_input = QLineEdit(self.game.get("pre_launch_cmd", "") if self.game else "")
         self.pre_launch_input.setObjectName("dlgInputMono")
         self.pre_launch_input.setPlaceholderText("Pre-launch command")
-        self.pre_launch_input.setToolTip("Runs once before the game starts.")
+        self.pre_launch_input.setToolTip(tips.PRE_LAUNCH)
         self._park_lay.addWidget(self.pre_launch_input)
 
         self.post_exit_input = QLineEdit(self.game.get("post_exit_cmd", "") if self.game else "")
         self.post_exit_input.setObjectName("dlgInputMono")
         self.post_exit_input.setPlaceholderText("Post-exit command")
-        self.post_exit_input.setToolTip("Runs once after the game exits.")
+        self.post_exit_input.setToolTip(tips.POST_EXIT)
         self._park_lay.addWidget(self.post_exit_input)
 
         # Store page — direct URL to the game's store/product page (GOG,
@@ -1714,7 +1636,7 @@ class GameDialog(_NAGODialog):
         self.store_url_input = QLineEdit(self.game.get("store_url", "") if self.game else "")
         self.store_url_input.setObjectName("dlgInputMono")
         self.store_url_input.setPlaceholderText("e.g. https://store.steampowered.com/app/1091500")
-        self.store_url_input.setToolTip("Direct link to the game's store or product page.\nAdds an \"Open Store Page\" entry to the game's right-click menu.")
+        self.store_url_input.setToolTip(tips.STORE_URL)
         self._park_lay.addWidget(self.store_url_input)
 
         # ── Proton compatibility toggles ──────────────────────────────────────
@@ -1726,25 +1648,22 @@ class GameDialog(_NAGODialog):
         self._use_gstreamer_cb = NAGOCheckBox("Force GStreamer")
         self._use_gstreamer_cb.setChecked(_vd_saved == "winegstreamer")
         self._use_gstreamer_cb.setToolTip(
-            "Sets PROTON_MEDIA_FORCE_GST=1 — use winegstreamer instead of the default winedmo backend.\n"
-            "Useful for games with video that worked in Proton 9 but broke in Proton 10+.\n\n"
-            "Confirmed present only on Proton-CachyOS builds — GE-Proton and\n"
-            "UMU-Proton have no equivalent, so this has no effect there."
+            tips.GSTREAMER
         )
         self._use_wined3d_cb = NAGOCheckBox("wined3d")
         self._use_wined3d_cb.setChecked(_wined3d_active)
-        self._use_wined3d_cb.setToolTip("Sets PROTON_USE_WINED3D=1 — use OpenGL-based wined3d\ninstead of Vulkan/DXVK for d3d11/d3d10")
+        self._use_wined3d_cb.setToolTip(tips.WINED3D)
 
         self._use_wow64_cb = NAGOCheckBox("wow64")
         self._use_wow64_cb.setChecked(_wow64_active)
         self._legacy_dx_cb = NAGOCheckBox("Legacy DirectX")
         self._legacy_dx_cb.setChecked(bool(self.game.get("legacy_dx", 0) if self.game else 0))
-        self._legacy_dx_cb.setToolTip(_LEGACY_DX_TIP)
-        self._use_wow64_cb.setToolTip("Sets PROTON_USE_WOW64=1 — enables wow64 for running\n32-bit games on 64-bit Wine")
+        self._legacy_dx_cb.setToolTip(tips.LEGACY_DX)
+        self._use_wow64_cb.setToolTip(tips.WOW64)
 
         self._use_wayland_cb = NAGOCheckBox("Wayland")
         self._use_wayland_cb.setChecked(_wayland_active)
-        self._use_wayland_cb.setToolTip("Sets PROTON_ENABLE_WAYLAND=1 — use the native Wayland backend\ninstead of X11/XWayland")
+        self._use_wayland_cb.setToolTip(tips.WAYLAND)
         # Remember the user's intended Wayland state. When AI upscaling is enabled it
         # force-disables this box (the upscaler forces XWayland), so we stash the real
         # preference here and restore it if upscaling is turned back off. blockSignals
@@ -1761,7 +1680,7 @@ class GameDialog(_NAGODialog):
 
         self._vn_jp_locale_cb = NAGOCheckBox("Japanese locale")
         self._vn_jp_locale_cb.setChecked(_jp_active)
-        self._vn_jp_locale_cb.setToolTip("Appends LANG=ja_JP.UTF-8  HOST_LC_ALL=ja_JP.UTF-8  LANGUAGE=ja_JP\nto environment at launch, and to Run in prefix (as set here, saved or not)")
+        self._vn_jp_locale_cb.setToolTip(tips.JP_LOCALE)
 
         # The "*" legacy marker was removed 02-09-2026. It was added on the
         # strength of Valve's proton_11.0 README (which does list
@@ -1777,24 +1696,16 @@ class GameDialog(_NAGODialog):
         self._no_esync_cb = NAGOCheckBox("No esync")
         self._no_esync_cb.setChecked(_no_esync)
         self._no_esync_cb.setToolTip(
-            "Sets PROTON_NO_ESYNC=1 — disable eventfd-based in-process synchronization.\n"
-            "Try if games hang or crash on launch.\n\n"
-            "Live on GE-Proton and Proton-CachyOS, which both parse it and force\n"
-            "WINEESYNC=0. Upstream Valve Proton obsoleted it in 11.0 and ignores it\n"
-            "there — inert, never harmful, so it is always safe to leave set.")
+            tips.NO_ESYNC)
 
         self._no_fsync_cb = NAGOCheckBox("No fsync")
         self._no_fsync_cb.setChecked(_no_fsync)
-        self._no_fsync_cb.setToolTip("Sets PROTON_NO_FSYNC=1 — disable futex-based in-process synchronization.\nTry if esync alone doesn't fix hangs.")
+        self._no_fsync_cb.setToolTip(tips.NO_FSYNC)
 
         self._no_ntsync_cb = NAGOCheckBox("No ntsync")
         self._no_ntsync_cb.setChecked(_no_ntsync)
         self._no_ntsync_cb.setToolTip(
-            "Sets PROTON_NO_NTSYNC=1 and PROTON_USE_NTSYNC=0 — disable ntsync.\n"
-            "Two vars because GE-Proton versions genuinely disagree on which one\n"
-            "they read (10-9 reads USE, 10-10+ reads NO; each ignores the other).\n\n"
-            "No effect on Proton-CachyOS, which doesn't implement the toggle\n"
-            "under either name.")
+            tips.NO_NTSYNC)
 
         for _w in (self._use_wayland_cb, self._use_wined3d_cb, self._use_wow64_cb,
                    self._use_gstreamer_cb, self._legacy_dx_cb, self._no_ntsync_cb,
@@ -1815,9 +1726,7 @@ class GameDialog(_NAGODialog):
         _dpi_idx = self._tool_dpi_combo.findData(_cur_dpi)
         self._tool_dpi_combo.setCurrentIndex(_dpi_idx if _dpi_idx != -1 else 0)
         self._tool_dpi_combo.setToolTip(
-            f"Wine DPI (LogPixels) applied only while this {_util} is running —\n"
-            f"set at launch, restored when the {_util} exits. Games sharing this\n"
-            f"prefix are unaffected. Fixes {_utils} whose UI renders too small.")
+            tips.tool_dpi(_util, _utils))
         self._park_lay.addWidget(self._tool_dpi_combo)
 
         # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
@@ -1830,9 +1739,7 @@ class GameDialog(_NAGODialog):
         self._fsr4_cb = NAGOCheckBox("FSR4 Upgrade")
         self._fsr4_cb.setChecked(bool(_saved_fsr4))
         self._fsr4_cb.setToolTip(
-            "Upgrades FSR 3.1+ games to FSR 4 (newest your Proton has).\n"
-            "Pin a version: PROTON_FSR4_UPGRADE=4.0.0 in Env.\n"
-            "Needs GE-Proton or Proton-CachyOS."
+            tips.FSR4
         )
 
         # No version list. It went stale with every FSR release (4.1.0 was
@@ -1854,13 +1761,7 @@ class GameDialog(_NAGODialog):
         # NAGO's own OptiScaler (optiscaler.py), not Proton's: Proton's is
         # prefix-wide, so store launchers loaded it as well as the game.
         self._opti_cb.setToolTip(
-            "Swaps the game's upscaler (DLSS/XeSS/FSR) for OptiScaler's.\n"
-            "NAGO puts it next to the game's exe while the game runs and\n"
-            "takes it out afterwards, so store launchers (Rockstar, EA,\n"
-            "Ubisoft…) never load it. Works with any Proton.\n"
-            "Install or update it in Settings → Tools. In-game: Insert opens\n"
-            "its menu; your changes there are kept for this game.\n"
-            "Combine with FSR4 Upgrade to use FSR 4 via OptiScaler."
+            tips.OPTISCALER
         )
 
         # How OptiScaler gets loaded, in one two-pane picker (the same kind
@@ -1880,9 +1781,7 @@ class GameDialog(_NAGODialog):
             self._opti_dll_combo.addItem("ASI: " + ("Auto" if _dll == "auto" else _dll),
                                          userData="asi:" + _dll)
         self._opti_dll_combo.setToolTip(
-            "How OptiScaler goes in. As a DLL: under one of its DLL names.\n"
-            "As ASI: as OptiScaler.asi, through an ASI loader. A game loads only\n"
-            "some names — OptiScaler's wiki page for the game lists which work.")
+            tips.OPTI_METHOD)
         _i = self._opti_dll_combo.findData(
             "asi:" + (_opti_opt["loader"] or "auto") if _opti_opt["method"] == "asi"
             else (_opti_opt["dll"] or "dxgi.dll"))
@@ -1891,9 +1790,7 @@ class GameDialog(_NAGODialog):
         self._opti_patcher_cb = NAGOCheckBox("OptiPatcher")
         self._opti_patcher_cb.setChecked(bool(_opti_opt["patcher"]))
         self._opti_patcher_cb.setToolTip(
-            "OptiScaler plugin: shows DLSS / frame-gen inputs in supported\n"
-            "games without spoofing the GPU (faster, fewer crashes). Only\n"
-            "for games on its support list; a game update can break it.")
+            tips.OPTIPATCHER)
 
         # The game's saved OptiScaler.ini — what the in-game menu changes.
         # Icon buttons beside the dropdown, so they cost no row of their own.
@@ -1902,16 +1799,14 @@ class GameDialog(_NAGODialog):
         self._opti_ini_edit_btn.setObjectName("secondary")
         self._opti_ini_edit_btn.setFixedHeight(34)
         self._opti_ini_edit_btn.setToolTip(
-            "Edit this game's OptiScaler.ini in your text editor.\n"
-            "While the game runs this is the live copy OptiScaler reads.")
+            tips.OPTI_INI_EDIT)
         self._opti_ini_edit_btn.clicked.connect(self._on_opti_ini_edit)
         self._opti_ini_reset_btn = QPushButton(" Reset")
         self._opti_ini_reset_btn.setIcon(ph_icon("arrows-counter-clockwise", 18))
         self._opti_ini_reset_btn.setObjectName("secondary")
         self._opti_ini_reset_btn.setFixedHeight(34)
         self._opti_ini_reset_btn.setToolTip(
-            "Reset this game's OptiScaler settings — the next run starts\n"
-            "from OptiScaler's defaults.")
+            tips.OPTI_INI_RESET)
         self._opti_ini_reset_btn.clicked.connect(self._on_opti_ini_reset)
 
         # Shadow warning — hidden unless _refresh_opti_dll_states() finds a
@@ -1953,9 +1848,7 @@ class GameDialog(_NAGODialog):
         self._upscale_cb = NAGOCheckBox("rt-upscaler")
         self._upscale_cb.setChecked(_upscale_enabled)
         self._upscale_cb.setToolTip(
-            "Launches linux-rt-upscaler alongside this game.\n"
-            "Requires 'upscale' command to be installed (pip install linux-rt-upscaler).\n"
-            "For Proton/GOG games, PROTON_ENABLE_WAYLAND=0 is injected automatically.")
+            tips.UPSCALE)
         # Not installed: off and greyed, the same as Gamescope / MangoHud — the
         # launch path skips it anyway (shutil.which("upscale")), so an "on"
         # switch would promise something that never runs. The saved choice is
@@ -1967,9 +1860,7 @@ class GameDialog(_NAGODialog):
             self._upscale_cb.setChecked(False)
             self._upscale_cb.setEnabled(False)
             self._upscale_cb.setToolTip(
-                "rt-upscaler is not installed.\n"
-                "Install via:  pipx install linux-rt-upscaler\n"
-                "Then reopen this dialog.")
+                tips.UPSCALE_MISSING)
 
         # Exactly `upscale --help-all` (linux-rt-upscaler 1.1.x): models are
         # "ordered from lowest to highest quality", default fast; 'none' skips
@@ -2014,12 +1905,6 @@ class GameDialog(_NAGODialog):
         # the captured frame. The upscaler maps mouse input through the crop
         # (confirmed on Rance 9), so clicks stay aligned. Pixels are measured
         # on the game window, per game, by trial; empty = 0.
-        _crop_tip = (
-            "Pixels cut off the game window before upscaling.\n"
-            "Use it when a game shows a menu bar (System, Help…) or a\n"
-            "status bar inside its window — the upscaler would scale it too.\n"
-            "Find the value by trial; Wine's menu bar is usually about 20.\n"
-            "Empty = no crop.")
         _saved_crop = _parse_upscale_crop(self.game.get("upscale_crop", "") if self.game else "")
         self._upscale_crop_edits = []
         for _side, _val in zip(("top", "bottom", "left", "right"), _saved_crop):
@@ -2034,7 +1919,7 @@ class GameDialog(_NAGODialog):
             _e.setMinimumWidth(60)
             _e.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             _e.setValidator(QIntValidator(0, 9999, self))
-            _e.setToolTip(f"Crop from the {_side} edge, in pixels.\n\n{_crop_tip}")
+            _e.setToolTip(tips.upscale_crop(_side))
             _e.setEnabled(_upscale_enabled)
             self._upscale_cb.toggled.connect(_e.setEnabled)
             self._upscale_crop_edits.append(_e)
@@ -2052,20 +1937,7 @@ class GameDialog(_NAGODialog):
         self.use_comet_chk = NAGOCheckBox("Use Comet")
         self.use_comet_chk.setChecked(bool((self.game or {}).get("use_comet", 0)))
         self.use_comet_chk.setToolTip(
-            "comet is an open-source replacement for GOG Galaxy's\n"
-            "Communication Service. GOG games built on the Galaxy SDK expect\n"
-            "that service to be listening locally; without it they fall back to\n"
-            "LAN-only multiplayer and cannot record achievements.\n"
-            "\n"
-            "NAGO starts comet just before this game launches and it shuts\n"
-            "itself down once the game exits.\n"
-            "\n"
-            "Enables: online lobbies (hosting and joining), achievements,\n"
-            "statistics, leaderboards and friend presence.\n"
-            "\n"
-            "Requires comet and a GOG sign-in, both in Settings > Tools.\n"
-            "If either is missing the game still\n"
-            "launches — only the online features are unavailable.")
+            tips.COMET)
         self._park_lay.addWidget(self.use_comet_chk)
 
         # ── System Wine: disable the Proton-only toggles it can't honour ──────
@@ -2084,8 +1956,7 @@ class GameDialog(_NAGODialog):
             (self._no_ntsync_cb, self._no_ntsync_cb.toolTip()),
             (self._fsr4_cb,      self._fsr4_cb.toolTip()),
         ]
-        _WINE_TOOLTIP = ("Not available under System Wine — this only applies to "
-                         "the Proton runtime.")
+        _WINE_TOOLTIP = tips.WINE_ONLY_PROTON
 
         def _sync_wine_toggle_state():
             _is_wine = self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL
@@ -2654,8 +2525,7 @@ class GameDialog(_NAGODialog):
             self._sc_lbl.setText(_human_size(total))
             running = self._game_running_here()
             self._sc_btn.setEnabled(not running)
-            self._sc_btn.setToolTip("Close the game first." if running else
-                                    "Shaders compile again on the next launch.")
+            self._sc_btn.setToolTip(tips.SHADERS_CLOSE_GAME if running else tips.SHADERS_CLEAR)
         except RuntimeError:
             pass
 
@@ -2717,12 +2587,11 @@ class GameDialog(_NAGODialog):
         lbl.setWordWrap(True)
         lbl.setText(head + body)
         if "dx7" in seen:
-            tip = ("2D DirectDraw or Direct3D 3–7. Run once with Legacy DirectX "
-                   "on to tell which.")
+            tip = tips.GAME_USES_DX7
         elif "dd2d" in seen:
-            tip = "Legacy DirectX doesn't help 2D games."
+            tip = tips.GAME_USES_DD2D
         else:
-            tip = "Seen while the game ran. In colour: the last run."
+            tip = tips.GAME_USES
         lbl.setToolTip(tip)
         return lbl
 
@@ -2748,8 +2617,7 @@ class GameDialog(_NAGODialog):
         btn = QPushButton("Add overrides")
         btn.setObjectName("secondary")
         _tight_btn(btn, 32)
-        btn.setToolTip("Adds them to WINEDLLOVERRIDES as n,b — the game folder's\n"
-                       "copy first, Wine's own if that fails.")
+        btn.setToolTip(tips.ADD_OVERRIDES)
         h.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
         st = {"found": find_proxy_dlls(folders()), "missing": []}
         _warn = _t("#fbbf24", "#b45309")
@@ -3116,9 +2984,7 @@ class GameDialog(_NAGODialog):
             pg, v = self._v2_page()
             if is_steam:
                 self._hdr_cb.setSwitch("Turns on HDR for the monitor and the game")
-                self._hdr_tooltip_base = (
-                    "Switches the monitor into HDR while the game runs (kscreen-doctor\n"
-                    "or gdctl) and adds the HDR variables to the Steam launch line below.")
+                self._hdr_tooltip_base = tips.HDR_STEAM
                 self._hdr_cb.setToolTip(self._hdr_tooltip_base)
                 # One switch for both halves: the monitor (hdr_enabled) and the
                 # generated launch line (_st_hdr). Either one on opens as on.
@@ -3193,9 +3059,7 @@ class GameDialog(_NAGODialog):
                 self._st_opti_sw = NAGOCheckBox()
                 self._st_opti_sw.setSwitch("Replaces the game's upscaler", label="OptiScaler")
                 self._st_fsr4_sw.setToolTip(
-                    "Upgrades FSR 3.1+ games to FSR 4 (newest your Proton has).\n"
-                    "Pin a version: PROTON_FSR4_UPGRADE=4.0.0 in Env.\n"
-                    "Needs GE-Proton or Proton-CachyOS.")
+                    tips.FSR4)
                 self._v2_bind_steam_combo(self._st_fsr4_sw, self._st_fsr4_combo, "1")
                 self._v2_bind_steam_combo(self._st_opti_sw, self._st_opti_combo, "auto")
                 # OptiScaler (switch + dropdown) above FSR4 (switch only), so
@@ -3247,9 +3111,7 @@ class GameDialog(_NAGODialog):
                         self._upscale_model_combo.setItemData(_i, _full, _COMBO_DETAIL_ROLE)
                 self._upscale_model_combo.setMinimumContentsLength(0)
                 self._upscale_model_combo.setToolTip(
-                    "Upscaler model, fastest to highest quality:\n"
-                    "veryfast, faster, fast (default), 3x12 … 8x32.\n"
-                    "4x24 is the balanced pick.")
+                    tips.UPSCALE_MODEL)
                 # In-game upscaling (FSR4 / OptiScaler) vs window upscaling
                 # (rt-upscaler) — different kinds of tool, so a rule between.
                 if is_pg:
@@ -4195,11 +4057,11 @@ class GameDialog(_NAGODialog):
         # Title-match picker (hidden until needed)
         gt = (self.game.get("game_type") or "").strip()
         if gt in ("proton", "gog"):
-            _bk_tip = "Backs up file-based saves only. Registry saves aren't covered yet."
+            _bk_tip = tips.BK_FILES_ONLY
         elif gt == "steam":
-            _bk_tip = "Steam Cloud may already cover this — a local copy never hurts."
+            _bk_tip = tips.BK_STEAM_CLOUD
         else:
-            _bk_tip = "Backs up save files found in your Linux home directories."
+            _bk_tip = tips.BK_LINUX
 
         # ── Toggles ──────────────────────────────────────────────────────────
         # Off the title row: three elements competing for one line is what made
@@ -4221,8 +4083,7 @@ class GameDialog(_NAGODialog):
         self._bk_use_ludusavi_cb = NAGOCheckBox("Use Ludusavi")
         self._bk_use_ludusavi_cb.setChecked(bool(self.game.get("use_ludusavi", 1)))
         self._bk_use_ludusavi_cb.setToolTip(
-            "On: detect saves with Ludusavi, fall back to manual paths.\n"
-            "Off: skip detection and use this game's manual paths directly."
+            tips.BK_LUDUSAVI
         )
         self._bk_use_ludusavi_cb.setSwitch("")
         # Shown as a choice, not a switch: "off" read as "no backups" when it
@@ -4241,8 +4102,7 @@ class GameDialog(_NAGODialog):
         self._bk_auto_cb = NAGOCheckBox("Back up on exit")
         self._bk_auto_cb.setChecked(bool(self.game.get("auto_backup", 0)))
         self._bk_auto_cb.setToolTip(
-            "Back up saves automatically when the game exits.\n"
-            "Runs silently, no prompt."
+            tips.BK_AUTO
         )
         self._bk_auto_cb.setSwitch("")
         _cb_row.addWidget(self._bk_auto_cb, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -4276,8 +4136,7 @@ class GameDialog(_NAGODialog):
         self._bk_restore_btn.setObjectName("secondary")
         self._bk_restore_btn.setStyleSheet(_BK_BTN_CSS)
         self._bk_restore_btn.setMinimumWidth(0)
-        self._bk_restore_btn.setToolTip("Lists this game's backups: restore one, or move\n"
-                                        "old ones to the Trash.")
+        self._bk_restore_btn.setToolTip(tips.BK_SHOW)
         self._bk_restore_btn.clicked.connect(self._on_restore)
         self._bk_edit_paths_btn = QPushButton("  Save paths")
         self._bk_edit_paths_btn.setIcon(ph_icon("folder-simple", 18))
@@ -4285,7 +4144,7 @@ class GameDialog(_NAGODialog):
         self._bk_edit_paths_btn.setObjectName("secondary")
         self._bk_edit_paths_btn.setStyleSheet(_BK_BTN_CSS)
         self._bk_edit_paths_btn.setMinimumWidth(0)
-        self._bk_edit_paths_btn.setToolTip("Edit the manually selected save paths for this game.")
+        self._bk_edit_paths_btn.setToolTip(tips.BK_PATHS_EDIT)
         self._bk_edit_paths_btn.clicked.connect(self._on_edit_manual_paths)
         # Re-run the card's visibility logic when Use Ludusavi is toggled, so the
         # "Set save paths…/Edit paths…" button surfaces the instant the box is
@@ -4684,13 +4543,11 @@ class GameDialog(_NAGODialog):
             # constant and the contextual wording lives in the tooltip.
             if _paths_live:
                 self._bk_edit_paths_btn.setToolTip(
-                    "Edit this game's save paths." if has_paths
-                    else "Set this game's save paths."
+                    tips.BK_PATHS_EDIT if has_paths else tips.BK_PATHS_SET
                 )
             else:
                 self._bk_edit_paths_btn.setToolTip(
-                    "Ludusavi is detecting saves for this game — "
-                    "turn it off to set paths manually."
+                    tips.BK_PATHS_LUDUSAVI
                 )
 
         # Show manual backup status if last backup was manual
@@ -5789,9 +5646,7 @@ class GameDialog(_NAGODialog):
             cb.blockSignals(False)
             cb.setEnabled(False)
             cb.setToolTip(
-                "Disabled while AI upscaling is on —\n"
-                "the upscaler forces XWayland (PROTON_ENABLE_WAYLAND=0)\n"
-                "so it can capture the game window."
+                tips.WAYLAND_UPSCALER
             )
             # HDR checkbox — force off, disabled (HDR requires Wayland)
             if hasattr(self, "_hdr_cb"):
@@ -5802,9 +5657,7 @@ class GameDialog(_NAGODialog):
                 self._hdr_cb.blockSignals(False)
                 self._hdr_cb.setEnabled(False)
                 self._hdr_cb.setToolTip(
-                    "Disabled while AI upscaling is on —\n"
-                    "HDR requires PROTON_ENABLE_WAYLAND=1 which conflicts\n"
-                    "with the upscaler's XWayland requirement."
+                    tips.HDR_UPSCALER
                 )
             # Gamescope checkbox — force off, disabled (gamescope owns compositor, conflicts with upscaler)
             if hasattr(self, "_gamescope_cb"):
@@ -5819,21 +5672,15 @@ class GameDialog(_NAGODialog):
                 # "Disabled while AI upscaling is on" only tells half the story.
                 if not shutil.which("gamescope"):
                     self._gamescope_cb.setToolTip(
-                        "Gamescope is not installed.\n"
-                        "Install via:  dnf install gamescope\n"
-                        "Then reopen this dialog."
+                        tips.GAMESCOPE_MISSING
                     )
                 else:
                     self._gamescope_cb.setToolTip(
-                        "Disabled while AI upscaling is on —\n"
-                        "gamescope creates its own compositor which prevents\n"
-                        "the upscaler from capturing the game window."
+                        tips.GAMESCOPE_UPSCALER
                     )
         else:
             cb.setEnabled(is_pg)
-            cb.setToolTip(
-                "Sets PROTON_ENABLE_WAYLAND=1 — use the native Wayland backend\ninstead of X11/XWayland"
-            )
+            cb.setToolTip(tips.WAYLAND)
             if is_pg:
                 cb.blockSignals(True)
                 cb.setChecked(bool(self._wayland_user_pref))
@@ -5851,9 +5698,7 @@ class GameDialog(_NAGODialog):
                 cb.blockSignals(False)
                 cb.setEnabled(False)
                 cb.setToolTip(
-                    "Forced on by HDR — PROTON_ENABLE_WAYLAND=1 is required\n"
-                    "for HDR output without Gamescope.\n"
-                    "Enable Gamescope or disable HDR to change this."
+                    tips.WAYLAND_FORCED_BY_HDR
                 )
             # Restore HDR checkbox — only if we previously disabled it
             if hasattr(self, "_hdr_cb") and hasattr(self, "_hdr_user_pref"):
@@ -5876,17 +5721,11 @@ class GameDialog(_NAGODialog):
                 self._gamescope_cb.setEnabled(_gs_installed)
                 if _gs_installed:
                     self._gamescope_cb.setToolTip(
-                        "Wraps the launch command with gamescope.\n"
-                        "Resolution is auto-detected from your primary screen.\n"
-                        "When HDR is also on: adds --hdr-enabled and injects DXVK_HDR=1.\n"
-                        "Requires gamescope to be installed (dnf install gamescope).\n"
-                        "Not applied to Steam-type games."
+                        tips.GAMESCOPE
                     )
                 else:
                     self._gamescope_cb.setToolTip(
-                        "Gamescope is not installed.\n"
-                        "Install via:  dnf install gamescope\n"
-                        "Then reopen this dialog."
+                        tips.GAMESCOPE_MISSING
                     )
                 del self._gamescope_user_pref
 
@@ -5896,7 +5735,7 @@ class GameDialog(_NAGODialog):
     # them. See the card's construction in _build() for the inclusion rule and
     # the list of variables deliberately left out.
 
-    _STEAM_OPTS_COPY_TIP = "Copy the line to the clipboard"
+    _STEAM_OPTS_COPY_TIP = tips.ST_COPY
 
     _STEAM_OPTS_DEFAULTS = {
         "no_esync": 0, "no_fsync": 0, "ntsync": "",
@@ -6298,7 +6137,7 @@ class GameDialog(_NAGODialog):
             _NAGOLog.session(f"[warn] steam launch-options copy: {e}")
             return
         self._st_copy_btn.setText("Copied")
-        self._st_copy_btn.setToolTip("Copied")
+        self._st_copy_btn.setToolTip(tips.ST_COPIED)
 
         def _restore():
             # The dialog can be closed inside this 1.5s window. Touching a
@@ -6373,9 +6212,7 @@ class GameDialog(_NAGODialog):
         cb.setEnabled(_installed and not _nwjs)
         combo.setEnabled(_installed and not _nwjs)
         if _installed:
-            _why = ("Not available through the NW.js runtime \u2014 MangoHud hangs\n"
-                    "NW.js on launch. Untick \u201cRun through the NW.js runtime\u201d\n"
-                    "to use it; your setting here is kept.")
+            _why = tips.NWJS_NO_MANGOHUD
             cb.setToolTip(_why if _nwjs else getattr(self, "_mh_tooltip", ""))
             combo.setToolTip(_why if _nwjs else getattr(self, "_fps_tooltip", ""))
         self._sync_mh_desc()
@@ -6766,8 +6603,7 @@ class GameDialog(_NAGODialog):
             self._prefix_dropdown_widget.setVisible(self._entity == "tool")
         if _is_install:
             self._exe_browse_btn.setToolTip(
-                f"Runs a Windows installer (.exe/.msi) inside this {self._noun}'s prefix.\n"
-                "Set the game executable via Browse afterward."
+                tips.run_installer_browse(self._noun)
             )
 
     def _on_exe_browse_btn_clicked(self):
@@ -7197,14 +7033,13 @@ class GameDialog(_NAGODialog):
         data = self._prefix_combo.currentData()
         if (data == "__new__" or data is None) and getattr(self, "_prefix_first_is_own", False):
             self._prefix_combo.setToolTip(
-                f"This {_util}'s own prefix — deletable from its context menu.")
+                tips.prefix_own(_util))
         elif data == "__new__" or data is None:
             self._prefix_combo.setToolTip(
-                f"Creates its own prefix — deletable later from this {_util}'s context menu.")
+                tips.prefix_new(_util))
         else:
             self._prefix_combo.setToolTip(
-                "Shares this existing prefix — NAGO won't create or delete it "
-                f"for this {_util}.")
+                tips.prefix_shared(_util))
 
     def _browse_gog_exe(self):
         """GOG Browse button: pick file → run path scan immediately.
@@ -7487,16 +7322,14 @@ class GameDialog(_NAGODialog):
             # Capable Proton: restore the standard tooltip. Leave enabled-state alone —
             # prefix-existence logic owns that. Only clear a Proton-block tooltip.
             if btn.toolTip().startswith("Winetricks needs"):
-                btn.setToolTip("Run Winetricks GUI")
+                btn.setToolTip(tips.WINETRICKS)
                 # If a prefix exists (button would otherwise be usable), re-enable.
                 if self.game.get("id") or (self._tmp_prefix_path and self._tmp_prefix_path.exists()):
                     btn.setEnabled(True)
         else:
             btn.setEnabled(False)
             btn.setToolTip(
-                "Winetricks needs GE-Proton, UMU-Proton, or another protonfixes build.\n"
-                "Plain Valve Proton (Steam's Proton Experimental / 9.0 / Hotfix) isn't supported\n"
-                "— umu can't run winetricks against it. Switch Proton to use this."
+                tips.WINETRICKS_NEEDS
             )
 
     def _get_prefix_tool_env(self) -> tuple[dict, str, str]:
@@ -7770,25 +7603,23 @@ class GameDialog(_NAGODialog):
             button.setIcon(ph_icon("x-circle", _icon_size))
             if _is_labeled:
                 button.setText("  Stop")
-                button.setToolTip("Stop — force-terminate this installer run")
+                button.setToolTip(tips.STOP_INSTALLER)
             else:
-                button.setToolTip("Stop — force-terminate this run")
+                button.setToolTip(tips.STOP_RUN)
         else:
             button.setIcon(ph_icon("file-archive", _icon_size))
             if _is_labeled and button is getattr(self, "_run_in_prefix_btn", None):
                 button.setText("  Run in prefix")
                 button.setToolTip(
-                    "Run executable in prefix — install software (e.g. Ubisoft Connect)\ninto this game's Wine prefix")
+                    tips.RUN_IN_PREFIX)
             elif _is_labeled:
                 button.setText("  Run installer")
                 button.setToolTip(
-                    f"Run a Windows installer (.exe/.msi) inside this {self._noun}'s prefix. "
-                    "Files need to land under your home folder to be visible afterward."
+                    tips.run_installer(self._noun)
                 )
             else:
                 button.setToolTip(
-                    "Run executable in prefix — install software (e.g. Ubisoft Connect)\ninto this game's Wine prefix"
-                )
+                    tips.RUN_IN_PREFIX)
 
     def _v2a_lock_for_installer(self, running: bool):
         """Add flow: while an installer runs from the exe row, lock what would
@@ -8124,9 +7955,9 @@ class GameDialog(_NAGODialog):
                 # Proton comes from the dialog's selector so it's always available.
                 if not self.game.get("id") and self._tmp_prefix_path and self._tmp_prefix_path.exists():
                     self._winetricks_btn.setEnabled(True)
-                    self._winetricks_btn.setToolTip("Run Winetricks GUI")
+                    self._winetricks_btn.setToolTip(tips.WINETRICKS)
                     self._winecfg_btn.setEnabled(True)
-                    self._winecfg_btn.setToolTip("Open Winecfg for this prefix")
+                    self._winecfg_btn.setToolTip(tips.WINECFG)
                     # ...but re-apply the Proton gate: winetricks stays off for Valve Proton.
                     self._sync_winetricks_for_proton()
                 # Stage 3a: the installer just finished — the worker already
@@ -8393,8 +8224,7 @@ class GameDialog(_NAGODialog):
             self._nwjs_edit_badge.setVisible(bool(_engine))
         if _engine:
             self._nwjs_pill.setToolTip(
-                f"RPG Maker {_engine.upper()} \u2014 running through your NW.js runtime\n"
-                f"instead of Proton. Runtime path: Settings \u25b8 Tools.")
+                tips.nwjs_pill(_engine.upper()))
         self._nwjs_pill.setVisible(bool(_engine) and not self.game)
 
     def _scan_exe_for_store(self, path: str):

@@ -51,6 +51,7 @@ from .widgets import _SegTab, _tight_btn, _v2_segbar, _v2_segbar_restyle
 from .game_dialog import GameDialog
 from . import theme as theme_mod  # live settings: read as theme_mod.NAME so changes are seen
 from . import prefix  # live settings: read as prefix.NAME so changes are seen
+from . import tooltips as tips
 
 
 # segment under the active tab button, creating a seamless connected look.
@@ -346,7 +347,7 @@ class SettingsPage(QWidget):
         self._card_size_slider.setPageStep(10)
         self._card_size_slider.setValue(int(self.config.get("card_width", theme_mod.CARD_W)))
         self._card_size_slider.setTickPosition(QSlider.TickPosition.NoTicks)
-        self._card_size_slider.setToolTip("Default: 180px")
+        self._card_size_slider.setToolTip(tips.CARD_SIZE)
         self._card_size_val = QLabel(f"{self._card_size_slider.value()}px")
         self._card_size_val.setObjectName("cardSizeVal")
         self._card_size_val.setFixedWidth(42)
@@ -540,7 +541,7 @@ class SettingsPage(QWidget):
         self._umu_install_btn.setIcon(ph_icon("upload-simple", 20))
         self._umu_install_btn.setObjectName("compatBtn")
         self._umu_install_btn.setFixedWidth(36)
-        self._umu_install_btn.setToolTip("Update umu-launcher")
+        self._umu_install_btn.setToolTip(tips.update("umu-launcher"))
         self._umu_install_btn.clicked.connect(self._on_umu_btn)
         umu_row.addWidget(self._umu_install_btn)
         tools_layout.addWidget(umu_row_w)
@@ -572,7 +573,7 @@ class SettingsPage(QWidget):
         self._wt_install_btn.setIcon(ph_icon("upload-simple", 20))
         self._wt_install_btn.setObjectName("compatBtn")
         self._wt_install_btn.setFixedWidth(36)
-        self._wt_install_btn.setToolTip("Update Winetricks")
+        self._wt_install_btn.setToolTip(tips.update("Winetricks"))
         self._wt_install_btn.clicked.connect(self._install_winetricks)
         wt_row.addWidget(self._wt_install_btn)
         self._wt_status_lbl = QLabel()
@@ -606,7 +607,7 @@ class SettingsPage(QWidget):
         self._lud_install_btn.setIcon(ph_icon("upload-simple", 20))
         self._lud_install_btn.setObjectName("compatBtn")
         self._lud_install_btn.setFixedWidth(36)
-        self._lud_install_btn.setToolTip("Install Ludusavi")
+        self._lud_install_btn.setToolTip(tips.install("Ludusavi"))
         self._lud_install_btn.clicked.connect(self._on_lud_btn)
         lud_row.addWidget(self._lud_install_btn)
         # Update Database button — refreshes the manifest (game-save database),
@@ -651,10 +652,9 @@ class SettingsPage(QWidget):
         self._smooth_scroll_chk.setChecked(bool(self.config.get("smooth_scroll", True)))
         self._hover_details_chk = NAGOCheckBox("Card details")
         self._hover_details_chk.setChecked(bool(self.config.get("card_hover_details", True)))
-        self._hover_details_chk.setToolTip("Name, playtime and the dark name fade show only on the card you point at.")
+        self._hover_details_chk.setToolTip(tips.HOVER_DETAILS)
         self._smooth_scroll_chk.setToolTip(
-            "Glide the library grid on mouse-wheel scrolling.\n"
-            "Touchpads are unaffected (already smooth).")
+            tips.SMOOTH_SCROLL)
         bhv.addWidget(self._smooth_scroll_chk)
         bhv.addStretch()
 
@@ -678,7 +678,7 @@ class SettingsPage(QWidget):
         sgdb_show.setIcon(ph_icon("eye", 22))
         sgdb_show.setObjectName("secondary")
         sgdb_show.setFixedWidth(52)
-        sgdb_show.setToolTip("Show / hide key")
+        sgdb_show.setToolTip(tips.SGDB_SHOW)
         sgdb_show.clicked.connect(lambda: self._toggle_key_visibility(self.key_input, sgdb_show))
         sgdb_row.addWidget(sgdb_lbl)
         sgdb_row.addWidget(self.key_input)
@@ -699,7 +699,7 @@ class SettingsPage(QWidget):
         ev.setSpacing(10)
         ev.setContentsMargins(12, 10, 12, 10)
         _genv_title = self._section_label("Global Environment Variables")
-        _genv_title.setToolTip("Applied to every Proton/native game launch. Per-game variables override these.")
+        _genv_title.setToolTip(tips.GLOBAL_ENV)
         ev.addWidget(_genv_title)
         self._global_env_grid = QWidget()
         self._global_env_grid.setObjectName("envGrid")
@@ -822,9 +822,7 @@ class SettingsPage(QWidget):
         _lbl = self._section_label("comet")
         _lbl.setFixedWidth(100)
         _lbl.setToolTip(
-            "GOG Galaxy Communication Service. Required for online lobbies, "
-            "achievements and friends in GOG games — without it, multiplayer "
-            "titles fall back to LAN-only.")
+            tips.COMET_TOOL)
         intg_grid.addWidget(_lbl, 0, 0, _V)
 
         self._comet_ver_pill = _pill_lbl(width=110)
@@ -838,7 +836,7 @@ class SettingsPage(QWidget):
         self._comet_install_btn.setIcon(ph_icon("upload-simple", 20))
         self._comet_install_btn.setObjectName("compatBtn")
         self._comet_install_btn.setFixedWidth(36)
-        self._comet_install_btn.setToolTip("Install comet")
+        self._comet_install_btn.setToolTip(tips.install("comet"))
         self._comet_install_btn.clicked.connect(self._on_comet_btn)
         intg_grid.addWidget(self._comet_install_btn, 0, 2, _V)
 
@@ -870,8 +868,7 @@ class SettingsPage(QWidget):
         self.comet_username_input.setObjectName("dlgInput")
         self.comet_username_input.setPlaceholderText("required by comet")
         self.comet_username_input.setToolTip(
-            "Name comet reports to the game. Not verified against your GOG "
-            "account — comet accepts any string.")
+            tips.COMET_USER)
         intg_grid.addWidget(self.comet_username_input, 0, 5, 1, 4, _V)
 
         # ── divider ───────────────────────────────────────────────────────────
@@ -896,8 +893,7 @@ class SettingsPage(QWidget):
         _gog_lbl = self._section_label("GOG")
         _gog_lbl.setFixedWidth(100)
         _gog_lbl.setToolTip(
-            "Sign-in happens on gog.com in your browser; NAGO never sees your "
-            "password. Only the returned token is stored.")
+            tips.GOG_SIGNIN)
         intg_grid.addWidget(_gog_lbl, 2, 0, _V)
 
         # Status text. wordWrap is OFF: in a single row a wrapping label grows
@@ -925,10 +921,7 @@ class SettingsPage(QWidget):
         self._gog_open_btn.setObjectName("secondary")
         self._gog_open_btn.setFixedWidth(52)
         self._gog_open_btn.setToolTip(
-            "Open GOG's login page in your browser.\n"
-            "After signing in, copy the address bar — NAGO watches the\n"
-            "clipboard for 2 minutes and picks the code up automatically.\n"
-            "Only GOG redirect URLs are matched; nothing else is read or kept.")
+            tips.GOG_OPEN)
         self._gog_open_btn.clicked.connect(self._on_gog_open_login)
         intg_grid.addWidget(self._gog_open_btn, 2, 6, _V)
 
@@ -936,7 +929,7 @@ class SettingsPage(QWidget):
         self._gog_submit_btn.setIcon(ph_icon("check", 22))
         self._gog_submit_btn.setObjectName("secondary")
         self._gog_submit_btn.setFixedWidth(52)
-        self._gog_submit_btn.setToolTip("Sign in with the pasted code")
+        self._gog_submit_btn.setToolTip(tips.GOG_SUBMIT)
         self._gog_submit_btn.clicked.connect(self._on_gog_submit_code)
         intg_grid.addWidget(self._gog_submit_btn, 2, 7, _V)
 
@@ -944,7 +937,7 @@ class SettingsPage(QWidget):
         self._gog_logout_btn.setIcon(ph_icon("x-circle", 22))
         self._gog_logout_btn.setObjectName("secondary")
         self._gog_logout_btn.setFixedWidth(52)
-        self._gog_logout_btn.setToolTip("Sign out — removes NAGO's stored token")
+        self._gog_logout_btn.setToolTip(tips.GOG_LOGOUT)
         self._gog_logout_btn.clicked.connect(self._on_gog_logout)
         intg_grid.addWidget(self._gog_logout_btn, 2, 8, _V)
 
@@ -973,16 +966,7 @@ class SettingsPage(QWidget):
         _nw_hdr = QHBoxLayout()
         _nw_lbl = self._section_label("NW.js Runtime")
         _nw_lbl.setToolTip(
-            "Path to the 'nw' binary from a Linux NW.js build (nwjs.io).\n"
-            "\n"
-            "RPG Maker MV/MZ games ship as NW.js apps, so a Windows-only\n"
-            "build can run natively here instead of through Proton — faster,\n"
-            "and with no Wine prefix. When you browse for a game executable\n"
-            "NAGO checks for the NW.js layout and offers the choice.\n"
-            "\n"
-            "One runtime serves every game; NAGO never copies it into a game\n"
-            "folder. Roughly one game in five still fails on case-sensitive\n"
-            "asset paths — switch that entry back to Proton.")
+            tips.NWJS_RUNTIME)
         _nw_hdr.addWidget(_nw_lbl)
         _nw_hdr.addStretch()
         # settingsPill, not fieldHint: this is a state readout (is the runtime
@@ -1056,7 +1040,7 @@ class SettingsPage(QWidget):
         self._opti_ver_pill = _pill_lbl(width=110)
         self._opti_install_btn = QPushButton()
         self._opti_install_btn.setIcon(ph_icon("upload-simple", 20))
-        self._opti_install_btn.setToolTip("Install OptiScaler")
+        self._opti_install_btn.setToolTip(tips.install("OptiScaler"))
         self._opti_install_btn.clicked.connect(self._on_opti_btn)
         # Who runs OptiScaler. Saved with Save (Cancel leaves it as it was).
         self._opti_mgr_combo = NAGOComboBox()
@@ -1066,14 +1050,7 @@ class SettingsPage(QWidget):
         self._opti_mgr_combo.setCurrentIndex(1 if optiscaler_manager() == "proton" else 0)
         self._opti_mgr_combo.setFixedWidth(130)
         self._opti_mgr_combo.setToolTip(
-            "By NAGO: NAGO's copy goes next to the game's exe while it runs —\n"
-            "only the game loads it, never its launcher. Any DLL name, As ASI,\n"
-            "OptiPatcher, a saved ini per game.\n"
-            "By Proton: PROTON_USE_OPTISCALER — the Proton build fetches its own\n"
-            "copy into the prefix (GE-Proton 11+ or Proton-CachyOS only). Loads\n"
-            "for every program in the prefix, launchers included; dxgi, d3d12,\n"
-            "dbghelp or winmm only.\n"
-            "Set to NAGO but not installed: games fall back to Proton's.")
+            tips.OPTI_MANAGER)
         self._refresh_opti_status()
         self._patcher_ver_pill = _pill_lbl(width=110)
         self._patcher_install_btn = QPushButton()
@@ -1468,17 +1445,14 @@ class SettingsPage(QWidget):
         _opti_row = _tool_row("o", "OptiScaler", "Swap DLSS, FSR, XeSS",
                               self._opti_ver_pill, self._opti_mgr_combo,
                               self._opti_install_btn)
-        _opti_row.setToolTip("Turn it on per game in Edit → Display.\n"
-                             "Install/update also fetches Ultimate ASI Loader "
-                             "(for loading it as OptiScaler.asi).")
+        _opti_row.setToolTip(tips.OPTI_TOOL)
         v.addWidget(_opti_row)
         # Its own row: a rolling build that game updates can break, so it is
         # updated on its own, without touching OptiScaler. No separator above:
         # it belongs with OptiScaler.
         _pat_row = _tool_row("p", "OptiPatcher", "OptiScaler plugin: DLSS inputs without spoofing",
                              self._patcher_ver_pill, self._patcher_install_btn)
-        _pat_row.setToolTip("Turn it on per game in Edit → Display (needs OptiScaler "
-                            "managed by NAGO).")
+        _pat_row.setToolTip(tips.PATCHER_TOOL)
         v.addWidget(_pat_row)
         v.addWidget(_sep())
         # NW.js: Browse + clear only. The path field stays the value revert()
@@ -1495,8 +1469,7 @@ class SettingsPage(QWidget):
 
         def _sync_nw(_=None):
             p = self.nwjs_path_input.text().strip()
-            self._nw_row.setToolTip(p or 'Select the file named “nw” (no extension) '
-                                         'inside the extracted NW.js folder')
+            self._nw_row.setToolTip(p or tips.NWJS_PICK)
         self.nwjs_path_input.textChanged.connect(_sync_nw)
         _sync_nw()
         v.addWidget(_sep())
@@ -1770,7 +1743,7 @@ class SettingsPage(QWidget):
         del_btn.setObjectName("envDelBtn")
         del_btn.setFixedWidth(28)
         del_btn.setFixedHeight(28)
-        del_btn.setToolTip("Remove variable")
+        del_btn.setToolTip(tips.REMOVE_VAR)
         del_btn.clicked.connect(lambda: self._remove_env_row(row_widget))
         # Live reserved-key validation. These vars are computed by NAGO and
         # dropped at launch (see NAGO_MANAGED_ENV); previously a reserved key
@@ -1780,10 +1753,7 @@ class SettingsPage(QWidget):
             bad = _inp.text().strip().upper() in NAGO_MANAGED_ENV
             _inp.setProperty("envKeyBad", bad)
             _inp.setToolTip(
-                "NAGO manages this variable itself — it's set from your prefix,\n"
-                "Proton and install-path settings, so a value here is ignored\n"
-                "at launch. Change it in the relevant setting instead."
-                if bad else "")
+                tips.ENV_MANAGED if bad else "")
             _st = _inp.style()
             _st.unpolish(_inp)
             _st.polish(_inp)
@@ -2137,7 +2107,7 @@ class SettingsPage(QWidget):
         # The pill sits in a one-line Tools row, so it carries a short state;
         # the specific complaint goes to its tooltip.
         self._nwjs_hint.setToolTip(
-            _problem or ("RPG Maker games run under Proton" if not _p else ""))
+            _problem or (tips.NWJS_UNSET if not _p else ""))
         self._nwjs_hint.setText(_text)
         self._nwjs_hint.setProperty("pillState", _state)
         # Qt does not restyle on a property change by itself — unpolish/polish
@@ -2177,12 +2147,11 @@ class SettingsPage(QWidget):
         self._umu_btn_role = role
         if role == "check":
             self._umu_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
-            self._umu_install_btn.setToolTip("Check for updates")
+            self._umu_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
             self._umu_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._umu_install_btn.setToolTip(
-                "Install update" if self._umu_stage == "update"
-                else "Install umu-launcher")
+                tips.INSTALL_UPDATE if self._umu_stage == "update" else tips.install("umu-launcher"))
 
     def _on_umu_btn(self):
         """Button dispatcher: check when idle, install when an update is staged
@@ -2328,13 +2297,13 @@ class SettingsPage(QWidget):
 
         if kind == "managed":
             self._set_pill(self._wt_ver_pill, version or "…", "ok")
-            self._wt_install_btn.setToolTip("Update Winetricks")
+            self._wt_install_btn.setToolTip(tips.update("Winetricks"))
         elif kind == "system":
             self._set_pill(self._wt_ver_pill, version or "…", "ok")
-            self._wt_install_btn.setToolTip("Fetch Winetricks (system install detected)")
+            self._wt_install_btn.setToolTip(tips.WT_FETCH)
         else:
             self._set_pill(self._wt_ver_pill, "Not installed", "error")
-            self._wt_install_btn.setToolTip("Install Winetricks")
+            self._wt_install_btn.setToolTip(tips.install("Winetricks"))
         self._wt_install_btn.setIcon(ph_icon("upload-simple", 20))
         self._wt_install_btn.setEnabled(True)
 
@@ -2398,12 +2367,11 @@ class SettingsPage(QWidget):
         self._lud_btn_role = role
         if role == "check":
             self._lud_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
-            self._lud_install_btn.setToolTip("Check for updates")
+            self._lud_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
             self._lud_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._lud_install_btn.setToolTip(
-                "Install update" if self._lud_stage == "update"
-                else "Install Ludusavi")
+                tips.INSTALL_UPDATE if self._lud_stage == "update" else tips.install("Ludusavi"))
 
     # ── comet / GOG ───────────────────────────────────────────────────────────
     def _refresh_comet_status(self):
@@ -2438,12 +2406,11 @@ class SettingsPage(QWidget):
         self._comet_btn_role = role
         if role == "check":
             self._comet_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
-            self._comet_install_btn.setToolTip("Check for updates")
+            self._comet_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
             self._comet_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._comet_install_btn.setToolTip(
-                "Install update" if getattr(self, "_comet_stage", "idle") == "update"
-                else "Install comet")
+                tips.INSTALL_UPDATE if getattr(self, "_comet_stage", "idle") == "update" else tips.install("comet"))
 
     def _refresh_gog_login_state(self):
         """Show sign-in vs signed-in. gog_is_logged_in() only checks that a
@@ -2580,12 +2547,11 @@ class SettingsPage(QWidget):
         self._opti_btn_role = role
         if role == "check":
             self._opti_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
-            self._opti_install_btn.setToolTip("Check for updates")
+            self._opti_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
             self._opti_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._opti_install_btn.setToolTip(
-                "Install update" if getattr(self, "_opti_stage", "idle") == "update"
-                else "Install OptiScaler")
+                tips.INSTALL_UPDATE if getattr(self, "_opti_stage", "idle") == "update" else tips.install("OptiScaler"))
 
     def _on_opti_btn(self):
         if getattr(self, "_opti_btn_role", "install") == "check":
@@ -2675,7 +2641,7 @@ class SettingsPage(QWidget):
         self._patcher_stage = "idle"
         if ver:
             self._set_pill(self._patcher_ver_pill, ver[:10], "ok")
-            self._patcher_ver_pill.setToolTip(f"Build {ver}")
+            self._patcher_ver_pill.setToolTip(tips.build(ver))
             self._set_patcher_btn_role("check")
         else:
             self._set_pill(self._patcher_ver_pill, "Not installed", "warn")
@@ -2685,12 +2651,11 @@ class SettingsPage(QWidget):
         self._patcher_btn_role = role
         if role == "check":
             self._patcher_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
-            self._patcher_install_btn.setToolTip("Check for updates")
+            self._patcher_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
             self._patcher_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._patcher_install_btn.setToolTip(
-                "Install update" if getattr(self, "_patcher_stage", "idle") == "update"
-                else "Install OptiPatcher")
+                tips.INSTALL_UPDATE if getattr(self, "_patcher_stage", "idle") == "update" else tips.install("OptiPatcher"))
 
     def _on_patcher_btn(self):
         if getattr(self, "_patcher_btn_role", "install") == "check":

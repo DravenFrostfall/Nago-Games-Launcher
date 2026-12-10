@@ -116,9 +116,6 @@ _LEGACY_DX_ENV = {
     "PROTON_USE_D7VK": "1",      # GE-Proton
     "PROTON_D7VK_DDRAW": "1",    # Proton Wineland
 }
-_LEGACY_DX_TIP = ("Runs Direct3D 7/8 and DirectDraw games through Vulkan "
-                  "(DXVK, D7VK). For older games that stutter or draw wrong. "
-                  "Needs GE-Proton or Proton Wineland.")
 
 
 def _runtime_family(game_type: str) -> str:

@@ -51,6 +51,7 @@ from .library_page import DragBar, LibraryPage
 from .launch import _log_session_info, PrefixStats
 from .pages import HistoryPage, LogsPage, SettingsDialog
 from . import theme  # live settings: read as theme.NAME so changes are seen
+from . import tooltips as tips
 
 
 # ── Main Window ────────────────────────────────────────────────────────────────
@@ -496,7 +497,7 @@ class MainWindow(QMainWindow):
         self._add_cat_btn.setStyleSheet("QPushButton#addCatBtn { text-align: center; }")
         self._add_cat_btn.setFixedHeight(34)
         self._add_cat_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._add_cat_btn.setToolTip("New category")
+        self._add_cat_btn.setToolTip(tips.NEW_CATEGORY)
         self._add_cat_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._add_cat_btn.clicked.connect(self._add_category)
         _nav_layout.addWidget(self._add_cat_btn)
@@ -588,7 +589,7 @@ class MainWindow(QMainWindow):
         self._show_hidden_btn.setChecked(False)
         self._show_hidden_btn.setFixedSize(36, 36)
         self._show_hidden_btn.setObjectName("iconBtn")
-        self._show_hidden_btn.setToolTip("Show hidden games")
+        self._show_hidden_btn.setToolTip(tips.show_hidden("games"))
         self._show_hidden_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._show_hidden_btn.toggled.connect(self._on_toggle_show_hidden)
         self._apply_hidden_btn_style(self.config.get("accent_color", DEFAULT_ACCENT))
@@ -618,7 +619,7 @@ class MainWindow(QMainWindow):
         self.add_btn.setIconSize(QSize(20, 20))
         self.add_btn.setFixedSize(36, 36)
         self.add_btn.setObjectName("iconBtn")
-        self.add_btn.setToolTip("Add game")
+        self.add_btn.setToolTip(tips.ADD_GAME)
         self.add_btn.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.add_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.add_btn.clicked.connect(self._add_game)
@@ -630,7 +631,7 @@ class MainWindow(QMainWindow):
         self.btn_settings.setIcon(ph_icon("gear", 20))
         self.btn_settings.setIconSize(QSize(20, 20))
         self.btn_settings.setFixedSize(36, 36)
-        self.btn_settings.setToolTip("Settings  (Ctrl+,)")
+        self.btn_settings.setToolTip(tips.SETTINGS)
         self.btn_settings.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.btn_settings.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_settings.clicked.connect(lambda: self._show_settings())
@@ -764,7 +765,7 @@ class MainWindow(QMainWindow):
         self._logs_btn.setCheckable(True)
         self._logs_btn.setFixedHeight(22)
         self._logs_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._logs_btn.setToolTip("Show logs (Ctrl+L)")
+        self._logs_btn.setToolTip(tips.LOGS_SHOW)
         self._logs_btn.toggled.connect(self._set_logs_open)
         # Positioned by hand (not a layout on the label): a layout would sit
         # inside the label's padding, and widening the padding to keep long
@@ -850,7 +851,7 @@ class MainWindow(QMainWindow):
                 b.setText("")
                 b.setStyleSheet("")
                 b.setFixedSize(36, 36)
-        self.btn_settings.setToolTip("Ctrl+," if on else "Settings  (Ctrl+,)")
+        self.btn_settings.setToolTip(tips.SETTINGS_SHORT if on else tips.SETTINGS)
 
     def _fit_topbar_labels(self):
         """Labels whenever the bar has the room: with labels in (the longer
@@ -1506,7 +1507,7 @@ class MainWindow(QMainWindow):
             self._logs_split.setSizes([max(1, total - h), h])
             self.logs_page.refresh()
             self._logs_btn.setText("Logs  \u25be")
-            self._logs_btn.setToolTip("Hide logs (Ctrl+L)")
+            self._logs_btn.setToolTip(tips.LOGS_HIDE)
         else:
             h = self._logs_drawer.height()
             if h >= 160:
@@ -1516,7 +1517,7 @@ class MainWindow(QMainWindow):
             # Nothing to tail into while closed; refresh() restarts it on open.
             self.logs_page._stop_watcher()
             self._logs_btn.setText("Logs  \u25b4")
-            self._logs_btn.setToolTip("Show logs (Ctrl+L)")
+            self._logs_btn.setToolTip(tips.LOGS_SHOW)
         if self._logs_btn.isChecked() != open_:
             self._logs_btn.blockSignals(True)
             self._logs_btn.setChecked(open_)
@@ -1573,11 +1574,11 @@ class MainWindow(QMainWindow):
         self._show_hidden_btn.blockSignals(False)
         if checked:
             self._show_hidden_btn.setIcon(ph_icon("eye", 20))
-            self._show_hidden_btn.setToolTip(f"Back to {page_noun}")
+            self._show_hidden_btn.setToolTip(tips.back_to(page_noun))
             self.search_box.setPlaceholderText(f"Search hidden {item_noun}…")
         else:
             self._show_hidden_btn.setIcon(ph_icon("eye-slash", 20))
-            self._show_hidden_btn.setToolTip(f"Show hidden {item_noun}")
+            self._show_hidden_btn.setToolTip(tips.show_hidden(item_noun))
             self.search_box.setPlaceholderText(f"Search {item_noun}…")
 
     def _enter_grid(self, grid, cat):
@@ -1645,11 +1646,11 @@ class MainWindow(QMainWindow):
         page_noun, item_noun = self._grid_nouns(grid)
         if checked:
             self._show_hidden_btn.setIcon(ph_icon("eye", 20))
-            self._show_hidden_btn.setToolTip(f"Back to {page_noun}")
+            self._show_hidden_btn.setToolTip(tips.back_to(page_noun))
             self.search_box.setPlaceholderText(f"Search hidden {item_noun}…")
         else:
             self._show_hidden_btn.setIcon(ph_icon("eye-slash", 20))
-            self._show_hidden_btn.setToolTip(f"Show hidden {item_noun}")
+            self._show_hidden_btn.setToolTip(tips.show_hidden(item_noun))
             self.search_box.setPlaceholderText(f"Search {item_noun}…")
         cat = self._active_cat_id if grid is self.library_page else None
         grid._apply_filter(self.search_box.text(), cat)

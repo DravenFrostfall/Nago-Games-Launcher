@@ -33,6 +33,7 @@ from .saves import (
     _detect_renpy, _find_install_dir, _find_renpy_save_dir_candidates,
     _renpy_save_globs, ludusavi_roots_for_game,
 )
+from . import tooltips as tips
 
 
 def _renpy_store_save_dir(game_id: int, folder_name: str) -> None:
@@ -1584,13 +1585,12 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self._del_btn = QPushButton("  Delete")
         self._del_btn.setObjectName("secondary")
         self._del_btn.setIcon(ph_icon("trash", 18))
-        self._del_btn.setToolTip("Move the selected backup to the Trash. Backups\n"
-                                 "built on it (differential) go with it.")
+        self._del_btn.setToolTip(tips.BK_DELETE)
         self._del_btn.clicked.connect(self._on_delete)
         self._del_all_btn = QPushButton("  Delete all")
         self._del_all_btn.setObjectName("secondary")
         self._del_all_btn.setIcon(ph_icon("trash", 18))
-        self._del_all_btn.setToolTip("Move every backup of this game to the Trash.")
+        self._del_all_btn.setToolTip(tips.BK_DELETE_ALL)
         self._del_all_btn.clicked.connect(self._on_delete_all)
         btn_close = QPushButton("  Close")
         btn_close.setObjectName("secondary")

@@ -28,6 +28,7 @@ from .threads import _NAGOThread
 from .art_workers import SGDBWorker
 from .combos import NAGOComboBox
 from .widgets import NAGOChoiceBar
+from . import tooltips as tips
 
 
 # ── VNDB Worker ───────────────────────────────────────────────────────────────
@@ -297,10 +298,7 @@ class CoverPickerDialog(_NAGODialog):
         footer.addWidget(self.selection_lbl, 1)
         no_cover_btn = QPushButton(f"No {self._noun}")
         no_cover_btn.setObjectName("secondary")
-        no_cover_btn.setToolTip("Remove the current hero — the banner uses the cover"
-                                if self._kind == "hero" else
-                                "Remove the current icon" if self._kind == "icon" else
-                                "Remove the current cover and use no art")
+        no_cover_btn.setToolTip(tips.art_remove(self._kind))
         no_cover_btn.clicked.connect(self._clear_cover)
         footer.addWidget(no_cover_btn)
         cancel_btn = QPushButton("  Cancel")
@@ -1118,7 +1116,7 @@ class ArtPickerDialog(_NAGODialog):
         self.more_btn = QPushButton("  More")
         self.more_btn.setIcon(ph_icon("dots-three", 22))
         self.more_btn.setObjectName("secondary")
-        self.more_btn.setToolTip("Browse for a file, or remove art")
+        self.more_btn.setToolTip(tips.ART_MORE)
         self.more_btn.clicked.connect(lambda: self._art_menu(self.more_btn))
         foot.addWidget(self.more_btn)
         foot.addSpacing(6)

@@ -135,7 +135,7 @@ def optipatcher_file() -> "Path | None":
 def optiscaler_extras_text() -> str:
     """Tooltip line for Settings: the ASI loader bundled with OptiScaler."""
     a = (load_config().get("optiscaler_asi_loader") or "") if asi_loader_file() else ""
-    return f"ASI loader (for As ASI): {a or 'not installed'}"
+    return f"ASI loader, for ASI mode: {a or 'not installed'}"
 
 
 def optiscaler_bundle_current() -> str:

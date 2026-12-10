@@ -23,6 +23,7 @@ from .proton import (
     _proton_missing_label, _proton_pretty, _proton_value_is_missing,
     find_proton_installations, find_system_wine,
 )
+from . import tooltips as tips
 
 
 # ── Combo separator delegate ───────────────────────────────────────────────────
@@ -1018,11 +1019,8 @@ class _OptiPanesPopup(_ProtonPanesPopup):
     """OptiScaler's load method: DLL names on one pane, ASI loader names on
     the other — the same two-pane picker as Proton's."""
     FAMILIES = (
-        ("dll", "As a DLL", "OptiScaler goes next to the game's exe under this\n"
-                            "name. Use the one the game's OptiScaler wiki page names."),
-        ("asi", "As ASI",   "OptiScaler.asi, loaded by an ASI loader under this name. "
-                            "Auto uses a loader the game already has (ScriptHook,\n"
-                            "a mod loader…), else puts NAGO's in under the first free name."),
+        ("dll", "As a DLL", tips.OPTI_AS_DLL),
+        ("asi", "As ASI",   tips.OPTI_AS_ASI),
     )
     STRIP = {"asi": ("ASI:",)}
     HAS_CUSTOM = False
@@ -1107,7 +1105,7 @@ class ProtonComboBox(QWidget):
         # ── Shared: rescan button (icon + text in horizontal mode) ────────────
         rescan_btn = QPushButton()
         rescan_btn.setObjectName("secondary")
-        rescan_btn.setToolTip("Rescan for Proton installations")
+        rescan_btn.setToolTip(tips.PROTON_RESCAN)
         rescan_btn.clicked.connect(self._rescan)
         if self._horizontal:
             rescan_btn.setIcon(ph_icon("atom", 22))
