@@ -181,45 +181,6 @@ class GameDialog(_NAGODialog):
         if not self._centered_once:
             self._centered_once = True
             self._cap_size_to_screen()
-            QTimer.singleShot(0, self._fit_v2_height)
-
-    def _fit_v2_height(self):
-        """Grow the dialog until no section needs its scrollbar. The fixed
-        820 px fits with NAGO's test fonts, but a bigger system font or
-        scaling makes the pages taller; measuring beats guessing a number.
-        Only ever grows (a dialog shrinking under the mouse jumps), and never
-        past the screen — there the scrollbar is the fallback."""
-        pages = getattr(self, "_v2_pages", None)
-        if not pages or not self.isVisible():
-            return
-        over = 0
-        for sa in pages.values():
-            pg, vp = sa.widget(), sa.viewport()
-            if pg is None or vp.width() <= 0:
-                continue
-            lay = pg.layout()
-            need = lay.heightForWidth(vp.width()) if (lay and lay.hasHeightForWidth()) else -1
-            if need < 0:
-                need = pg.sizeHint().height()
-            over = max(over, need - vp.height(),
-                       sa.verticalScrollBar().maximum() if sa.isVisible() else 0)
-        if over <= 0:
-            return
-        h = self.height() + over
-        screen = self._target_screen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            h = min(h, avail.height() - 48)
-            if h <= self.height():
-                return
-            self.setMaximumHeight(max(self.maximumHeight(), h))
-            self.setFixedHeight(h)
-            # Keep the footer on screen: shift up by what went past the bottom.
-            g = self.frameGeometry()
-            if g.bottom() > avail.bottom() - 24:
-                self.move(g.x(), max(avail.top() + 24, g.y() - (g.bottom() - avail.bottom() + 24)))
-        else:
-            self.setFixedHeight(h)
 
     def _lock_height(self):
         # One height for every entry kind (Add included): the sections take
@@ -228,7 +189,11 @@ class GameDialog(_NAGODialog):
         # the OptiScaler name warning (two lines) and the "Game supports" scan
         # line both showing, it needed a scrollbar. +36 = room for each of
         # those two lines to wrap one 18 px line further than measured.
-        EDIT_H = 820
+        # 880 since the OptiScaler section (As ASI row): measured worst case
+        # (two-line warning + rt-upscaler open) needs ~845; NAGO ships its
+        # own font (Inter), so that holds on every system. A fixed number on
+        # purpose — the dialog must not resize itself.
+        EDIT_H = 880
         h = EDIT_H
 
         # setFixedHeight pins min == max, which silently overrides
@@ -3645,10 +3610,6 @@ class GameDialog(_NAGODialog):
         self._v2_stack.setCurrentWidget(self._v2_pages[key])
         for k, it in self._v2_nav.items():
             it.setActive(k == key)
-        # No _fit_v2_height here: re-measuring on every tab switch resized
-        # the dialog going to Save backups and back (that page fills in its
-        # counts after opening). Measured once on open, and when Display
-        # grows a warning line.
         if key == "backup" and hasattr(self, "_bk_list"):
             self._bk_list_seen = True
             self._bk_list_load()
@@ -7511,8 +7472,6 @@ class GameDialog(_NAGODialog):
                            "OptiScaler, press the update button.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
-        # A warning line appearing can push the page past the dialog.
-        QTimer.singleShot(0, self._fit_v2_height)
         # What the ASI choice resolves to, in As ASI's own subtitle line.
         if self._opti_asi_cb._switch:
             self._opti_asi_cb.setDescription(info if (on and asi and info)
