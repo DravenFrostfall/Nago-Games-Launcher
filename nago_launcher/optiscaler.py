@@ -29,7 +29,7 @@ from .common import OPTISCALER_GAMES, OPTISCALER_HOME, _requests
 from .logs import _NAGOLog
 from .db import load_config, merge_save_config
 from .threads import _NAGOThread
-from .processes import _count_wineprefix_processes
+from .prefix import _norm_prefix_path
 from .upscalers import OPTISCALER_DLL_NAMES
 
 
@@ -70,6 +70,100 @@ def get_optiscaler_version() -> str:
 
 def _game_data_dir(gid) -> Path:
     return OPTISCALER_GAMES / str(gid)
+
+
+# ── Prefix activity ───────────────────────────────────────────────────────────
+def _prefix_busy(wineprefix: str) -> int:
+    """How many processes run in this Wine prefix. Matches WINEPREFIX the way
+    the kill code does (_norm_prefix_path): Proton runs Wine with
+    WINEPREFIX=<prefix>/pfx while NAGO starts umu with <prefix>, and
+    <prefix>/pfx -> . — so both spellings, and any symlinked route, count."""
+    want = _norm_prefix_path(wineprefix) if wineprefix else ""
+    if not want:
+        return 0
+    found = 0
+    try:
+        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
+    except Exception:
+        return 0
+    for pid_dir in pids:
+        try:
+            raw = (pid_dir / "environ").read_bytes()
+        except Exception:
+            continue
+        for item in raw.split(b"\x00"):
+            if item.startswith(b"WINEPREFIX="):
+                val = item[11:].decode("utf-8", "surrogateescape")
+                if val and _norm_prefix_path(val) == want:
+                    found += 1
+                break
+    return found
+
+
+# ── Per-run ini tweaks ────────────────────────────────────────────────────────
+def _ini_get(text: str, section: str, key: str) -> "str | None":
+    cur = None
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("[") and t.endswith("]"):
+            cur = t[1:-1].strip().lower()
+        elif cur == section.lower() and "=" in t and not t.startswith(";"):
+            k, v = t.split("=", 1)
+            if k.strip().lower() == key.lower():
+                return v.strip()
+    return None
+
+
+def _ini_set(text: str, section: str, key: str, value: str) -> str:
+    """Set an existing key in a section, keeping the file's line endings."""
+    out, cur = [], None
+    for line in text.splitlines(keepends=True):
+        t = line.strip()
+        if t.startswith("[") and t.endswith("]"):
+            cur = t[1:-1].strip().lower()
+        elif cur == section.lower() and "=" in t and not t.startswith(";"):
+            k = t.split("=", 1)[0]
+            if k.strip().lower() == key.lower():
+                eol = line[len(line.rstrip("\r\n")):]
+                line = f"{k.strip()}={value}{eol}"
+        out.append(line)
+    return "".join(out)
+
+
+def _log_tweaks(gid) -> dict:
+    """Ini values NAGO sets for a run when the game's ini leaves them on auto:
+    a log file (Info level — the default, Trace, is heavy) written straight
+    into NAGO's per-game folder, whatever folder the game runs from. That log
+    is how NAGO tells whether OptiScaler actually loaded."""
+    log = _game_data_dir(gid) / "OptiScaler.log"
+    return {"LogToFile": "true", "LogLevel": "2",
+            "LogFileName": "Z:" + str(log).replace("/", "\\")}
+
+
+def _apply_log_tweaks(ini_text: str, gid) -> "tuple[str, dict]":
+    applied = {}
+    for k, v in _log_tweaks(gid).items():
+        if (_ini_get(ini_text, "Log", k) or "").lower() == "auto":
+            ini_text = _ini_set(ini_text, "Log", k, v)
+            applied[k] = v
+    return ini_text, applied
+
+
+def _revert_log_tweaks(ini_text: str, applied: dict) -> str:
+    """Put NAGO's run-only values back to auto before the ini is saved as the
+    game's own — unless the user changed them in the overlay meanwhile."""
+    for k, v in applied.items():
+        if (_ini_get(ini_text, "Log", k) or "") == v:
+            ini_text = _ini_set(ini_text, "Log", k, "auto")
+    return ini_text
+
+
+def _read_ini(p: Path) -> str:
+    return p.read_bytes().decode("utf-8", "surrogateescape")
+
+
+def _write_ini(p: Path, text: str) -> None:
+    p.write_bytes(text.encode("utf-8", "surrogateescape"))
 
 
 # ── Download / update ─────────────────────────────────────────────────────────
@@ -317,7 +411,8 @@ def optiscaler_deploy(game: dict, dll_name: str, wineprefix: str) -> "int | None
         state = _load_state()
         gen = int(state.get("_gen", 0)) + 1
         rec = {"dir": str(target), "created": [], "ini": False, "pfx": wineprefix,
-               "gen": gen, "version": src.name, "pre_runtime": pre_runtime}
+               "gen": gen, "version": src.name, "pre_runtime": pre_runtime,
+               "started": time.time(), "log_tweaks": {}}
         state["_gen"] = gen
         state[gid] = rec
         _save_state(state)          # written first, so a crash mid-way is still cleaned up
@@ -346,7 +441,8 @@ def optiscaler_deploy(game: dict, dll_name: str, wineprefix: str) -> "int | None
             if not ini.is_file():
                 ini.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src / "OptiScaler.ini", ini)
-            shutil.copy2(ini, target / "OptiScaler.ini")
+            text, rec["log_tweaks"] = _apply_log_tweaks(_read_ini(ini), gid)
+            _write_ini(target / "OptiScaler.ini", text)
             rec["ini"] = True
         except OSError as e:
             # Typically a drive that can't hold symlinks (exFAT, FAT32).
@@ -390,7 +486,8 @@ def _undeploy(gid: str) -> None:
                 if ini.is_file() and not ini.is_symlink():
                     data.mkdir(parents=True, exist_ok=True)
                     if ini.stat().st_size > 0:
-                        shutil.copy2(ini, data / "OptiScaler.ini")
+                        _write_ini(data / "OptiScaler.ini",
+                                   _revert_log_tweaks(_read_ini(ini), rec.get("log_tweaks") or {}))
                     ini.unlink()
             except OSError:
                 pass
@@ -412,6 +509,18 @@ def _undeploy(gid: str) -> None:
         state.pop(gid, None)
         _save_state(state)
     _NAGOLog.launch(f"optiscaler     removed from {d}")
+    if (rec.get("log_tweaks") or {}).get("LogFileName"):
+        log = data / "OptiScaler.log"
+        try:
+            loaded = log.is_file() and log.stat().st_mtime >= float(rec.get("started", 0)) - 1
+        except OSError:
+            loaded = False
+        if loaded:
+            _NAGOLog.launch(f"optiscaler     it loaded this run — log: {log}")
+        else:
+            _NAGOLog.launch("[warn] optiscaler    it did NOT load this run (no log written). "
+                            f"The game may ignore {', '.join(n for n in rec.get('created', []) if n.lower() in OPTISCALER_DLL_NAMES) or 'that file name'} — "
+                            "pick another file name in Edit → Display (check OptiScaler's wiki page for the game).")
 
 
 def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
@@ -423,12 +532,16 @@ def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
 
     def _wait():
         time.sleep(3)
+        idle = 0
         while True:
             with _STATE_LOCK:
                 rec = _load_state().get(gid)
                 if not rec or rec.get("gen") != gen:
                     return
-                if not wineprefix or _count_wineprefix_processes(wineprefix) == 0:
+                # Two idle checks in a row (5 s apart), so a launcher that
+                # quits a moment before it starts the game doesn't count.
+                idle = idle + 1 if (not wineprefix or _prefix_busy(wineprefix) == 0) else 0
+                if idle >= 2:
                     _undeploy(gid)
                     return
             time.sleep(5)
