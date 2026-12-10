@@ -874,6 +874,16 @@ class _ElideLabel(QLabel):
             self.setToolTip(self._full if shown != self._full else "")
 
 
+class FixedSlotLabel(QLabel):
+    """A word-wrapped label that takes the height its layout gives it and
+    never asks for its own. A wrapping QLabel reports height-for-width, and
+    inside a stacked widget that switches the whole page's scroll area to
+    height-for-width sizing, which grows the page to its preferred height:
+    a scrollbar flashes in, and the stretch item jumps, while it shows."""
+    def hasHeightForWidth(self) -> bool:
+        return False
+
+
 class LeftDoubleClickList(QListWidget):
     """QListWidget whose double-click acts only for the left button. Qt emits
     itemDoubleClicked for any button, so a right double-click used to

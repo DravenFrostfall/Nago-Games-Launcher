@@ -37,7 +37,7 @@ from .gog import (
 )
 from .theme import _current_theme, _t, _tint
 from .icons import _ButtonSpinner, ph_icon, store_icon, WINDOWS_EXE_EXTS
-from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOMessageBox
+from .widgets_base import _HairLine, _NAGODialog, FixedSlotLabel, NAGOCheckBox, NAGOMessageBox
 from .prefix import (
     _norm_prefix_path, _path_within, _tidy_folder_title,
     _trash_or_delete_path, add_dll_overrides, apply_user_env, clean_game_name,
@@ -4044,7 +4044,7 @@ class GameDialog(_NAGODialog):
         self._bk_state_stack.addWidget(self._bk_tiles_row)
 
         # Busy/prompt status — page 2 of the stack.
-        self._bk_status = QLabel("")
+        self._bk_status = FixedSlotLabel("")
         self._bk_status.setObjectName("bkInfo")
         self._bk_status.setWordWrap(True)
         self._bk_status.setAlignment(Qt.AlignmentFlag.AlignLeft
@@ -4195,7 +4195,7 @@ class GameDialog(_NAGODialog):
         self._bk_list_stack = QStackedWidget()
         self._bk_list = SaveListView()
         self._bk_list.refresh_requested.connect(lambda: self._bk_list_load(force=True))
-        self._bk_list_msg = QLabel("")
+        self._bk_list_msg = FixedSlotLabel("")
         self._bk_list_msg.setObjectName("bkInfo")
         self._bk_list_msg.setWordWrap(True)
         self._bk_list_msg.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -4305,16 +4305,47 @@ class GameDialog(_NAGODialog):
         self._bk_list_msg.setText(text)
         self._bk_list_stack.setCurrentWidget(self._bk_list_msg)
 
+    def _bk_list_showing_rows(self) -> bool:
+        return self._bk_list_stack.currentWidget() is self._bk_list.parentWidget()
+
+    def _bk_list_wait(self, text: str):
+        """A rescan started. With rows already on screen they stay there until
+        the result arrives: swapping them for a one-line note made the box
+        shrink, then grow back with every folder closed."""
+        if not self._bk_list_showing_rows():
+            self._bk_list_note(text)
+
     def _bk_list_show(self, kind: str, payload):
         if kind == "msg":
             self._bk_list_note(payload)
         elif not payload:
             self._bk_list_note("No save files found yet.")
         else:
+            lst = self._bk_list
+            if (self._bk_list_showing_rows()
+                    and payload == getattr(self, "_bk_list_rows_shown", None)):
+                return                      # same saves: leave the list alone
+            # Rebuilt in place, keeping the open folders and scroll position.
+            opened = set()
+            for i in range(lst.topLevelItemCount()):
+                it = lst.topLevelItem(i)
+                if it.isExpanded():
+                    opened.add((it.data(0, Qt.ItemDataRole.UserRole) or {}).get("path"))
+            scroll = lst.verticalScrollBar().value()
             exe = self._current_exe_from_ui() or (self.game.get("exe_path") or "")
             inst = (self.game.get("install_dir") or "").strip() or (_find_install_dir(exe) if exe else "")
-            self._bk_list.set_rows(payload, inst)
-            self._bk_list_stack.setCurrentWidget(self._bk_list.parentWidget())
+            lst.setUpdatesEnabled(False)
+            try:
+                lst.set_rows(payload, inst)
+                for i in range(lst.topLevelItemCount()):
+                    it = lst.topLevelItem(i)
+                    if (it.data(0, Qt.ItemDataRole.UserRole) or {}).get("path") in opened:
+                        it.setExpanded(True)
+                lst.verticalScrollBar().setValue(scroll)
+            finally:
+                lst.setUpdatesEnabled(True)
+            self._bk_list_rows_shown = payload
+            self._bk_list_stack.setCurrentWidget(lst.parentWidget())
 
     def _bk_list_done(self, job: int, key: tuple, kind: str, payload):
         if job != self._bk_list_job:
@@ -4359,13 +4390,13 @@ class GameDialog(_NAGODialog):
             if not paths:
                 self._bk_list_note("No save paths set yet. Pick them with Save paths.")
                 return
-            self._bk_list_note("Reading save paths…")
+            self._bk_list_wait("Reading save paths…")
             self._bk_list_start(SaveListWorker(game, manual=paths), job, key)
             return
         if not key[1]:
             self._bk_list_note("Install Ludusavi to see where this game saves.")
             return
-        self._bk_list_note("Looking for saves…")
+        self._bk_list_wait("Looking for saves…")
         stored = key[3]
         if stored:
             self._bk_list_start(SaveListWorker(dict(game, ludusavi_title=stored),
