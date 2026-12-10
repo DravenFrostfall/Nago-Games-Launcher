@@ -25,7 +25,7 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 - **Proton management** — auto-detects all installed Proton versions (GE-Proton, CachyOS Proton, Steam Proton, system-installed)
 - **umu-launcher integration** — all Proton/GOG games run through umu unconditionally; auto-installs on first run
 - **Sync support** — esync, fsync, and ntsync per game
-- **FSR 4 / OptiScaler** — FSR 4 upgrade per game, and NAGO-managed [OptiScaler](https://github.com/optiscaler/OptiScaler): installed and updated from Settings → Tools, placed next to the game's exe only while it runs, so store launchers (Rockstar, EA, Ubisoft) never load it
+- **FSR 4 / OptiScaler** — FSR 4 upgrade per game, and NAGO-managed [OptiScaler](https://github.com/optiscaler/OptiScaler): installed and updated from Settings → Tools, placed next to the game's exe only while it runs, so store launchers (Rockstar, EA, Ubisoft) never load it. Loads as a DLL name or as `OptiScaler.asi` through an ASI loader (NAGO's Ultimate ASI Loader, or one a mod already installed), with optional [OptiPatcher](https://github.com/optiscaler/OptiPatcher)
 - **MangoHud** — per game, kept off store launcher windows
 - **Custom launch options** — pre/post launch commands, environment variable overrides
 - **Categories** — organize your library with custom categories
@@ -96,7 +96,7 @@ NAGO will download and install these automatically to `~/.local/share/nago-launc
 
 ### Optional tools (installed from Settings → Tools)
 
-- [OptiScaler](https://github.com/optiscaler/OptiScaler) — upscaler swap (DLSS/FSR/XeSS). Its releases are `.7z` archives, so unpacking needs **7-Zip** (`sudo dnf install 7zip` on Fedora, `sudo pacman -S 7zip` on Arch) or `bsdtar`.
+- [OptiScaler](https://github.com/optiscaler/OptiScaler) — upscaler swap (DLSS/FSR/XeSS). Its releases are `.7z` archives, so unpacking needs **7-Zip** (`sudo dnf install 7zip` on Fedora, `sudo pacman -S 7zip` on Arch) or `bsdtar`. Install/update also fetches Ultimate ASI Loader and OptiPatcher.
 - [comet](https://github.com/imLinguin/comet) — GOG achievements and online features
 
 ### Proton

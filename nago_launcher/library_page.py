@@ -1636,13 +1636,26 @@ class LibraryPage(QWidget):
             _opti_dll = (game.get("optiscaler_dll") or "").strip()
             if (_opti_dll and game["game_type"] in ("proton", "gog")
                     and not _nwjs_active and env.get("WINEPREFIX")):
-                _opti_gen = optiscaler_deploy(game, _opti_dll, env["WINEPREFIX"])
-                if _opti_gen is not None:
-                    _opti_name = _opti_dll[:-4]
+                _opti_res = optiscaler_deploy(game, _opti_dll, env["WINEPREFIX"])
+                if _opti_res is not None:
+                    _opti_gen = _opti_res["gen"]
+                    # OptiScaler's DLL name, or the ASI loader's. Names your
+                    # own WINEDLLOVERRIDES already covers are left as you set.
                     _wdo = env.get("WINEDLLOVERRIDES", "").strip()
                     _covered, _ = parse_dll_overrides(_wdo)
-                    if _opti_name not in _covered:
-                        env["WINEDLLOVERRIDES"] = (f"{_wdo};" if _wdo else "") + f"{_opti_name}=n,b"
+                    _add = [n for n in _opti_res["overrides"] if n.lower() not in _covered]
+                    if _add:
+                        # Into your first n,b group ("dinput8=n,b" →
+                        # "dinput8,winmm=n,b"), else as a new group.
+                        _groups = [g.strip() for g in _wdo.split(";") if g.strip()]
+                        for _i, _g in enumerate(_groups):
+                            _lhs, _eq, _mode = _g.partition("=")
+                            if _eq and _mode.replace(" ", "").lower() == "n,b":
+                                _groups[_i] = f"{_lhs.strip().rstrip(',')},{','.join(_add)}=n,b"
+                                break
+                        else:
+                            _groups.append(",".join(_add) + "=n,b")
+                        env["WINEDLLOVERRIDES"] = ";".join(_groups)
                     _NAGOLog.launch(f"optiscaler     WINEDLLOVERRIDES={env['WINEDLLOVERRIDES']}")
                     # umu's container must see the files the links point to.
                     _osr = _filesystem_share_root(str(OPTISCALER_HOME))

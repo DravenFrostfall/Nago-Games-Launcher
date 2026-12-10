@@ -10,6 +10,9 @@ links instead of copies, and takes them out again once the game has closed.
 
 Layout:
   OPTISCALER_HOME/versions/<tag>/   one extracted release (shared by all games)
+  OPTISCALER_HOME/asi-loader/<tag>/ Ultimate ASI Loader (dinput8.dll), for the
+                                    OptiScaler.asi load method
+  OPTISCALER_HOME/optipatcher/<id>/ OptiPatcher.asi (an OptiScaler plugin)
   OPTISCALER_HOME/deployed.json     what is currently linked into which folder
   OPTISCALER_GAMES/<game id>/       that game's OptiScaler.ini and last logs
 """
@@ -21,6 +24,7 @@ import subprocess
 import threading
 import time
 import hashlib
+import zipfile
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal
@@ -51,6 +55,50 @@ _NOT_DEPLOYED = {"optiscaler.dll", "optiscaler.ini", "licenses",
 # into the game's data folder at cleanup, so the last logs stay readable.
 _RUNTIME_FILES = ("OptiScaler.log", "fakenvapi.log", "dlssg_to_fsr3.log", "DlssOverrides")
 
+# ── ASI load method + OptiPatcher ─────────────────────────────────────────────
+# Some games ignore OptiScaler as dxgi.dll/winmm.dll/...; their wiki pages say
+# to load it as OptiScaler.asi through an ASI loader instead. Ultimate ASI
+# Loader is one DLL that works under any of these names (x64 builds), and
+# loads every *.asi in the game's folder. Bink names are left out: they need
+# the game's own bink DLL renamed, which NAGO never does.
+ASI_LOADER_NAMES = ["dinput8.dll", "winmm.dll", "version.dll", "dsound.dll",
+                    "winhttp.dll", "wininet.dll", "xinput1_3.dll", "xinput1_4.dll",
+                    "xinput9_1_0.dll", "dxgi.dll", "d3d11.dll", "d3d12.dll",
+                    "d3d9.dll", "d3d10.dll", "xinput1_1.dll", "xinput1_2.dll",
+                    "xinputuap.dll"]
+# Auto tries these in order and takes the first name the game folder doesn't
+# use. dinput8 first: the name the loader's own docs say usually works.
+_ASI_AUTO_ORDER = ASI_LOADER_NAMES[:9]
+_UASI_API = "https://api.github.com/repos/ThirteenAG/Ultimate-ASI-Loader/releases/latest"
+_UASI_ASSET = "Ultimate-ASI-Loader_x64.zip"
+_PATCHER_API = "https://api.github.com/repos/optiscaler/OptiPatcher/releases/tags/rolling"
+_PATCHER_ASSET = "OptiPatcher.asi"
+_ASI_HOME = OPTISCALER_HOME / "asi-loader"
+_PATCHER_HOME = OPTISCALER_HOME / "optipatcher"
+# OptiScaler 0.9.5's [Plugins] Path default; LoadAsiPlugins=true makes it load
+# the *.asi there. Not a folder an ASI loader scans, so it never loads twice.
+_PATCHER_SUBDIR = Path("OptiScaler") / "plugins"
+
+
+def parse_opti_setting(value: str) -> dict:
+    """The game's saved OptiScaler choice (the optiscaler_dll column):
+    'winmm.dll'                    — OptiScaler under that name
+    'asi:auto' / 'asi:dinput8.dll' — OptiScaler.asi + an ASI loader
+    either one + '+optipatcher'    — with OptiPatcher."""
+    v = (value or "").strip()
+    patcher = v.endswith("+optipatcher")
+    if patcher:
+        v = v[:-len("+optipatcher")]
+    if v.startswith("asi:"):
+        return {"method": "asi", "dll": "", "loader": v[4:] or "auto", "patcher": patcher}
+    return {"method": "dll" if v else "", "dll": v, "loader": "", "patcher": patcher}
+
+
+def make_opti_setting(method: str, dll: str = "", loader: str = "auto",
+                      patcher: bool = False) -> str:
+    v = f"asi:{loader or 'auto'}" if method == "asi" else (dll or "")
+    return (v + "+optipatcher") if (v and patcher) else v
+
 
 # ── Installed version ─────────────────────────────────────────────────────────
 def optiscaler_installed_dir() -> "Path | None":
@@ -66,6 +114,49 @@ def get_optiscaler_version() -> str:
     """Installed release tag (e.g. 'v0.9.5'), or '' when not installed."""
     d = optiscaler_installed_dir()
     return d.name if d else ""
+
+
+def asi_loader_file() -> "Path | None":
+    tag = (load_config().get("optiscaler_asi_loader") or "").strip()
+    f = _ASI_HOME / tag / "dinput8.dll" if tag else None
+    return f if f and f.is_file() else None
+
+
+def optipatcher_file() -> "Path | None":
+    tag = (load_config().get("optiscaler_optipatcher") or "").strip()
+    f = _PATCHER_HOME / tag / _PATCHER_ASSET if tag else None
+    return f if f and f.is_file() else None
+
+
+def optiscaler_extras_text() -> str:
+    """One line for Settings: which extras are installed."""
+    c = load_config()
+    a = (c.get("optiscaler_asi_loader") or "") if asi_loader_file() else ""
+    o = (c.get("optiscaler_optipatcher") or "") if optipatcher_file() else ""
+    return (f"ASI loader: {a or 'not installed'}\n"
+            f"OptiPatcher: {o or 'not installed'}")
+
+
+def optiscaler_bundle_current() -> str:
+    """What's installed, as one comparable key: 'opti|asi|patcher'."""
+    c = load_config()
+    return "|".join([get_optiscaler_version(),
+                     (c.get("optiscaler_asi_loader") or "") if asi_loader_file() else "",
+                     (c.get("optiscaler_optipatcher") or "") if optipatcher_file() else ""])
+
+
+def optiscaler_bundle_diff(current: str, latest: str) -> str:
+    """Short text for what an update would change, or '' when nothing."""
+    cur = (current.split("|") + ["", "", ""])[:3]
+    new = (latest.split("|") + ["", "", ""])[:3]
+    out = []
+    if new[0] and cur[0].lstrip("v") != new[0].lstrip("v"):
+        out.append(f"{cur[0] or '—'} → {new[0]}")
+    if new[1] and cur[1] != new[1]:
+        out.append("ASI loader")
+    if new[2] and cur[2] != new[2]:
+        out.append("OptiPatcher")
+    return " · ".join(out)
 
 
 def _game_data_dir(gid) -> Path:
@@ -130,31 +221,36 @@ def _ini_set(text: str, section: str, key: str, value: str) -> str:
     return "".join(out)
 
 
-def _log_tweaks(gid) -> dict:
-    """Ini values NAGO sets for a run when the game's ini leaves them on auto:
-    a log file (Info level — the default, Trace, is heavy) written straight
-    into NAGO's per-game folder, whatever folder the game runs from. That log
-    is how NAGO tells whether OptiScaler actually loaded."""
+def _run_tweaks(gid, patcher: bool) -> list:
+    """Ini values NAGO sets for one run, each only where the game's ini leaves
+    it on auto: [section, key, value].
+    - A log file (Info level — the default, Trace, is heavy) written straight
+      into NAGO's per-game folder, whatever folder the game runs from. That
+      log is how NAGO tells whether OptiScaler actually loaded.
+    - With OptiPatcher: let OptiScaler load the *.asi in its plugins folder."""
     log = _game_data_dir(gid) / "OptiScaler.log"
-    return {"LogToFile": "true", "LogLevel": "2",
-            "LogFileName": "Z:" + str(log).replace("/", "\\")}
+    out = [["Log", "LogToFile", "true"], ["Log", "LogLevel", "2"],
+           ["Log", "LogFileName", "Z:" + str(log).replace("/", "\\")]]
+    if patcher:
+        out.append(["Plugins", "LoadAsiPlugins", "true"])
+    return out
 
 
-def _apply_log_tweaks(ini_text: str, gid) -> "tuple[str, dict]":
-    applied = {}
-    for k, v in _log_tweaks(gid).items():
-        if (_ini_get(ini_text, "Log", k) or "").lower() == "auto":
-            ini_text = _ini_set(ini_text, "Log", k, v)
-            applied[k] = v
+def _apply_tweaks(ini_text: str, tweaks: list) -> "tuple[str, list]":
+    applied = []
+    for sec, k, v in tweaks:
+        if (_ini_get(ini_text, sec, k) or "").lower() == "auto":
+            ini_text = _ini_set(ini_text, sec, k, v)
+            applied.append([sec, k, v])
     return ini_text, applied
 
 
-def _revert_log_tweaks(ini_text: str, applied: dict) -> str:
+def _revert_tweaks(ini_text: str, applied: list) -> str:
     """Put NAGO's run-only values back to auto before the ini is saved as the
     game's own — unless the user changed them in the overlay meanwhile."""
-    for k, v in applied.items():
-        if (_ini_get(ini_text, "Log", k) or "") == v:
-            ini_text = _ini_set(ini_text, "Log", k, "auto")
+    for sec, k, v in applied:
+        if (_ini_get(ini_text, sec, k) or "") == v:
+            ini_text = _ini_set(ini_text, sec, k, "auto")
     return ini_text
 
 
@@ -181,6 +277,90 @@ def _latest_release() -> "tuple[str, str, str]":
                 return (rel.get("tag_name", "") or "unknown",
                         a.get("browser_download_url", ""), a.get("digest", "") or "")
     return "", "", ""
+
+
+def _gh_asset(api: str, asset: str) -> "tuple[str, str, str]":
+    """(version id, url, digest) of one named asset of a GitHub release.
+    OptiPatcher only has a rolling tag, so its id is built from the upload
+    date and checksum, which change with every new build."""
+    r = _requests().get(api, headers={"Accept": "application/vnd.github+json"}, timeout=20)
+    r.raise_for_status()
+    rel = r.json() or {}
+    for a in rel.get("assets", []):
+        if a.get("name", "") == asset:
+            digest = a.get("digest", "") or ""
+            tag = rel.get("tag_name", "") or "unknown"
+            if tag == "rolling":
+                tag = (a.get("updated_at", "") or "")[:10] + (
+                    "-" + digest.split(":", 1)[-1][:8] if digest else "")
+            return tag, a.get("browser_download_url", ""), digest
+    return "", "", ""
+
+
+def _download(url: str, dest: Path, progress=None, label="") -> None:
+    with _requests().get(url, stream=True, timeout=300) as resp:
+        resp.raise_for_status()
+        total = int(resp.headers.get("content-length", 0))
+        done = 0
+        with open(dest, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=256 * 1024):
+                if not chunk:
+                    continue
+                f.write(chunk)
+                done += len(chunk)
+                if total and progress:
+                    progress(f"{label}… {(done * 100) // total}%")
+
+
+def _install_extra(kind: str, progress) -> str:
+    """Bring the ASI loader ('asi') or OptiPatcher ('patcher') up to date.
+    Returns '' on success, else what went wrong."""
+    if kind == "asi":
+        api, asset, home, key, label = _UASI_API, _UASI_ASSET, _ASI_HOME, "optiscaler_asi_loader", "ASI loader"
+        have = asi_loader_file()
+    else:
+        api, asset, home, key, label = _PATCHER_API, _PATCHER_ASSET, _PATCHER_HOME, "optiscaler_optipatcher", "OptiPatcher"
+        have = optipatcher_file()
+    tmp = home / "download.tmp"
+    try:
+        tag, url, digest = _gh_asset(api, asset)
+        if not url:
+            return f"{label}: no {asset} in its latest release."
+        if have is not None and have.parent.name == tag:
+            return ""
+        home.mkdir(parents=True, exist_ok=True)
+        progress(f"Downloading {label}…")
+        _download(url, tmp, progress, f"Downloading {label}")
+        _verify_digest(tmp, digest)
+        final = home / tag
+        shutil.rmtree(final, ignore_errors=True)
+        final.mkdir(parents=True)
+        if kind == "asi":
+            with zipfile.ZipFile(tmp) as z:
+                names = [n for n in z.namelist() if n.lower().endswith(".dll")]
+                if not names:
+                    raise RuntimeError("the zip has no DLL in it")
+                (final / "dinput8.dll").write_bytes(z.read(names[0]))
+        else:
+            shutil.move(str(tmp), str(final / asset))
+        merge_save_config({key: tag})
+        # Old copies go unless a running game still links to them.
+        in_use = set()
+        with _STATE_LOCK:
+            for rec in _load_state().values():
+                if isinstance(rec, dict):
+                    in_use.update(rec.get("extras", []))
+        for d in home.iterdir():
+            if d.is_dir() and d.name != tag and str(d) not in in_use:
+                shutil.rmtree(d, ignore_errors=True)
+        return ""
+    except Exception as e:
+        return f"{label}: {e}"
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _extract_7z(archive: Path, dest: Path) -> None:
@@ -254,8 +434,7 @@ class OptiScalerInstallWorker(_NAGOThread):
                                  "The upstream asset naming may have changed.")
                 return
             if get_optiscaler_version() == tag:
-                self.progress.emit("Already up to date.")
-                self.finished_ok.emit(tag)
+                self._extras(tag)
                 return
             OPTISCALER_HOME.mkdir(parents=True, exist_ok=True)
             self.progress.emit(f"Downloading ({tag})…")
@@ -294,7 +473,7 @@ class OptiScalerInstallWorker(_NAGOThread):
             tmp.unlink(missing_ok=True)
             merge_save_config({"optiscaler_version": tag})
             _prune_old_versions(tag)
-            self.finished_ok.emit(tag)
+            self._extras(tag)
         except Exception as e:
             self.failed.emit(str(e))
         finally:
@@ -306,13 +485,29 @@ class OptiScalerInstallWorker(_NAGOThread):
                 pass
 
 
+    def _extras(self, tag: str) -> None:
+        """The ASI loader and OptiPatcher ride along with OptiScaler's own
+        Install/Update. A failure there doesn't undo OptiScaler."""
+        errs = [e for e in (_install_extra("asi", self.progress.emit),
+                            _install_extra("patcher", self.progress.emit)) if e]
+        if errs:
+            self.failed.emit(f"OptiScaler {tag} is installed, but:\n\n" + "\n".join(errs)
+                             + "\n\nPress the button again later to retry.")
+        else:
+            self.finished_ok.emit(tag)
+
+
 class OptiScalerLatestVersionWorker(_NAGOThread):
-    """Latest stable release tag — button-triggered only, never on Settings open."""
+    """Latest versions as 'opti|asi|patcher' (see optiscaler_bundle_current) —
+    button-triggered only, never on Settings open. '' when the check failed."""
     got_version = pyqtSignal(str)
 
     def run(self):
         try:
-            self.got_version.emit(_latest_release()[0])
+            opti = _latest_release()[0]
+            asi = _gh_asset(_UASI_API, _UASI_ASSET)[0]
+            pat = _gh_asset(_PATCHER_API, _PATCHER_ASSET)[0]
+            self.got_version.emit(f"{opti}|{asi}|{pat}" if opti else "")
         except Exception:
             self.got_version.emit("")
 
@@ -349,18 +544,89 @@ def _is_ours(path: Path) -> bool:
         return False
 
 
-def optiscaler_blocker(game: dict, dll_name: str) -> str:
-    """Why OptiScaler can't go into this game's folder under dll_name, or ''."""
+def _looks_like_asi_loader(p: Path) -> bool:
+    """An ASI loader has to look for '*.asi' files, so the text '.asi' is in
+    it (ASCII or UTF-16). Other mods that use the same DLL names — ReShade,
+    trainers, fixes — normally don't carry it. A strong hint, not proof."""
+    try:
+        with open(p, "rb") as f:
+            data = f.read(64 << 20).lower()
+    except OSError:
+        return False
+    return b".asi" in data or b".\x00a\x00s\x00i\x00" in data
+
+
+def _taken(p: Path) -> bool:
+    """A file of the game's own (or another mod's) — not a NAGO link."""
+    return (p.exists() or p.is_symlink()) and not _is_ours(p)
+
+
+def optiscaler_plan(game: dict, setting: str) -> dict:
+    """What a launch would put in the game folder, without touching it.
+    {'target', 'dll' (name OptiScaler goes in as), 'loader' (ASI loader name,
+    '' for the DLL method), 'own_loader' (True: the game already has an ASI
+    loader under that name, NAGO adds none), 'blocker' (why it can't go in,
+    or ''), 'info' (one line for the Edit dialog)}."""
+    opt = parse_opti_setting(setting)
+    plan = {"target": None, "dll": "", "loader": "", "own_loader": False,
+            "blocker": "", "info": "", "patcher": opt["patcher"]}
     d = optiscaler_target_dir(game)
+    plan["target"] = d
+    if opt["method"] == "asi":
+        plan["dll"] = "OptiScaler.asi"
+    else:
+        plan["dll"] = opt["dll"]
     if d is None:
-        return ""
-    p = d / dll_name
-    if (p.exists() or p.is_symlink()) and not _is_ours(p):
-        return f"The game folder already has its own {dll_name}"
-    ini = d / "OptiScaler.ini"
-    if ini.exists() and str(game.get("id", "")) not in _load_state():
-        return "The game folder already has its own OptiScaler install"
-    return ""
+        return plan
+    gid = str(game.get("id", ""))
+    if (d / "OptiScaler.ini").exists() and gid not in _load_state():
+        plan["blocker"] = "The game folder already has its own OptiScaler install"
+        return plan
+    if opt["method"] != "asi":
+        if plan["dll"] and _taken(d / plan["dll"]):
+            plan["blocker"] = f"The game folder already has its own {plan['dll']}"
+        return plan
+    if _taken(d / "OptiScaler.asi"):
+        plan["blocker"] = "The game folder already has its own OptiScaler.asi"
+        return plan
+    want = opt["loader"]
+    if want == "auto":
+        for n in ASI_LOADER_NAMES:
+            if _taken(d / n) and _looks_like_asi_loader(d / n):
+                plan.update(loader=n, own_loader=True,
+                            info=f"{n} in the game folder looks like an ASI loader — "
+                                 "OptiScaler.asi will load through it.")
+                return plan
+        busy = [n for n in _ASI_AUTO_ORDER if _taken(d / n)]
+        for n in _ASI_AUTO_ORDER:
+            if n not in busy:
+                plan["loader"] = n
+                plan["info"] = (f"NAGO's ASI loader goes in as {n}"
+                                + (f" ({', '.join(busy)} taken by other mods)." if busy else "."))
+                return plan
+        plan["blocker"] = ("Every usual ASI loader name is taken by other mods — "
+                           "pick one in the list or use a DLL name instead")
+        return plan
+    if want not in ASI_LOADER_NAMES:
+        plan["blocker"] = f"Unknown ASI loader name {want!r}"
+        return plan
+    plan["loader"] = want
+    if _taken(d / want):
+        if _looks_like_asi_loader(d / want):
+            plan["own_loader"] = True
+            plan["info"] = (f"{want} in the game folder looks like an ASI loader — "
+                            "OptiScaler.asi will load through it.")
+        else:
+            plan["blocker"] = (f"The game folder already has its own {want}, "
+                               "and it isn't an ASI loader")
+    else:
+        plan["info"] = f"NAGO's ASI loader goes in as {want}."
+    return plan
+
+
+def optiscaler_blocker(game: dict, setting: str) -> str:
+    """Why OptiScaler can't go into this game's folder with this setting, or ''."""
+    return optiscaler_plan(game, setting)["blocker"]
 
 
 # ── Deployment record ─────────────────────────────────────────────────────────
@@ -378,70 +644,98 @@ def _save_state(state: dict) -> None:
     tmp.replace(_STATE)
 
 
-def optiscaler_deploy(game: dict, dll_name: str, wineprefix: str) -> "int | None":
+def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None":
     """Link OptiScaler into the game's exe folder for this run.
 
-    Returns a generation number to hand to optiscaler_cleanup_when_idle(), or
-    None when nothing was deployed (the reason is in the launch log). Files
-    the game folder already has are never touched: a game's own copy of e.g.
-    libxess.dll stays and is used instead of OptiScaler's."""
+    Returns {'gen': n, 'overrides': [dll names needing n,b]} to hand to the
+    launch, or None when nothing was deployed (the reason is in the launch
+    log). Files the game folder already has are never touched: a game's own
+    copy of e.g. libxess.dll stays and is used instead of OptiScaler's."""
     gid = str(game.get("id", ""))
+    opt = parse_opti_setting(setting)
     src = optiscaler_installed_dir()
     if src is None:
         _NAGOLog.launch("[warn] optiscaler    on for this game but not installed — "
                         "Settings → Tools → OptiScaler")
         return None
-    if dll_name not in OPTISCALER_DLL_NAMES:
-        _NAGOLog.launch(f"[warn] optiscaler    unknown file name {dll_name!r} — skipped")
+    if opt["method"] == "dll" and opt["dll"] not in OPTISCALER_DLL_NAMES:
+        _NAGOLog.launch(f"[warn] optiscaler    unknown file name {opt['dll']!r} — skipped")
         return None
-    target = optiscaler_target_dir(game)
-    if target is None:
-        _NAGOLog.launch("[warn] optiscaler    game folder not found — skipped")
-        return None
+    loader_src = asi_loader_file()
+    patcher_src = optipatcher_file() if opt["patcher"] else None
+    if opt["patcher"] and patcher_src is None:
+        _NAGOLog.launch("[warn] optiscaler    OptiPatcher is on but not installed — "
+                        "Settings → Tools → OptiScaler, press update")
     with _STATE_LOCK:
         # A record left over from an earlier run of this game goes first.
         if gid in _load_state():
             _undeploy(gid)
-        why = optiscaler_blocker(game, dll_name)
-        if why:
-            _NAGOLog.launch(f"[warn] optiscaler    {why} — OptiScaler not added. "
+        plan = optiscaler_plan(game, setting)
+        target = plan["target"]
+        if target is None:
+            _NAGOLog.launch("[warn] optiscaler    game folder not found — skipped")
+            return None
+        if plan["blocker"]:
+            _NAGOLog.launch(f"[warn] optiscaler    {plan['blocker']} — OptiScaler not added. "
                             "Pick another file name in Edit → Display, or remove that file.")
+            return None
+        if opt["method"] == "asi" and not plan["own_loader"] and loader_src is None:
+            _NAGOLog.launch("[warn] optiscaler    the ASI loader isn't installed — "
+                            "Settings → Tools → OptiScaler, press update")
             return None
         pre_runtime = [n for n in _RUNTIME_FILES if (target / n).exists()]
         state = _load_state()
         gen = int(state.get("_gen", 0)) + 1
-        rec = {"dir": str(target), "created": [], "ini": False, "pfx": wineprefix,
-               "gen": gen, "version": src.name, "pre_runtime": pre_runtime,
-               "started": time.time(), "log_tweaks": {}}
+        rec = {"dir": str(target), "created": [], "dirs": [], "ini": False,
+               "pfx": wineprefix, "gen": gen, "version": src.name,
+               "pre_runtime": pre_runtime, "started": time.time(), "tweaks": [],
+               "extras": [], "method": opt["method"]}
         state["_gen"] = gen
         state[gid] = rec
         _save_state(state)          # written first, so a crash mid-way is still cleaned up
         kept = []
         failed = None
+
+        def _link(src_path: Path, rel: str):
+            dest = target / rel
+            if _is_ours(dest):
+                dest.unlink()
+            os.symlink(src_path, dest)
+            rec["created"].append(rel)
         try:
             for entry in sorted(src.iterdir()):
                 low = entry.name.lower()
                 if low in _NOT_DEPLOYED or low.startswith("!!"):
                     continue
                 dest = target / entry.name
-                if dest.exists() or dest.is_symlink():
-                    if _is_ours(dest):
-                        dest.unlink()
-                    else:
-                        kept.append(entry.name)
-                        continue
-                os.symlink(entry, dest)
-                rec["created"].append(entry.name)
-            dest = target / dll_name
-            if _is_ours(dest):
-                dest.unlink()
-            os.symlink(src / "OptiScaler.dll", dest)
-            rec["created"].append(dll_name)
+                if _taken(dest):
+                    kept.append(entry.name)
+                    continue
+                _link(entry, entry.name)
+            _link(src / "OptiScaler.dll", plan["dll"])
+            if opt["method"] == "asi" and not plan["own_loader"]:
+                _link(loader_src, plan["loader"])
+                rec["extras"].append(str(loader_src.parent))
+            if patcher_src is not None:
+                # Make only the folders that are missing, and remember them.
+                cur = target
+                for part in _PATCHER_SUBDIR.parts:
+                    cur = cur / part
+                    if not cur.exists():
+                        cur.mkdir()
+                        rec["dirs"].append(str(cur.relative_to(target)))
+                rel = str(_PATCHER_SUBDIR / _PATCHER_ASSET)
+                if _taken(target / rel):
+                    kept.append(rel)
+                else:
+                    _link(patcher_src, rel)
+                    rec["extras"].append(str(patcher_src.parent))
             ini = _game_data_dir(gid) / "OptiScaler.ini"
             if not ini.is_file():
                 ini.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src / "OptiScaler.ini", ini)
-            text, rec["log_tweaks"] = _apply_log_tweaks(_read_ini(ini), gid)
+            text, rec["tweaks"] = _apply_tweaks(
+                _read_ini(ini), _run_tweaks(gid, patcher_src is not None))
             _write_ini(target / "OptiScaler.ini", text)
             rec["ini"] = True
         except OSError as e:
@@ -457,9 +751,15 @@ def optiscaler_deploy(game: dict, dll_name: str, wineprefix: str) -> "int | None
                             "The game's drive may not support links (exFAT/FAT32) — "
                             "game started without OptiScaler.")
             return None
-    _NAGOLog.launch(f"optiscaler     {src.name} as {dll_name} in {target}"
+    how = (f"as OptiScaler.asi via {'the game’s own' if plan['own_loader'] else 'NAGO’s'} "
+           f"ASI loader ({plan['loader']})" if opt["method"] == "asi" else f"as {plan['dll']}")
+    _NAGOLog.launch(f"optiscaler     {src.name} {how}"
+                    + (" + OptiPatcher" if patcher_src is not None and
+                       str(_PATCHER_SUBDIR / _PATCHER_ASSET) in rec["created"] else "")
+                    + f" in {target}"
                     + (f" (game's own kept: {', '.join(kept)})" if kept else ""))
-    return gen
+    overrides = [plan["loader"] if opt["method"] == "asi" else plan["dll"]]
+    return {"gen": gen, "overrides": [n[:-4] for n in overrides if n.lower().endswith(".dll")]}
 
 
 def _undeploy(gid: str) -> None:
@@ -486,9 +786,15 @@ def _undeploy(gid: str) -> None:
                 if ini.is_file() and not ini.is_symlink():
                     data.mkdir(parents=True, exist_ok=True)
                     if ini.stat().st_size > 0:
-                        _write_ini(data / "OptiScaler.ini",
-                                   _revert_log_tweaks(_read_ini(ini), rec.get("log_tweaks") or {}))
+                        tw = rec.get("tweaks") or [["Log", k, v] for k, v in
+                                                   (rec.get("log_tweaks") or {}).items()]
+                        _write_ini(data / "OptiScaler.ini", _revert_tweaks(_read_ini(ini), tw))
                     ini.unlink()
+            except OSError:
+                pass
+        for rel in reversed(rec.get("dirs", [])):
+            try:
+                (d / rel).rmdir()       # only if empty: never takes anything of the game's
             except OSError:
                 pass
         pre = set(rec.get("pre_runtime", []))
@@ -509,7 +815,8 @@ def _undeploy(gid: str) -> None:
         state.pop(gid, None)
         _save_state(state)
     _NAGOLog.launch(f"optiscaler     removed from {d}")
-    if (rec.get("log_tweaks") or {}).get("LogFileName"):
+    if any(t[1] == "LogFileName" for t in rec.get("tweaks", [])) or \
+            (rec.get("log_tweaks") or {}).get("LogFileName"):
         log = data / "OptiScaler.log"
         try:
             loaded = log.is_file() and log.stat().st_mtime >= float(rec.get("started", 0)) - 1
@@ -518,9 +825,13 @@ def _undeploy(gid: str) -> None:
         if loaded:
             _NAGOLog.launch(f"optiscaler     it loaded this run — log: {log}")
         else:
+            hint = ("The ASI loader may not have started — try another loader name "
+                    "in Edit → Display, or a plain DLL name."
+                    if rec.get("method") == "asi" else
+                    "The game may ignore that file name — pick another in Edit → Display, "
+                    "or try OptiScaler.asi.")
             _NAGOLog.launch("[warn] optiscaler    it did NOT load this run (no log written). "
-                            f"The game may ignore {', '.join(n for n in rec.get('created', []) if n.lower() in OPTISCALER_DLL_NAMES) or 'that file name'} — "
-                            "pick another file name in Edit → Display (check OptiScaler's wiki page for the game).")
+                            + hint + " OptiScaler's wiki page for the game lists what works.")
 
 
 def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
@@ -563,3 +874,39 @@ def optiscaler_forget_game(gid) -> None:
     """An entry was removed from NAGO: undo any deployment, drop its data."""
     _undeploy(str(gid))
     shutil.rmtree(_game_data_dir(gid), ignore_errors=True)
+
+
+# ── The game's saved OptiScaler.ini (Edit dialog buttons) ─────────────────────
+def optiscaler_game_ini(gid) -> "Path | None":
+    """The ini to edit for this game: the live copy in the game folder while
+    the game runs (OptiScaler reads that one), otherwise NAGO's saved copy,
+    made from OptiScaler's defaults when the game has none yet."""
+    gid = str(gid)
+    with _STATE_LOCK:
+        rec = _load_state().get(gid)
+    if rec and rec.get("ini"):
+        live = Path(rec.get("dir", "")) / "OptiScaler.ini"
+        if live.is_file():
+            return live
+    ini = _game_data_dir(gid) / "OptiScaler.ini"
+    if not ini.is_file():
+        src = optiscaler_installed_dir()
+        if src is None:
+            return None
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / "OptiScaler.ini", ini)
+    return ini
+
+
+def optiscaler_reset_ini(gid) -> str:
+    """Drop the game's saved settings, so the next run starts from
+    OptiScaler's defaults. '' on success, else why not."""
+    gid = str(gid)
+    with _STATE_LOCK:
+        if gid in _load_state():
+            return "The game is running (or NAGO is still cleaning up after it) — close it first."
+        try:
+            (_game_data_dir(gid) / "OptiScaler.ini").unlink(missing_ok=True)
+        except OSError as e:
+            return str(e)
+    return ""

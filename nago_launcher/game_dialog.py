@@ -58,7 +58,11 @@ from .saves import (
     resolve_steam_prefix,
 )
 from .upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
-from .optiscaler import get_optiscaler_version, optiscaler_blocker
+from .optiscaler import (
+    ASI_LOADER_NAMES, asi_loader_file, get_optiscaler_version, make_opti_setting,
+    optipatcher_file, optiscaler_game_ini, optiscaler_plan, optiscaler_reset_ini,
+    parse_opti_setting,
+)
 from .saves_ui import (
     _ludusavi_sanitize_title, _renpy_store_save_dir, _SAVE_LIST_CACHE,
     _SaveListDelegate, _WholeRowsBox, LudusaviBackupsListWorker,
@@ -1854,16 +1858,86 @@ class GameDialog(_NAGODialog):
             "Combine with FSR4 Upgrade to use FSR 4 via OptiScaler."
         )
 
+        # How OptiScaler gets loaded: as one of its DLL names, or as
+        # OptiScaler.asi through an ASI loader (a game's wiki page says which).
+        _opti_opt = parse_opti_setting(_saved_opti)
         self._opti_dll_combo = NAGOComboBox()
         self._opti_dll_combo.setObjectName("dlgCombo")
         for _dll in OPTISCALER_DLL_NAMES:
             self._opti_dll_combo.addItem(_dll, userData=_dll)
-        _opti_dll_val = _saved_opti if _saved_opti else "dxgi.dll"
+        self._opti_dll_combo.addItem("OptiScaler.asi", userData="asi")
+        self._opti_dll_combo.setToolTip(
+            "The file name OptiScaler goes in as. A game loads only some names —\n"
+            "OptiScaler's wiki page for the game lists which work.\n"
+            "OptiScaler.asi: loaded by an ASI loader (NAGO's, or one a mod\n"
+            "already put in the game folder).")
+        _opti_dll_val = ("asi" if _opti_opt["method"] == "asi"
+                         else (_opti_opt["dll"] or "dxgi.dll"))
         for _i in range(self._opti_dll_combo.count()):
             if self._opti_dll_combo.itemData(_i) == _opti_dll_val:
                 self._opti_dll_combo.setCurrentIndex(_i)
                 break
         self._opti_dll_combo.setEnabled(bool(_saved_opti))
+
+        self._opti_loader_lbl = QLabel("ASI loader")
+        self._opti_loader_combo = NAGOComboBox()
+        self._opti_loader_combo.setObjectName("dlgCombo")
+        self._opti_loader_combo.addItem("Auto", userData="auto")
+        for _dll in ASI_LOADER_NAMES:
+            self._opti_loader_combo.addItem(_dll, userData=_dll)
+        for _i in range(self._opti_loader_combo.count()):
+            if self._opti_loader_combo.itemData(_i) == (_opti_opt["loader"] or "auto"):
+                self._opti_loader_combo.setCurrentIndex(_i)
+                break
+        self._opti_loader_combo.setToolTip(
+            "Auto: uses an ASI loader the game folder already has (from\n"
+            "ScriptHook, a mod loader…), else puts NAGO's in under the first\n"
+            "free name, dinput8.dll first. Pick a name to force it.")
+
+        self._opti_patcher_cb = NAGOCheckBox("OptiPatcher")
+        self._opti_patcher_cb.setChecked(bool(_opti_opt["patcher"]))
+        self._opti_patcher_cb.setToolTip(
+            "OptiScaler plugin: shows DLSS / frame-gen inputs in supported\n"
+            "games without spoofing the GPU (faster, fewer crashes). Only\n"
+            "for games on its support list; a game update can break it.")
+
+        # The game's saved OptiScaler.ini — what the in-game menu changes.
+        self._opti_ini_edit_btn = QPushButton("Edit ini")
+        self._opti_ini_edit_btn.setObjectName("secondary")
+        self._opti_ini_edit_btn.setToolTip(
+            "Open this game's OptiScaler.ini in your text editor.\n"
+            "While the game runs this is the live copy OptiScaler reads.")
+        self._opti_ini_edit_btn.clicked.connect(self._on_opti_ini_edit)
+        self._opti_ini_reset_btn = QPushButton("Reset ini")
+        self._opti_ini_reset_btn.setObjectName("secondary")
+        self._opti_ini_reset_btn.setToolTip(
+            "Forget this game's OptiScaler settings; the next run starts\n"
+            "from OptiScaler's defaults.")
+        self._opti_ini_reset_btn.clicked.connect(self._on_opti_ini_reset)
+        self._opti_extra_box = QWidget()
+        _oeb = QVBoxLayout(self._opti_extra_box)
+        _oeb.setContentsMargins(0, 0, 0, 0)
+        _oeb.setSpacing(8)
+        _olr = QHBoxLayout()
+        _olr.setContentsMargins(0, 0, 0, 0)
+        _olr.addWidget(self._opti_loader_lbl, 1)
+        self._opti_loader_combo.setFixedWidth(180)
+        self._opti_loader_combo.setFixedHeight(34)
+        _olr.addWidget(self._opti_loader_combo)
+        self._opti_loader_row = QWidget()
+        self._opti_loader_row.setLayout(_olr)
+        _oeb.addWidget(self._opti_loader_row)
+        _opr = QHBoxLayout()
+        _opr.setContentsMargins(0, 0, 0, 0)
+        _opr.setSpacing(8)
+        _opr.addWidget(self._opti_patcher_cb, 1)
+        _opr.addWidget(self._opti_ini_edit_btn)
+        _opr.addWidget(self._opti_ini_reset_btn)
+        _oeb.addLayout(_opr)
+        self._opti_info_lbl = QLabel("")
+        self._opti_info_lbl.setObjectName("fieldHint")
+        self._opti_info_lbl.setWordWrap(True)
+        self._opti_info_lbl.setVisible(False)
 
         # Shadow warning — hidden unless _refresh_opti_dll_states() finds a
         # same-named DLL sitting next to the game exe. Word-wrapped: the path
@@ -1875,7 +1949,8 @@ class GameDialog(_NAGODialog):
         self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
         self._opti_warn_lbl.setVisible(False)
         for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
-                   self._opti_dll_combo, self._opti_warn_lbl):
+                   self._opti_dll_combo, self._opti_extra_box, self._opti_info_lbl,
+                   self._opti_warn_lbl):
             self._park_lay.addWidget(_w)
 
         # Upscaler line: scanned once on open, off the UI thread.
@@ -1885,6 +1960,10 @@ class GameDialog(_NAGODialog):
         self._opti_cb.toggled.connect(self._refresh_opti_dll_states)
         self._opti_dll_combo.currentIndexChanged.connect(
             lambda _i: self._refresh_opti_dll_states())
+        self._opti_loader_combo.currentIndexChanged.connect(
+            lambda _i: self._refresh_opti_dll_states())
+        self._opti_patcher_cb.toggled.connect(
+            lambda _c: self._refresh_opti_dll_states())
 
         # Scan once on dialog open if FSR4 was already saved for this game.
         if self.game and self._fsr4_cb.isChecked():
@@ -3145,6 +3224,10 @@ class GameDialog(_NAGODialog):
                     # OptiScaler first, FSR4 (no dropdown) last — see Steam.
                     # The warning stays directly under its OptiScaler row.
                     v.addWidget(self._v2_row(self._opti_cb, self._opti_dll_combo))
+                    self._opti_patcher_cb.setSwitch("Unlocks DLSS inputs, no spoofing",
+                                                    label="OptiPatcher")
+                    v.addWidget(self._v2_take(self._opti_extra_box))
+                    v.addWidget(self._v2_take(self._opti_info_lbl))
                     v.addWidget(self._v2_take(self._opti_warn_lbl))
                     v.addWidget(self._v2_solo(self._fsr4_cb))
                 # Works on Wayland sessions too: the launch path forces the game
@@ -3347,7 +3430,7 @@ class GameDialog(_NAGODialog):
                 def _opti():
                     if not (self._opti_cb.isChecked() and self._opti_cb.isEnabled()):
                         return ""
-                    return (self._opti_dll_combo.currentData() or "")[:-4]
+                    return self._opti_override_name()
                 _dh = self._v2_dll_hint(self.env_vars_input, _exe_dir, _opti)
                 self._active_exe_input().textChanged.connect(_dh._rescan)
                 if cur == "gog":
@@ -3358,6 +3441,7 @@ class GameDialog(_NAGODialog):
                     self._install_dir_input.textChanged.connect(_dh._rescan)
                 self._opti_cb.toggled.connect(_dh._sync)
                 self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
+                self._opti_loader_combo.currentIndexChanged.connect(_dh._sync)
                 v.addWidget(_dh)
             # Footer, pinned to the card's bottom (the stretch goes above it):
             # GOG online, then the shader cache — each behind a separator, so
@@ -7292,33 +7376,106 @@ class GameDialog(_NAGODialog):
         lbl.setText(head + body)
         lbl.setVisible(True)
 
+    def _opti_setting_from_ui(self) -> str:
+        """The optiscaler_dll value the controls stand for ('' when off)."""
+        if not (getattr(self, "_opti_cb", None) and self._opti_cb.isChecked()):
+            return ""
+        sel = self._opti_dll_combo.currentData() or ""
+        return make_opti_setting("asi" if sel == "asi" else "dll", sel,
+                                 self._opti_loader_combo.currentData() or "auto",
+                                 self._opti_patcher_cb.isChecked())
+
+    def _opti_plan_from_ui(self) -> "dict | None":
+        if not self.game:
+            return None
+        exe = (self._current_exe_from_ui() if hasattr(self, "_current_exe_from_ui")
+               else "") or (self.game.get("exe_path") or "").strip()
+        setting = self._opti_setting_from_ui()
+        if not (exe and setting):
+            return None
+        try:
+            return optiscaler_plan(dict(self.game, exe_path=exe), setting)
+        except Exception:
+            return None
+
+    def _opti_override_name(self) -> str:
+        """The DLL name (no '.dll') OptiScaler's run adds to WINEDLLOVERRIDES:
+        OptiScaler's own name, or the ASI loader's."""
+        sel = self._opti_dll_combo.currentData() or ""
+        if sel != "asi":
+            return sel[:-4]
+        plan = self._opti_plan_from_ui()
+        name = (plan or {}).get("loader") or (
+            self._opti_loader_combo.currentData() if
+            self._opti_loader_combo.currentData() != "auto" else "dinput8.dll")
+        return name[:-4] if name else ""
+
     def _refresh_opti_dll_states(self) -> None:
-        """The warning line under OptiScaler's file-name picker: not installed
-        yet, or the game folder already has a file of that name (NAGO never
+        """The lines under OptiScaler's picker: what a launch would do (ASI
+        loader found / NAGO's goes in as …), and warnings — not installed yet,
+        or the game folder already has a file of that name (NAGO never
         replaces a game's own file, so OptiScaler would be skipped)."""
         combo = getattr(self, "_opti_dll_combo", None)
         lbl = getattr(self, "_opti_warn_lbl", None)
         cb = getattr(self, "_opti_cb", None)
         if combo is None or lbl is None or cb is None:
             return
-        msg = ""
-        if cb.isChecked():
+        on = cb.isChecked()
+        asi = combo.currentData() == "asi"
+        self._opti_loader_row.setVisible(asi)
+        for w in (self._opti_loader_combo, self._opti_patcher_cb):
+            w.setEnabled(on)
+        has_id = bool(self.game and self.game.get("id"))
+        for b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
+            b.setEnabled(on and has_id)
+        msg, info = "", ""
+        if on:
             if not get_optiscaler_version():
                 msg = "OptiScaler isn't installed yet — Settings → Tools → OptiScaler."
-            elif self.game:
-                sel = combo.currentData() or ""
-                exe = (self._current_exe_from_ui() if hasattr(self, "_current_exe_from_ui")
-                       else "") or (self.game.get("exe_path") or "").strip()
-                if sel and exe:
-                    try:
-                        why = optiscaler_blocker(dict(self.game, exe_path=exe), sel)
-                    except Exception:
-                        why = ""
-                    if why:
-                        msg = (f"{why}, so OptiScaler would be skipped. "
+            else:
+                plan = self._opti_plan_from_ui()
+                if plan:
+                    info = plan.get("info", "")
+                    if plan.get("blocker"):
+                        msg = (f"{plan['blocker']}, so OptiScaler would be skipped. "
                                f"Pick a different name, or remove that file.")
+                    elif asi and not plan.get("own_loader") and asi_loader_file() is None:
+                        msg = ("The ASI loader isn't installed yet — Settings → Tools → "
+                               "OptiScaler, press the update button.")
+                if not msg and self._opti_patcher_cb.isChecked() and optipatcher_file() is None:
+                    msg = ("OptiPatcher isn't installed yet — Settings → Tools → "
+                           "OptiScaler, press the update button.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
+        self._opti_info_lbl.setText(info if on else "")
+        self._opti_info_lbl.setVisible(bool(on and info))
+
+    def _on_opti_ini_edit(self) -> None:
+        gid = (self.game or {}).get("id")
+        if not gid:
+            return
+        ini = optiscaler_game_ini(gid)
+        if ini is None:
+            NAGOMessageBox.warning(self, "OptiScaler", "Install OptiScaler first — "
+                                   "Settings → Tools → OptiScaler.")
+            return
+        try:
+            subprocess.Popen(["xdg-open", str(ini)])
+        except OSError as e:
+            NAGOMessageBox.warning(self, "OptiScaler", f"Couldn't open {ini}:\n{e}")
+
+    def _on_opti_ini_reset(self) -> None:
+        gid = (self.game or {}).get("id")
+        if not gid:
+            return
+        if NAGOMessageBox.question(
+                self, "Reset OptiScaler settings",
+                "Forget this game's OptiScaler settings? The next run starts "
+                "from OptiScaler's defaults.") != QMessageBox.StandardButton.Yes:
+            return
+        err = optiscaler_reset_ini(gid)
+        if err:
+            NAGOMessageBox.warning(self, "OptiScaler", err)
 
     def _sync_winetricks_for_proton(self):
         """Enable/disable the Winetricks button based on the selected Proton.
@@ -8721,10 +8878,8 @@ class GameDialog(_NAGODialog):
                                    else ""),
             "fsr4_indicator":      0,  # HUD checkbox removed; column retained, always 0
             "optiscaler_dll":      "" if db_game_type == "steam" else (
-                                   self._opti_dll_combo.currentData()
-                                   if (hasattr(self, "_opti_cb") and self._opti_cb.isChecked()
-                                       and hasattr(self, "_opti_dll_combo"))
-                                   else ""),
+                                   self._opti_setting_from_ui()
+                                   if hasattr(self, "_opti_dll_combo") else ""),
             # Not gated on db_game_type: a GOG *Linux* build saves as "native"
             # (see the WINDOWS_EXE_EXTS gate in _scan_exe_for_store) but is
             # still a GOG game, and the id is what lets ludusavi match by

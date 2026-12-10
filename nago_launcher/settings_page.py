@@ -42,6 +42,7 @@ from .tools import (
 from .saves_ui import _ludusavi_manifest_mark_now
 from .optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, OptiScalerLatestVersionWorker,
+    optiscaler_bundle_current, optiscaler_bundle_diff, optiscaler_extras_text,
 )
 from .combos import ProtonComboBox
 from .widgets import _SegTab, _tight_btn, _v2_segbar, _v2_segbar_restyle
@@ -1443,7 +1444,9 @@ class SettingsPage(QWidget):
         _opti_row = _tool_row("o", "OptiScaler", "Swaps a game's upscaler (DLSS, FSR, XeSS)",
                               self._opti_ver_pill, self._opti_install_btn)
         _opti_row.setToolTip("Only the game loads it, never its launcher. "
-                             "Turn it on per game in Edit → Display.")
+                             "Turn it on per game in Edit → Display.\n"
+                             "Install/update also fetches Ultimate ASI Loader (for the "
+                             "OptiScaler.asi method) and OptiPatcher.")
         v.addWidget(_opti_row)
         v.addWidget(_sep())
         # NW.js: Browse + clear only. The path field stays the value revert()
@@ -2534,6 +2537,7 @@ class SettingsPage(QWidget):
         if ver:
             self._set_pill(self._opti_ver_pill, ver, "ok")
             self._set_opti_btn_role("check")
+            self._opti_ver_pill.setToolTip(optiscaler_extras_text())
         else:
             self._set_pill(self._opti_ver_pill, "Not installed", "warn")
             self._set_opti_btn_role("install")
@@ -2551,7 +2555,7 @@ class SettingsPage(QWidget):
 
     def _on_opti_btn(self):
         if getattr(self, "_opti_btn_role", "install") == "check":
-            self._check_opti_latest(get_optiscaler_version())
+            self._check_opti_latest(optiscaler_bundle_current())
         else:
             self._install_opti()
 
@@ -2578,23 +2582,26 @@ class SettingsPage(QWidget):
         try:
             current = getattr(self, "_opti_check_current", "")
             self._opti_install_btn.setEnabled(True)
+            shown = current.split("|")[0]
 
             def _back():
                 try:
                     if getattr(self, "_opti_stage", "idle") == "idle":
-                        self._set_pill(self._opti_ver_pill, current or "…", "ok")
+                        self._set_pill(self._opti_ver_pill, shown or "…", "ok")
                 except RuntimeError:
                     pass
             if not latest:
                 self._set_pill(self._opti_ver_pill, "Check failed", "error")
                 QTimer.singleShot(3000, _back)
                 return
-            if (current or "").lstrip("v").strip() == latest.lstrip("v").strip():
+            # OptiScaler plus its ASI loader and OptiPatcher, as one bundle.
+            diff = optiscaler_bundle_diff(current, latest)
+            if not diff:
                 self._set_pill(self._opti_ver_pill, "Up to date", "ok")
                 QTimer.singleShot(3000, _back)
             else:
                 self._opti_stage = "update"
-                self._set_pill(self._opti_ver_pill, f"{current} → {latest}", "warn")
+                self._set_pill(self._opti_ver_pill, diff, "warn")
                 self._set_opti_btn_role("install")
         except RuntimeError:
             return
