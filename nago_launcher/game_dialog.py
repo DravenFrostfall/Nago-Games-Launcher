@@ -59,8 +59,9 @@ from .saves import (
 )
 from .upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
 from .optiscaler import (
-    ASI_LOADER_NAMES, asi_loader_file, get_optiscaler_version, make_opti_setting,
+    ASI_LOADER_NAMES, asi_loader_file, make_opti_setting,
     optipatcher_file, optiscaler_game_ini, optiscaler_plan, optiscaler_reset_ini,
+    optiscaler_route, PROTON_OPTISCALER_NAMES,
     parse_opti_setting,
 )
 from .saves_ui import (
@@ -189,11 +190,11 @@ class GameDialog(_NAGODialog):
         # the OptiScaler name warning (two lines) and the "Game supports" scan
         # line both showing, it needed a scrollbar. +36 = room for each of
         # those two lines to wrap one 18 px line further than measured.
-        # 880 since the OptiScaler section (As ASI row): measured worst case
-        # (two-line warning + rt-upscaler open) needs ~845; NAGO ships its
-        # own font (Inter), so that holds on every system. A fixed number on
-        # purpose — the dialog must not resize itself.
-        EDIT_H = 880
+        # The Display tab's worst case (two-line warning + rt-upscaler open)
+        # fits thanks to its tighter row spacing; NAGO ships its own font
+        # (Inter), so the measurement holds on every system. A fixed number
+        # on purpose — the dialog must not resize itself.
+        EDIT_H = 820
         h = EDIT_H
 
         # setFixedHeight pins min == max, which silently overrides
@@ -3132,6 +3133,10 @@ class GameDialog(_NAGODialog):
         # ── Display ─────────────────────────────────────────────────────────
         if not is_tool:
             pg, v = self._v2_page()
+            # 9, not the pages' usual 12: the tallest case (rt-upscaler open
+            # plus a two-line OptiScaler warning) then fits the fixed 820 px
+            # dialog without a scrollbar.
+            v.setSpacing(9)
             if is_steam:
                 self._hdr_cb.setSwitch("Turns on HDR for the monitor and the game")
                 self._hdr_tooltip_base = (
@@ -7451,25 +7456,38 @@ class GameDialog(_NAGODialog):
         for b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
             b.setEnabled(on and has_id)
         msg, info = "", ""
-        if on:
-            if not get_optiscaler_version():
-                msg = "OptiScaler isn't installed yet — Settings → Tools → OptiScaler."
-            else:
-                plan = self._opti_plan_from_ui()
-                if plan:
-                    if asi and plan.get("loader") and not plan.get("blocker"):
-                        info = (f"Via the game's {plan['loader']}"
-                                if plan.get("own_loader")
-                                else f"Via NAGO's {plan['loader']}")
-                    if plan.get("blocker"):
-                        msg = (f"{plan['blocker']}, so OptiScaler would be skipped. "
-                               f"Pick a different name, or remove that file.")
-                    elif asi and not plan.get("own_loader") and asi_loader_file() is None:
-                        msg = ("The ASI loader isn't installed yet — Settings → Tools → "
-                               "OptiScaler, press the update button.")
-                if not msg and self._opti_patcher_cb.isChecked() and optipatcher_file() is None:
-                    msg = ("OptiPatcher isn't installed yet — Settings → Tools → "
+        route, why = optiscaler_route()
+        if on and route == "proton":
+            # Proton's OptiScaler: set in Settings, or the fallback while
+            # NAGO's isn't installed. The controls stay usable — they apply
+            # again once NAGO manages it — but say what Proton will do.
+            lost = []
+            if asi:
+                lost.append("As ASI")
+            elif (combo.currentData() or "") not in PROTON_OPTISCALER_NAMES:
+                lost.append(f"{combo.currentData()} (dxgi.dll used)")
+            if self._opti_patcher_cb.isChecked():
+                lost.append("OptiPatcher")
+            msg = (("NAGO's OptiScaler isn't installed, so Proton's is used "
+                    "(prefix-wide, launchers too)." if why else
+                    "Managed by Proton (Settings → Tools): prefix-wide, launchers too.")
+                   + (f" Skipped: {', '.join(lost)}." if lost else ""))
+        elif on:
+            plan = self._opti_plan_from_ui()
+            if plan:
+                if asi and plan.get("loader") and not plan.get("blocker"):
+                    info = (f"Via the game's {plan['loader']}"
+                            if plan.get("own_loader")
+                            else f"Via NAGO's {plan['loader']}")
+                if plan.get("blocker"):
+                    msg = (f"{plan['blocker']}, so OptiScaler would be skipped. "
+                           f"Pick a different name, or remove that file.")
+                elif asi and not plan.get("own_loader") and asi_loader_file() is None:
+                    msg = ("The ASI loader isn't installed yet — Settings → Tools → "
                            "OptiScaler, press the update button.")
+            if not msg and self._opti_patcher_cb.isChecked() and optipatcher_file() is None:
+                msg = ("OptiPatcher isn't installed yet — Settings → Tools → "
+                       "OptiPatcher. It's skipped until then.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
         # What the ASI choice resolves to, in As ASI's own subtitle line.

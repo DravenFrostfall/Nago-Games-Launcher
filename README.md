@@ -96,7 +96,7 @@ NAGO will download and install these automatically to `~/.local/share/nago-launc
 
 ### Optional tools (installed from Settings → Tools)
 
-- [OptiScaler](https://github.com/optiscaler/OptiScaler) — upscaler swap (DLSS/FSR/XeSS). Its releases are `.7z` archives, so unpacking needs **7-Zip** (`sudo dnf install 7zip` on Fedora, `sudo pacman -S 7zip` on Arch) or `bsdtar`. Install/update also fetches Ultimate ASI Loader and OptiPatcher.
+- [OptiScaler](https://github.com/optiscaler/OptiScaler) — upscaler swap (DLSS/FSR/XeSS). Its releases are `.7z` archives, so unpacking needs **7-Zip** (`sudo dnf install 7zip` on Fedora, `sudo pacman -S 7zip` on Arch) or `bsdtar`. Install/update also fetches Ultimate ASI Loader. [OptiPatcher](https://github.com/optiscaler/OptiPatcher) has its own row and is never downloaded automatically. The OptiScaler row also picks who manages it: **By NAGO** (game folder only, while it runs) or **By Proton** (`PROTON_USE_OPTISCALER`, prefix-wide; needs GE-Proton 11+ or Proton-CachyOS). If NAGO manages it but its copy isn't installed, NAGO falls back to Proton's.
 - [comet](https://github.com/imLinguin/comet) — GOG achievements and online features
 
 ### Proton

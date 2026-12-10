@@ -45,7 +45,8 @@ from .prefix import (
 )
 from .optiscaler import (
     optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_forget_game,
-    optiscaler_sweep_stale,
+    optiscaler_route, optiscaler_sweep_stale, parse_opti_setting,
+    PROTON_OPTISCALER_NAMES,
 )
 from .display import _HDR_HOLDERS, _join_shell, invalidate_display_probe
 from .tools import (
@@ -1634,7 +1635,34 @@ class LibraryPage(QWidget):
             # override is merged in after your env layers so a WINEDLLOVERRIDES
             # you typed keeps its entries; one naming the same DLL wins.
             _opti_dll = (game.get("optiscaler_dll") or "").strip()
-            if (_opti_dll and game["game_type"] in ("proton", "gog")
+            _opti_route, _opti_why = (optiscaler_route() if _opti_dll else ("", ""))
+            if (_opti_dll and _opti_route == "proton" and game["game_type"] in ("proton", "gog")
+                    and not _nwjs_active):
+                # Proton's own OptiScaler (Settings → Tools → Managed by
+                # Proton, or the fallback while NAGO's isn't installed). Only
+                # Proton's four names exist; As ASI and OptiPatcher are
+                # NAGO-only. Vars you set yourself in Env win.
+                _po = parse_opti_setting(_opti_dll)
+                _pname = (_po["dll"] if _po["method"] == "dll"
+                          and _po["dll"] in PROTON_OPTISCALER_NAMES else "dxgi.dll")
+                env.setdefault("PROTON_USE_OPTISCALER", "1")
+                env.setdefault("PROTON_OPTISCALER_NAME", _pname)
+                _NAGOLog.launch(
+                    ("[warn] optiscaler    " + _opti_why + " — using Proton's instead "
+                     "(Settings → Tools to install NAGO's). " if _opti_why else
+                     "optiscaler     managed by Proton. ")
+                    + f"PROTON_USE_OPTISCALER=1 as {env['PROTON_OPTISCALER_NAME']}; "
+                    "needs GE-Proton 11+ or Proton-CachyOS, and loads prefix-wide "
+                    "(launchers too).")
+                _skipped = [n for n, on in (
+                    ("As ASI", _po["method"] == "asi"),
+                    (f"{_po['dll']} (not in Proton's package)",
+                     _po["method"] == "dll" and _po["dll"] not in PROTON_OPTISCALER_NAMES),
+                    ("OptiPatcher", _po["patcher"])) if on]
+                if _skipped:
+                    _NAGOLog.launch("[warn] optiscaler    Proton's OptiScaler can't do: "
+                                    + ", ".join(_skipped) + " — skipped.")
+            elif (_opti_dll and game["game_type"] in ("proton", "gog")
                     and not _nwjs_active and env.get("WINEPREFIX")):
                 _opti_res = optiscaler_deploy(game, _opti_dll, env["WINEPREFIX"])
                 if _opti_res is not None:

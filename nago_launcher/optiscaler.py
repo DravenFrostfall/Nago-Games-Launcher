@@ -129,34 +129,56 @@ def optipatcher_file() -> "Path | None":
 
 
 def optiscaler_extras_text() -> str:
-    """One line for Settings: which extras are installed."""
-    c = load_config()
-    a = (c.get("optiscaler_asi_loader") or "") if asi_loader_file() else ""
-    o = (c.get("optiscaler_optipatcher") or "") if optipatcher_file() else ""
-    return (f"ASI loader: {a or 'not installed'}\n"
-            f"OptiPatcher: {o or 'not installed'}")
+    """Tooltip line for Settings: the ASI loader bundled with OptiScaler."""
+    a = (load_config().get("optiscaler_asi_loader") or "") if asi_loader_file() else ""
+    return f"ASI loader (for As ASI): {a or 'not installed'}"
 
 
 def optiscaler_bundle_current() -> str:
-    """What's installed, as one comparable key: 'opti|asi|patcher'."""
-    c = load_config()
+    """What's installed, as one comparable key: 'opti|asi'."""
     return "|".join([get_optiscaler_version(),
-                     (c.get("optiscaler_asi_loader") or "") if asi_loader_file() else "",
-                     (c.get("optiscaler_optipatcher") or "") if optipatcher_file() else ""])
+                     (load_config().get("optiscaler_asi_loader") or "") if asi_loader_file() else ""])
 
 
 def optiscaler_bundle_diff(current: str, latest: str) -> str:
     """Short text for what an update would change, or '' when nothing."""
-    cur = (current.split("|") + ["", "", ""])[:3]
-    new = (latest.split("|") + ["", "", ""])[:3]
+    cur = (current.split("|") + ["", ""])[:2]
+    new = (latest.split("|") + ["", ""])[:2]
     out = []
     if new[0] and cur[0].lstrip("v") != new[0].lstrip("v"):
         out.append(f"{cur[0] or '—'} → {new[0]}")
     if new[1] and cur[1] != new[1]:
         out.append("ASI loader")
-    if new[2] and cur[2] != new[2]:
-        out.append("OptiPatcher")
     return " · ".join(out)
+
+
+def get_optipatcher_version() -> str:
+    """Installed OptiPatcher build ('2026-12-10-8b0898b3'), or ''."""
+    return (load_config().get("optiscaler_optipatcher") or "") if optipatcher_file() else ""
+
+
+# ── Who runs OptiScaler: NAGO or Proton ───────────────────────────────────────
+# Settings → Tools. 'nago' (default): NAGO's copy beside the game's exe, game
+# only. 'proton': PROTON_USE_OPTISCALER — the Proton build (GE-Proton 11+,
+# Proton-CachyOS) fetches and installs its own copy prefix-wide, so store
+# launchers load it too, and only these names exist in its package. NAGO also
+# falls back to Proton's when it is set to manage OptiScaler but NAGO's copy
+# isn't installed — nothing is downloaded behind your back.
+PROTON_OPTISCALER_NAMES = ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll")
+
+
+def optiscaler_manager() -> str:
+    return "proton" if load_config().get("optiscaler_manager") == "proton" else "nago"
+
+
+def optiscaler_route() -> "tuple[str, str]":
+    """('nago' | 'proton', why) for the next launch. why is '' for the
+    configured route, else the reason for the fallback."""
+    if optiscaler_manager() == "proton":
+        return "proton", ""
+    if optiscaler_installed_dir() is None:
+        return "proton", "NAGO's OptiScaler isn't installed"
+    return "nago", ""
 
 
 def _game_data_dir(gid) -> Path:
@@ -486,10 +508,9 @@ class OptiScalerInstallWorker(_NAGOThread):
 
 
     def _extras(self, tag: str) -> None:
-        """The ASI loader and OptiPatcher ride along with OptiScaler's own
-        Install/Update. A failure there doesn't undo OptiScaler."""
-        errs = [e for e in (_install_extra("asi", self.progress.emit),
-                            _install_extra("patcher", self.progress.emit)) if e]
+        """The ASI loader rides along with OptiScaler's own Install/Update
+        (OptiPatcher has its own row). A failure there doesn't undo OptiScaler."""
+        errs = [e for e in (_install_extra("asi", self.progress.emit),) if e]
         if errs:
             self.failed.emit(f"OptiScaler {tag} is installed, but:\n\n" + "\n".join(errs)
                              + "\n\nPress the button again later to retry.")
@@ -498,7 +519,7 @@ class OptiScalerInstallWorker(_NAGOThread):
 
 
 class OptiScalerLatestVersionWorker(_NAGOThread):
-    """Latest versions as 'opti|asi|patcher' (see optiscaler_bundle_current) —
+    """Latest versions as 'opti|asi' (see optiscaler_bundle_current) —
     button-triggered only, never on Settings open. '' when the check failed."""
     got_version = pyqtSignal(str)
 
@@ -506,8 +527,32 @@ class OptiScalerLatestVersionWorker(_NAGOThread):
         try:
             opti = _latest_release()[0]
             asi = _gh_asset(_UASI_API, _UASI_ASSET)[0]
-            pat = _gh_asset(_PATCHER_API, _PATCHER_ASSET)[0]
-            self.got_version.emit(f"{opti}|{asi}|{pat}" if opti else "")
+            self.got_version.emit(f"{opti}|{asi}" if opti else "")
+        except Exception:
+            self.got_version.emit("")
+
+
+class OptiPatcherInstallWorker(_NAGOThread):
+    """Downloads the newest OptiPatcher build (its own Settings row)."""
+    progress    = pyqtSignal(str)
+    finished_ok = pyqtSignal(str)
+    failed      = pyqtSignal(str)
+
+    def run(self):
+        err = _install_extra("patcher", self.progress.emit)
+        if err:
+            self.failed.emit(err)
+        else:
+            self.finished_ok.emit(get_optipatcher_version())
+
+
+class OptiPatcherLatestVersionWorker(_NAGOThread):
+    """Newest OptiPatcher build id, '' when the check failed."""
+    got_version = pyqtSignal(str)
+
+    def run(self):
+        try:
+            self.got_version.emit(_gh_asset(_PATCHER_API, _PATCHER_ASSET)[0])
         except Exception:
             self.got_version.emit("")
 
