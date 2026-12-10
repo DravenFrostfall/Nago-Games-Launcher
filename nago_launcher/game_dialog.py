@@ -3018,7 +3018,7 @@ class GameDialog(_NAGODialog):
                     _e.setEnabled(self._st_gamescope.isChecked())
                     self._st_gamescope.toggled.connect(_e.setEnabled)
                 v.addWidget(_gs)
-                self._st_mangohud.setSwitch("Performance overlay", label="MangoHud")
+                self._st_mangohud.setSwitch(self._MH_DESC_OFF, label="MangoHud")
                 self._st_fps_combo.setItemText(0, "No FPS cap")
                 self._sync_mh_desc()
                 v.addWidget(self._v2_row(self._st_mangohud, self._st_fps_combo))
@@ -3033,7 +3033,7 @@ class GameDialog(_NAGODialog):
                 # 2x2 grid put the cap under MangoHud but beside Gamescope, so
                 # it read either way. Two rows, not three: the page has no
                 # height to spare above the rt-upscaler block.
-                self._mangohud_cb.setSwitch("Performance overlay")
+                self._mangohud_cb.setSwitch(self._MH_DESC_OFF)
                 self._fps_limit_combo.setItemText(0, "No FPS cap")
                 self._sync_mh_desc()
                 _pair = QWidget()
@@ -6199,21 +6199,25 @@ class GameDialog(_NAGODialog):
 
         QTimer.singleShot(1500, _restore)
 
-    _MH_DESC_ON = "Performance overlay"
+    _MH_DESC_ON = "Overlay on"
+    _MH_DESC_OFF = "Overlay off"
     _MH_DESC_CAPPED = "Overlay on · FPS capped"
     _MH_DESC_HIDDEN = "Overlay hidden · FPS capped"
 
     def _sync_mh_desc(self):
-        """MangoHud switch subtitle: says when MangoHud will run hidden (switch
-        off, an FPS cap set) so the cap working with the switch off isn't a
-        mystery."""
+        """MangoHud switch subtitle: what the launch will actually do, in all
+        four switch/cap combinations — including MangoHud running hidden
+        (switch off, an FPS cap set), so the cap working with the switch off
+        isn't a mystery."""
         for cb, combo in ((getattr(self, "_mangohud_cb", None), getattr(self, "_fps_limit_combo", None)),
                           (getattr(self, "_st_mangohud", None), getattr(self, "_st_fps_combo", None))):
             if cb is None or combo is None or not getattr(cb, "_switch", False):
                 continue
             capped = bool(combo.currentData() or 0) and combo.isEnabled()
-            want = (self._MH_DESC_ON if not capped else
-                    self._MH_DESC_CAPPED if cb.isChecked() else self._MH_DESC_HIDDEN)
+            if cb.isChecked():
+                want = self._MH_DESC_CAPPED if capped else self._MH_DESC_ON
+            else:
+                want = self._MH_DESC_HIDDEN if capped else self._MH_DESC_OFF
             if getattr(cb, "_desc", "") != want:
                 cb.setDescription(want)
 
