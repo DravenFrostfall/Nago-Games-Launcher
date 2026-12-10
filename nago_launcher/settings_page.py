@@ -1470,11 +1470,11 @@ class SettingsPage(QWidget):
                               self._opti_install_btn)
         _opti_row.setToolTip("Turn it on per game in Edit → Display.\n"
                              "Install/update also fetches Ultimate ASI Loader "
-                             "(for As ASI).")
+                             "(for loading it as OptiScaler.asi).")
         v.addWidget(_opti_row)
-        v.addWidget(_sep())
         # Its own row: a rolling build that game updates can break, so it is
-        # updated on its own, without touching OptiScaler.
+        # updated on its own, without touching OptiScaler. No separator above:
+        # it belongs with OptiScaler.
         _pat_row = _tool_row("p", "OptiPatcher", "OptiScaler plugin: DLSS inputs without spoofing",
                              self._patcher_ver_pill, self._patcher_install_btn)
         _pat_row.setToolTip("Turn it on per game in Edit → Display (needs OptiScaler "
