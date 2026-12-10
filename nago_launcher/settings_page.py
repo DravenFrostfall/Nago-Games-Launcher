@@ -1245,7 +1245,7 @@ class SettingsPage(QWidget):
         v.addWidget(_sub("Library"))
         self._show_play_btn_chk.setSwitch("On hover", label="Play button")
         self._show_rating_chk.setSwitch("Under the cover", label="Rating")
-        self._smooth_scroll_chk.setSwitch("", label="Smooth scroll")
+        self._smooth_scroll_chk.setSwitch("Mouse wheel only", label="Smooth scroll")
         _g1 = QHBoxLayout()
         _g1.setSpacing(12)
         for _c in (self._show_play_btn_chk, self._show_rating_chk, self._smooth_scroll_chk):
@@ -1263,13 +1263,13 @@ class SettingsPage(QWidget):
         v.addWidget(_sep())
 
         v.addWidget(_sub("System tray"))
-        self._tray_on_game_run.setSwitch("Back when the game exits",
-                                         label="Hide on game launch")
-        self._tray_on_close.setSwitch("", label="Close to tray")
+        self._tray_on_game_run.setSwitch("Back on game exit", label="Hide on launch")
+        self._tray_on_close.setSwitch("Instead of quitting", label="Close to tray")
         _g2 = QHBoxLayout()
         _g2.setSpacing(12)
         _g2.addWidget(_take(self._tray_on_game_run), 1)
         _g2.addWidget(_take(self._tray_on_close), 1)
+        _g2.addWidget(QWidget(), 1)     # third column, so it lines up with Library
         v.addLayout(_g2)
         v.addWidget(_sep())
 
