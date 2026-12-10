@@ -541,9 +541,7 @@ class _LaunchPrepWorker(_NAGOThread):
                 prep["hdr_post_cmd"] = _hdr_post_cmd
                 if _hdr_pre:
                     try:
-                        subprocess.run(_hdr_pre, shell=True, timeout=15,
-                                       stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL)
+                        subprocess.run(_hdr_pre, shell=True, timeout=15)  # output → Terminal tab
                     except subprocess.TimeoutExpired:
                         _NAGOLog.launch("[warn] HDR enable timed out (15s)")
                     except Exception as e:
@@ -558,8 +556,7 @@ class _LaunchPrepWorker(_NAGOThread):
             if pre_cmd:
                 try:
                     subprocess.run(pre_cmd, shell=True, timeout=30,
-                                   stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL)
+                                   stdin=subprocess.DEVNULL)  # output → Terminal tab
                 except subprocess.TimeoutExpired:
                     prep["warnings"].append("Pre-launch command timed out (30s)")
                     _NAGOLog.launch(f"[warn] Pre-launch command timed out (30s): {pre_cmd}")

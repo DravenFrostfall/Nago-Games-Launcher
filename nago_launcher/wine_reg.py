@@ -114,8 +114,8 @@ def _run_reg_tool(cmd: list, env: dict, on_proc=None, timeout: float = 900) -> b
     the run that BUILDS the prefix (and may first download a Proton build),
     and timing out used to kill that half-way."""
     try:
-        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
+        proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                                start_new_session=True)  # output → Terminal tab
     except Exception:
         return False
     if on_proc is not None:

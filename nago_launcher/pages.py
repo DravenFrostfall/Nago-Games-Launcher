@@ -608,8 +608,8 @@ class LogsPage(QWidget):
                comet), then the game's own output, followed live.
       Proton — Winetricks and Run in Prefix runs, in order, each under its
                banner.
-      Terminal — what NAGO itself prints when started from a terminal;
-               not the programs it starts (terminal_capture.py).
+      Terminal — everything else NAGO and the programs it starts print, as
+               a terminal would show it (terminal_capture.py).
     (Was six tabs: Session, Last Launch, Game Log, Winetricks, Run in Prefix,
     comet — the halves of one launch, and tool output in three places.)"""
 
@@ -618,7 +618,8 @@ class LogsPage(QWidget):
     TAB_PROTON  = 2
     TAB_TERMINAL = 3
     _TERMINAL_EMPTY = "(nothing printed yet)"
-    _TERMINAL_OFF = "(terminal capture is off: NAGO_NO_CAPTURE is set)"
+    _TERMINAL_OFF = ("(terminal capture is off: NAGO_NO_CAPTURE is set, or "
+                     "logs/terminal.log couldn't be opened)")
     _PROTON_EMPTY = "(no Winetricks or Run in Prefix run yet)"
 
     def __init__(self, parent=None):

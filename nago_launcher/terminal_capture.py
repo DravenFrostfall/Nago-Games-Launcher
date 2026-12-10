@@ -1,162 +1,139 @@
-"""What NAGO itself prints to a terminal, also shown in the logs drawer's
-Terminal tab.
+"""Everything NAGO and the programs it starts would print to a terminal, also
+shown in the logs drawer's Terminal tab.
 
-Only NAGO's own output: everything written through Python's sys.stdout and
-sys.stderr (prints, warnings, uncaught errors and tracebacks from any
-thread, the [warn] lines the session log echoes) and Qt's messages about
-NAGO's windows. Programs NAGO starts (Wine, umu, tools) and system
-libraries (graphics drivers, …) write to the terminal directly, as before,
-and stay out of the tab: those have their own tabs or aren't NAGO's.
+Captured at the file-descriptor level: NAGO's own prints, Python tracebacks
+and warnings, Qt's messages, library/driver lines in NAGO's process, and the
+output of every program NAGO starts (HDR switching, your pre-launch and
+post-exit commands, Wine registry runs, ...). Output that has its own tab
+never reaches here: a game's goes to its log file (Game tab), Winetricks and
+Run in Prefix are piped to the Proton tab, comet's to the Game tab.
 
-How: sys.stdout and sys.stderr are wrapped so each write still goes to the
-terminal exactly as before and is also kept for the tab (and appended to
-logs/terminal.log; the previous run's is kept as terminal.prev.log). Qt's
-messages are routed into sys.stderr, which is where Qt prints them anyway.
-NAGO_NO_CAPTURE=1 turns all of this off."""
+How: at startup stdout and stderr (fds 1 and 2) are pointed at
+logs/terminal.log (opened O_APPEND, so both streams interleave in the order
+written). A reader thread follows the file, copies each new chunk to the
+real terminal (or wherever NAGO's output went before) and keeps the last
+lines for the tab.
 
+A file rather than a pipe on purpose: a child that outlives NAGO keeps
+writing to the same place, and a write to a file never fails, where a pipe
+with no reader left would kill it with SIGPIPE.
+
+terminal.log is started fresh each run (the previous one is kept as
+terminal.prev.log, so a crash's last lines survive) and emptied if it ever
+passes _MAX_BYTES. NAGO_NO_CAPTURE=1 turns all of this off."""
+
+import codecs
 import collections
 import os
 import sys
 import threading
+import time
 
-from PyQt6.QtCore import pyqtSignal, QObject, QtMsgType, qInstallMessageHandler
+from PyQt6.QtCore import pyqtSignal, QObject
 
 from .common import NAGO_HOME
 
 LOG_PATH = NAGO_HOME / "logs" / "terminal.log"
 _PREV_PATH = NAGO_HOME / "logs" / "terminal.prev.log"
 _MAX_BYTES = 20 * 1024 * 1024
+_POLL_S = 0.15
 
 
 class _Bridge(QObject):
-    text_ready = pyqtSignal(str)   # new output; may be emitted from any thread
+    text_ready = pyqtSignal(str)   # new output, from the reader thread
 
 
 bridge = _Bridge()
 lines: "collections.deque[str]" = collections.deque(maxlen=20000)
 
-_lock = threading.RLock()
-_busy = threading.local()          # re-entry guard (a write that triggers a write)
-_state = {"active": False, "partial": "", "file": None}
+_lock = threading.Lock()
+_state = {"active": False, "term_fd": -1, "read": None, "offset": 0,
+          "partial": "", "decoder": None}
 
 
 def active() -> bool:
     return _state["active"]
 
 
-class _Tee:
-    """Stands in for sys.stdout / sys.stderr: writes go to the original
-    stream unchanged, then into the tab. Everything else (fileno, isatty,
-    encoding, …) is the original's, so code that needs the real stream
-    still gets it."""
-
-    def __init__(self, orig):
-        self._orig = orig
-
-    def write(self, s):
-        n = len(s)
-        if self._orig is not None:
-            try:
-                n = self._orig.write(s)
-            except Exception:
-                pass
-        if s:
-            _record(s)
-        return n
-
-    def writelines(self, seq):
-        for s in seq:
-            self.write(s)
-
-    def flush(self):
-        if self._orig is not None:
-            try:
-                self._orig.flush()
-            except Exception:
-                pass
-
-    def __getattr__(self, name):
-        return getattr(self._orig, name)
-
-
-def _record(s: str) -> None:
-    if getattr(_busy, "on", False):
-        return
-    _busy.on = True
-    try:
-        with _lock:
-            parts = (_state["partial"] + s).split("\n")
-            _state["partial"] = parts.pop()
-            lines.extend(parts)
-            f = _state["file"]
-            if f is not None:
-                try:
-                    f.write(s)
-                    if f.tell() > _MAX_BYTES:
-                        f.seek(0)
-                        f.truncate()
-                except Exception:
-                    pass
-        try:
-            bridge.text_ready.emit(s)
-        except Exception:
-            pass
-    finally:
-        _busy.on = False
-
-
-_QT_LEVEL = {QtMsgType.QtDebugMsg: "debug", QtMsgType.QtInfoMsg: "info",
-             QtMsgType.QtWarningMsg: "warning", QtMsgType.QtCriticalMsg: "critical",
-             QtMsgType.QtFatalMsg: "fatal"}
-
-
-def _qt_message(mode, context, message) -> None:
-    """Qt's own messages, printed where Qt prints them (stderr), now through
-    the tee. Category prefix as Qt shows it (e.g. 'qt.qpa.wayland: …')."""
-    cat = getattr(context, "category", None) or ""
-    prefix = f"{cat}: " if cat and cat != "default" else ""
-    level = _QT_LEVEL.get(mode, "")
-    tag = f"[Qt {level}] " if level in ("critical", "fatal") else ""
-    try:
-        sys.stderr.write(f"{tag}{prefix}{message}\n")
-    except Exception:
-        pass
-
-
 def start() -> None:
-    """Wrap sys.stdout/sys.stderr and route Qt's messages. Call once, early
-    in main(), before QApplication exists. Any failure leaves output as it
-    was."""
-    if _state["active"] or os.environ.get("NAGO_NO_CAPTURE", "").strip().lower() in (
-            "1", "true", "yes", "on"):
+    """Point fds 1 and 2 at terminal.log and start following it. Call once,
+    early in main(), before QApplication exists (Qt's own startup messages
+    go to stderr too). Any failure leaves the output as it was."""
+    if _state["active"] or os.environ.get("NAGO_NO_CAPTURE", "").strip() in ("1", "true", "yes"):
         return
     try:
+        sys.stdout.flush()
+        sys.stderr.flush()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         if LOG_PATH.exists():
             os.replace(LOG_PATH, _PREV_PATH)
-        _state["file"] = open(LOG_PATH, "w", encoding="utf-8", errors="replace",
-                              buffering=1)
-    except Exception:
-        _state["file"] = None           # the tab still works without the file
-    sys.stdout = _Tee(sys.stdout)
-    sys.stderr = _Tee(sys.stderr)
-    qInstallMessageHandler(_qt_message)
-    _state["active"] = True
+        wfd = os.open(LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o600)
+        rfh = open(LOG_PATH, "rb")
+        term_fd = os.dup(2)            # where output went before (terminal, journal, …)
+        os.dup2(wfd, 1)
+        os.dup2(wfd, 2)
+        os.close(wfd)
+    except Exception as e:
+        try:
+            print(f"[warn] terminal capture off: {e}", file=sys.stderr)
+        except Exception:
+            pass
+        return
+    # Python's own streams: line by line, so a print shows up promptly.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)
+        except Exception:
+            pass
+    _state.update(active=True, term_fd=term_fd, read=rfh, offset=0, partial="",
+                  decoder=codecs.getincrementaldecoder("utf-8")(errors="replace"))
+    threading.Thread(target=_follow, name="nago-terminal", daemon=True).start()
+
+
+def _follow() -> None:
+    while True:
+        try:
+            pump()
+        except Exception:
+            pass
+        time.sleep(_POLL_S)
 
 
 def pump() -> None:
-    """Flush before exit (os._exit skips Python's own flush)."""
-    for s in (sys.stdout, sys.stderr):
+    """Pass on whatever was written since the last call. Thread-safe; the
+    exit path calls it once more so the last lines reach the terminal."""
+    if not _state["active"]:
+        return
+    with _lock:
+        rfh = _state["read"]
+        size = os.fstat(rfh.fileno()).st_size
+        if size < _state["offset"]:          # emptied (size cap) — start over
+            _state["offset"] = 0
+        if size == _state["offset"]:
+            if size > _MAX_BYTES:
+                os.truncate(LOG_PATH, 0)
+            return
+        rfh.seek(_state["offset"])
+        data = rfh.read(size - _state["offset"])
+        _state["offset"] += len(data)
+        if size > _MAX_BYTES:
+            # Writers use O_APPEND, so after this they carry on at the new end.
+            os.truncate(LOG_PATH, 0)
+            _state["offset"] = 0
         try:
-            s.flush()
-        except Exception:
-            pass
-    f = _state["file"]
-    if f is not None:
-        try:
-            f.flush()
-        except Exception:
-            pass
+            os.write(_state["term_fd"], data)
+        except OSError:
+            pass                              # terminal closed: keep collecting
+        text = _state["decoder"].decode(data)
+        if not text:
+            return
+        parts = (_state["partial"] + text).split("\n")
+        _state["partial"] = parts.pop()
+        lines.extend(parts)
+    try:
+        bridge.text_ready.emit(text)
+    except Exception:
+        pass
 
 
 def text() -> str:

@@ -238,9 +238,7 @@ def _fire_steam_exit_post_cmd_async(post_exit_cmd: str, identifier: str = "",
             _NAGOLog.launch(f"{_tag} nothing to fire (no post-exit cmd, no HDR to restore)")
             return
         try:
-            subprocess.Popen(cmd, shell=True,
-                              stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL)
+            subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL)  # output → Terminal tab
             _hdr_note = "  (includes HDR restore)" if hdr_restore_cmd else ""
             _NAGOLog.launch(f"{_tag} post-exit cmd started: {cmd}{_hdr_note}")
         except Exception as e:

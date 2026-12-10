@@ -768,9 +768,7 @@ class LibraryPage(QWidget):
     def _run_hdr_restore(cmd: str, note: str) -> None:
         """Run an HDR restore command detached and log it."""
         try:
-            subprocess.Popen(cmd, shell=True,
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+            subprocess.Popen(cmd, shell=True)  # output → Terminal tab
             invalidate_display_probe()
             _NAGOLog.launch(f"HDR restore    {note}")
         except Exception as e:
@@ -2139,8 +2137,7 @@ class LibraryPage(QWidget):
 
     def _run_post_exit(self, post_cmd: str) -> None:
         try:
-            subprocess.Popen(post_cmd, shell=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(post_cmd, shell=True, stdin=subprocess.DEVNULL)  # output → Terminal tab
             _NAGOLog.launch(f"Post-exit cmd  started: {post_cmd}")
         except Exception as e:
             self.status_message.emit(f"Post-exit command failed: {e}")
@@ -2258,8 +2255,7 @@ class LibraryPage(QWidget):
             return
         try:
             # Cross-DE way to open with the system's default editor for text files
-            subprocess.Popen(["xdg-open", str(log_path)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["xdg-open", str(log_path)])  # output → Terminal tab
             self.status_message.emit(f"Opened log: {log_path.name}")
         except Exception as e:
             self.status_message.emit(f"Couldn't open log: {e}")
