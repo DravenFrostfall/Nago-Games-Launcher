@@ -677,6 +677,7 @@ class _ProtonPanesPopup(QFrame):
     # What the panes are. A subclass swaps these for a different picker
     # (OptiScaler's DLL / ASI) and turns off the Custom pane.
     FAMILIES = _PP_FAMILIES
+    NOTES_AS_TIPS = False   # True: family notes as tooltips on the left rows, not under the list
     STRIP = _PP_STRIP
     HAS_CUSTOM = True
     SHOW_COUNTS = True
@@ -765,6 +766,8 @@ class _ProtonPanesPopup(QFrame):
             n = len([i for i in self._fams[fam] if i["data"] != "__custom__"])
             row = _PPRow(names[fam], count=str(n) if (n and self.SHOW_COUNTS) else "", marker=(fam == self._cur_fam) or None)
             self._wire_fam(row, fam)
+            if self.NOTES_AS_TIPS:
+                row.setToolTip(dict((f, d) for f, _n, d in self.FAMILIES).get(fam, ""))
             self._llyt.addWidget(row)
         if not self.HAS_CUSTOM:
             self._llyt.addStretch(1)
@@ -850,7 +853,7 @@ class _ProtonPanesPopup(QFrame):
             line.setStyleSheet(f"background: {_t('#3a3a42', '#e4e4e8')};")
             rl_.addWidget(line)
             pl.addWidget(rule)
-            note_txt = descs[fam]              # what the family is
+            note_txt = "" if self.NOTES_AS_TIPS else descs[fam]   # what the family is
             extra = [_PP_TAG_NOTES[t] for t in ("v3", "SLR") if t in tags]   # requirements: kept
             if extra:
                 note_txt = (note_txt + " " + " ".join(extra)).strip()
@@ -1015,15 +1018,16 @@ class _OptiPanesPopup(_ProtonPanesPopup):
     """OptiScaler's load method: DLL names on one pane, ASI loader names on
     the other — the same two-pane picker as Proton's."""
     FAMILIES = (
-        ("dll", "As a DLL", "OptiScaler goes next to the game's exe under this "
+        ("dll", "As a DLL", "OptiScaler goes next to the game's exe under this\n"
                             "name. Use the one the game's OptiScaler wiki page names."),
         ("asi", "As ASI",   "OptiScaler.asi, loaded by an ASI loader under this name. "
-                            "Auto uses a loader the game already has (ScriptHook, "
+                            "Auto uses a loader the game already has (ScriptHook,\n"
                             "a mod loader…), else puts NAGO's in under the first free name."),
     )
     STRIP = {"asi": ("ASI:",)}
     HAS_CUSTOM = False
     SHOW_COUNTS = False
+    NOTES_AS_TIPS = True
     _LEFT_W = 150
     MIN_RIGHT_W = 220
 
