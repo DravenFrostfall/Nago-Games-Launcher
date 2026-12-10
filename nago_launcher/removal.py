@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import (
-    _home_short, _human_size, _MONTH_ABBR, ART_PATH, LUDUSAVI_AUTO_BACKUPS,
+    _home_short, _human_size, _MONTH_ABBR, ART_PATH, HISTORY_ICONS, LUDUSAVI_AUTO_BACKUPS,
     LUDUSAVI_MANUAL_BACKUPS, NAGO_HOME, NAGO_MANUAL_BACKUPS, NAGO_SAVE_BACKUPS,
     PREFIXES_PATH, THUMB_CACHE, TOOLS_HOME, UMU_HOME, UTIL_NOUN, UTIL_NOUN_PLURAL,
     XDG_DATA,
@@ -783,7 +783,7 @@ def _hist_date(v: str) -> str:
         return ""
 
 
-_HISTORY_ICONS = NAGO_HOME / "history_icons"
+_HISTORY_ICONS = HISTORY_ICONS
 
 
 def history_keep_icon(game: dict, hid: int) -> str:

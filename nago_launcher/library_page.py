@@ -37,7 +37,7 @@ from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothS
 from .prefix import (
     _norm_prefix_path, _set_pdeathsig_sigterm, _trash_or_delete_path,
     apply_user_env, derive_prefix_path, find_prefix_references, find_umu_run,
-    host_locale_available, mangohud_add_launcher_blacklist, mangohud_add_no_display,
+    host_locale_available, log_locked_folders, mangohud_add_launcher_blacklist, mangohud_add_no_display,
     mangohud_fps_cycle, parse_dll_overrides,
     MANGOHUD_FPS_CYCLE_EXTRA, mangohud_uncapped_config, merge_mangohud_fps_limit,
     nago_fps_cycle, NAGO_MANAGED_ENV, parse_env_lines, prefix_location_error,
@@ -1629,6 +1629,16 @@ class LibraryPage(QWidget):
             blocked = (apply_user_env(env, extra_env, allow_home=_home_ok)
                        if extra_env else [])
             _all_blocked = _blocked_global + [k for k in blocked if k not in _blocked_global]
+
+            # Folders the game or its launcher can't write (owned by root, or
+            # read-only): logged with the fix, nothing changed. prefix.py.
+            if game["game_type"] in ("proton", "gog") and env.get("WINEPREFIX"):
+                try:
+                    _gexe = (game.get("exe_path") or "").strip()
+                    log_locked_folders(env["WINEPREFIX"],
+                                       str(Path(_gexe).parent) if _gexe else "")
+                except Exception as _le:
+                    _NAGOLog.launch(f"[warn] locked-folder check failed: {_le}")
 
             # OptiScaler, game-only: linked into the game's exe folder for this
             # run and taken out once the prefix is idle (optiscaler.py). The

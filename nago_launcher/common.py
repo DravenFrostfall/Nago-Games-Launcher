@@ -136,7 +136,7 @@ sys.excepthook = _safe_excepthook
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_NAME = "NAGO"
 VERSION  = "1.0.1"
-BUILD    = "10-12-2026 20:41"
+BUILD    = "10-12-2026 20:49"
 
 def build_display(build: str = None) -> str:
     """BUILD for people: "08-11-2026 07:40" → "08 Nov 2026 07:40". The month
@@ -188,6 +188,9 @@ THUMB_CACHE    = (Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cach
 DB_PATH        = NAGO_HOME / "games.db"
 CFG_PATH       = NAGO_HOME / "config.json"
 ART_PATH       = NAGO_HOME / "covers"
+# Icons kept for History after a game is removed: with the rest of the art.
+HISTORY_ICONS  = ART_PATH / "history"
+HISTORY_ICONS_OLD = NAGO_HOME / "history_icons"     # before 10-12-2026; moved at start
 PREFIXES_PATH  = NAGO_HOME / "prefixes"
 TOOLS_HOME        = NAGO_HOME / "tools"
 WINETRICKS_BIN    = TOOLS_HOME / "winetricks"
@@ -212,9 +215,11 @@ NAGO_MANUAL_BACKUPS     = NAGO_SAVE_BACKUPS / "manual"     # raw-copy fallback w
 
 # OptiScaler — downloaded and updated by NAGO itself (not by Proton). One copy
 # per release under versions/<tag>; a game gets links to it in its exe folder
-# only while it runs. Per-game OptiScaler.ini and logs live in OPTISCALER_GAMES.
+# only while it runs. Per-game OptiScaler.ini and logs (OptiScaler's,
+# OptiPatcher's) live in OPTISCALER_GAMES/<game id>, inside the tool's folder.
 OPTISCALER_HOME  = TOOLS_HOME / "optiscaler"
-OPTISCALER_GAMES = NAGO_HOME / "optiscaler"
+OPTISCALER_GAMES = OPTISCALER_HOME / "games"
+OPTISCALER_GAMES_OLD = NAGO_HOME / "optiscaler"     # before 10-12-2026; moved at start
 
 
 def _home_short(p) -> str:

@@ -988,3 +988,94 @@ def _trash_or_delete_path(path) -> str:
     except Exception as e:
         _NAGOLog.session(f"[trash] hard-delete also failed for {p}: {e}")
         return "failed"
+
+
+# ── Locked folders ──────────────────────────────────────────────────────────
+# A folder in the prefix (or the game's) that your user can't write breaks
+# store launchers and their updaters in confusing ways: the Rockstar Games
+# Launcher's folder once came up locked — orange lock in the file manager.
+# The usual cause: something ran as root against the prefix (sudo winetricks,
+# a root file manager); less often the folder is yours with its write bit off. The check only reads (a few hundred stat calls) and
+# says which it is, so the cause is still visible before anything is fixed.
+_LOCK_SCAN_DEPTH = 3        # drive_c/Program Files (x86)/Rockstar Games/Launcher
+_LOCK_SCAN_MAX = 3000       # stop after this many folders, whatever the depth
+_LOCK_REPORT_MAX = 5
+
+
+def _lock_problem(p: Path, uid: int) -> str:
+    """'' when your user can use the folder, else why not: 'root' / 'other'
+    (owned by someone else) or 'readonly' (yours, write bits gone). Owner
+    alone isn't a problem: a Windows (NTFS) drive often shows everything as
+    root's while you can still write it."""
+    try:
+        if os.access(p, os.R_OK | os.W_OK | os.X_OK):
+            return ""
+        st = p.stat()
+    except OSError:
+        return ""
+    if st.st_uid != uid:
+        return "root" if st.st_uid == 0 else "other"
+    return "readonly"
+
+
+def find_locked_folders(pfx: str, game_dir: str = "") -> list:
+    """Folders under the prefix's program folders and the game folder that
+    your user doesn't own or can't write. Only the topmost of a locked tree
+    is listed (its contents are skipped). [(path, kind), …], at most
+    _LOCK_REPORT_MAX. Never raises."""
+    uid = os.getuid()
+    roots = []
+    dc = Path(pfx) / "drive_c" if pfx else None
+    if dc is not None and dc.is_dir():
+        roots += [dc / "Program Files", dc / "Program Files (x86)", dc / "ProgramData"]
+        roots += [u / "AppData" for u in (dc / "users").glob("*")
+                  if u.name not in ("Public",) and not u.is_symlink()]
+    if game_dir:
+        roots.append(Path(game_dir))
+    found, seen, budget = [], set(), [_LOCK_SCAN_MAX]
+
+    def walk(d: Path, depth: int):
+        if budget[0] <= 0 or len(found) >= _LOCK_REPORT_MAX:
+            return
+        budget[0] -= 1
+        try:
+            key = os.path.realpath(d)
+        except OSError:
+            return
+        if key in seen:
+            return
+        seen.add(key)
+        kind = _lock_problem(d, uid)
+        if kind:
+            found.append((str(d), kind))
+            return
+        if depth <= 0:
+            return
+        try:
+            subs = [e for e in os.scandir(d) if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            return
+        for e in subs:
+            walk(Path(e.path), depth - 1)
+
+    try:
+        for r in roots:
+            if r.is_dir() and not r.is_symlink():
+                walk(r, _LOCK_SCAN_DEPTH)
+    except Exception:
+        pass
+    return found
+
+
+def log_locked_folders(pfx: str, game_dir: str = "") -> None:
+    """find_locked_folders → one launch-log warning per folder, with the fix."""
+    for path, kind in find_locked_folders(pfx, game_dir):
+        q = "'" + path.replace("'", "'\\''") + "'"
+        if kind in ("root", "other"):
+            who = "root" if kind == "root" else "another user"
+            _NAGOLog.launch(f"[warn] locked folder  {path} — owned by {who}, so the "
+                            f"game/launcher can't change it (something ran with sudo?). "
+                            f"Fix: sudo chown -R \"$USER:$USER\" {q}")
+        else:
+            _NAGOLog.launch(f"[warn] locked folder  {path} — yours, but its write "
+                            f"permission is off. Fix: chmod -R u+rwX {q}")

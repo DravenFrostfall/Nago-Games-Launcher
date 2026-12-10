@@ -6,8 +6,8 @@ import sqlite3
 from pathlib import Path
 
 from .common import (
-    _pil_image, _requests, ART_PATH, CFG_PATH, DB_PATH, PREFIXES_PATH, TOOLS_HOME,
-    XDG_DATA,
+    _pil_image, _requests, ART_PATH, CFG_PATH, DB_PATH, HISTORY_ICONS, HISTORY_ICONS_OLD,
+    OPTISCALER_GAMES, OPTISCALER_GAMES_OLD, PREFIXES_PATH, TOOLS_HOME, XDG_DATA,
 )
 from .logs import _NAGOLog
 
@@ -414,7 +414,47 @@ def init_db():
                 except Exception as e:
                     _NAGOLog.session(f"[warn] init_db: failed to remove orphan cover {f.name}: {e}")
 
+    _move_old_folders()
+
     # Playtime archive — survives game deletion, keyed by exe filename + game type
+def _move_old_folders():
+    """One-time moves from older layouts. History's kept icons went to
+    ~/…/nago-launcher/history_icons, now covers/history with the other art
+    (their paths in the history table are rewritten to match). OptiScaler's
+    per-game ini and logs went to nago-launcher/optiscaler, now
+    tools/optiscaler/games, inside the tool's own folder. Never raises."""
+    import shutil
+    for old, new in ((HISTORY_ICONS_OLD, HISTORY_ICONS),
+                     (OPTISCALER_GAMES_OLD, OPTISCALER_GAMES)):
+        try:
+            if not old.is_dir() or old.is_symlink():
+                continue
+            new.mkdir(parents=True, exist_ok=True)
+            for item in list(old.iterdir()):
+                dest = new / item.name
+                if dest.exists():
+                    continue                    # never overwrite; left in old
+                shutil.move(str(item), str(dest))
+            if old == HISTORY_ICONS_OLD:
+                c = sqlite3.connect(DB_PATH)
+                try:
+                    c.execute("UPDATE history SET icon_path = ? || substr(icon_path, ?) "
+                              "WHERE icon_path LIKE ?",
+                              (str(new), len(str(old)) + 1, str(old) + "/%"))
+                    c.commit()
+                except sqlite3.OperationalError:
+                    pass                        # no history table yet
+                finally:
+                    c.close()
+            try:
+                old.rmdir()                     # only if it ended up empty
+            except OSError:
+                pass
+            _NAGOLog.session(f"[startup] moved {old} → {new}")
+        except Exception as e:
+            _NAGOLog.session(f"[warn] moving {old} → {new}: {e}")
+
+
 def db_con():
     """Open and return a SQLite connection to the NAGO database.
     Caller is responsible for calling con.close() when done.
