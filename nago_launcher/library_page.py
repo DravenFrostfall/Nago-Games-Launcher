@@ -952,15 +952,19 @@ class LibraryPage(QWidget):
             proc = self._spawn_game(plan, log_path)
             self._register_launch(plan, proc)
             spawned = True
-            # Only now: a window search for a game that never started would
-            # run for 90 s for nothing.
-            self._start_upscaler(plan)
-
-            self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
+            # From here the game is running: a failure is logged, never shown
+            # as a launch error. The upscaler starts only now — a window
+            # search for a game that never started would run 90 s for nothing.
             self._ensure_poll_running()
-            self._notify_running()
-            self.game_launched.emit(str(log_path))
-            self._set_last_played(gid)
+            self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
+            for _step in (lambda: self._start_upscaler(plan),
+                          self._notify_running,
+                          lambda: self.game_launched.emit(str(log_path)),
+                          lambda: self._set_last_played(gid)):
+                try:
+                    _step()
+                except Exception as _e:
+                    _NAGOLog.launch(f"[warn] after start: {_e}")
         except Exception as e:
             self._report_launch_error(game, e, log_path)
         finally:
@@ -2073,47 +2077,64 @@ class LibraryPage(QWidget):
         Order: what draws over the game first, then the UI, the records, what
         the session held, and last what you asked to run after it — the
         auto-backup, then your post-exit command once the backup is done, so
-        a command that syncs or moves saves never races the backup."""
-        # 1. The upscaler latches onto windows: stop it before anything else.
-        up = self._upscale_procs.pop(gid, None)
-        if up is not None:
+        a command that syncs or moves saves never races the backup.
+
+        Each step runs on its own: one failing (a locked DB, say) never skips
+        the ones after it, so the display always goes back to SDR."""
+        def step(what, fn):
             try:
+                fn()
+            except Exception as e:
+                _NAGOLog.session(f"[warn] exit of game {gid}: {what} failed: {e}")
+
+        def stop_upscaler():
+            # It latches onto windows: stop it before anything else.
+            up = self._upscale_procs.pop(gid, None)
+            if up is not None:
                 up.terminate()
                 _NAGOLog.launch(f"Upscaler terminated  pid={up.pid}  game_id={gid}")
-            except Exception:
-                pass
-        # 2. UI.
-        self._set_card_running(gid, False)
-        self.game_exited.emit(gid)
-        self._dx_finish(gid)
-        # 3. Records.
-        had_session = gid in self._session_starts
-        mins = self._flush_playtime(gid, final=True)
-        _NAGOLog.launch("-" * 64)
-        _NAGOLog.launch(f"EXIT  game_id={gid}")
-        hint = self._EXIT_HINTS.get(exit_code, " (non-zero)") if exit_code else ""
-        _NAGOLog.launch(f"Exit code      {exit_code if exit_code is not None else '(unknown)'}{hint}")
-        if had_session:
-            _NAGOLog.launch(f"Session time   {mins} min")
-        threading.Thread(target=self._log_resolved_proton, args=(gid,),
-                         name="nago-exit-proton", daemon=True).start()
-        # 4. What the session held. Comet gets time to sync achievements; the
-        #    DPI restore waits for the prefix to go idle (both threaded).
-        self._stop_comet(gid)
-        dpi = self._tool_dpi_restore.pop(gid, None)
-        if dpi:
-            threading.Thread(target=_restore_tool_dpi, args=dpi, daemon=True).start()
-            _NAGOLog.launch(f"tool DPI       restore fired for game {gid}")
-        # Only when this was the last HDR game, and only what was switched.
-        hdr = self._release_hdr(gid)
-        if hdr:
-            self._run_hdr_restore(hdr, "started (back to SDR)")
-        # 5. After-steps.
-        if do_auto_bk:
-            self._auto_backup_game(
-                gid, on_finished=(lambda c=post_cmd: self._run_post_exit(c)) if post_cmd else None)
-        elif post_cmd:
-            self._run_post_exit(post_cmd)
+
+        def records():
+            had_session = gid in self._session_starts
+            mins = self._flush_playtime(gid, final=True)
+            _NAGOLog.launch("-" * 64)
+            _NAGOLog.launch(f"EXIT  game_id={gid}")
+            hint = self._EXIT_HINTS.get(exit_code, " (non-zero)") if exit_code else ""
+            _NAGOLog.launch(f"Exit code      {exit_code if exit_code is not None else '(unknown)'}{hint}")
+            if had_session:
+                _NAGOLog.launch(f"Session time   {mins} min")
+            threading.Thread(target=self._log_resolved_proton, args=(gid,),
+                             name="nago-exit-proton", daemon=True).start()
+
+        def tool_dpi():
+            # Waits for the prefix to go idle, so threaded.
+            dpi = self._tool_dpi_restore.pop(gid, None)
+            if dpi:
+                threading.Thread(target=_restore_tool_dpi, args=dpi, daemon=True).start()
+                _NAGOLog.launch(f"tool DPI       restore fired for game {gid}")
+
+        def hdr():
+            # Only when this was the last HDR game, and only what was switched.
+            cmd = self._release_hdr(gid)
+            if cmd:
+                self._run_hdr_restore(cmd, "started (back to SDR)")
+
+        def after():
+            if do_auto_bk:
+                self._auto_backup_game(
+                    gid, on_finished=(lambda c=post_cmd: self._run_post_exit(c)) if post_cmd else None)
+            elif post_cmd:
+                self._run_post_exit(post_cmd)
+
+        step("upscaler", stop_upscaler)
+        step("card", lambda: self._set_card_running(gid, False))
+        step("exit signal", lambda: self.game_exited.emit(gid))
+        step("graphics API scan", lambda: self._dx_finish(gid))
+        step("playtime", records)
+        step("comet", lambda: self._stop_comet(gid))   # gets time to sync achievements
+        step("tool DPI", tool_dpi)
+        step("HDR restore", hdr)
+        step("backup / post-exit command", after)
 
     def _run_post_exit(self, post_cmd: str) -> None:
         try:
