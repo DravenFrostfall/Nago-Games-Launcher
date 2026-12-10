@@ -66,9 +66,13 @@ ASI_LOADER_NAMES = ["dinput8.dll", "winmm.dll", "version.dll", "dsound.dll",
                     "xinput9_1_0.dll", "dxgi.dll", "d3d11.dll", "d3d12.dll",
                     "d3d9.dll", "d3d10.dll", "xinput1_1.dll", "xinput1_2.dll",
                     "xinputuap.dll"]
-# Auto tries these in order and takes the first name the game folder doesn't
-# use. dinput8 first: the name the loader's own docs say usually works.
-ASI_AUTO_ORDER = ASI_LOADER_NAMES[:9]
+# Auto tries every name in order and takes the first one the game folder
+# doesn't use. dinput8 first: the name the loader's own docs say usually works.
+ASI_AUTO_ORDER = ASI_LOADER_NAMES
+# What the Edit dialog's loader dropdown offers: the names that work for most
+# games. The rest stay reachable through Auto (and a saved pick still shows).
+ASI_MENU_NAMES = ["dinput8.dll", "winmm.dll", "version.dll", "dsound.dll",
+                  "winhttp.dll", "xinput1_3.dll"]
 _UASI_API = "https://api.github.com/repos/ThirteenAG/Ultimate-ASI-Loader/releases/latest"
 _UASI_ASSET = "Ultimate-ASI-Loader_x64.zip"
 _PATCHER_API = "https://api.github.com/repos/optiscaler/OptiPatcher/releases/tags/rolling"
@@ -649,8 +653,8 @@ def optiscaler_plan(game: dict, setting: str) -> dict:
                 plan["info"] = (f"NAGO's ASI loader goes in as {n}"
                                 + (f" ({', '.join(busy)} taken by other mods)." if busy else "."))
                 return plan
-        plan["blocker"] = ("Every usual ASI loader name is taken by other mods — "
-                           "pick one in the list or use a DLL name instead")
+        plan["blocker"] = ("Every ASI loader name is taken by other mods — "
+                           "use a DLL name instead of As ASI")
         return plan
     if want not in ASI_LOADER_NAMES:
         plan["blocker"] = f"Unknown ASI loader name {want!r}"

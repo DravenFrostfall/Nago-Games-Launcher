@@ -59,7 +59,7 @@ from .saves import (
 )
 from .upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
 from .optiscaler import (
-    ASI_LOADER_NAMES, asi_loader_file, make_opti_setting,
+    ASI_MENU_NAMES, asi_loader_file, make_opti_setting,
     optipatcher_file, optiscaler_game_ini, optiscaler_plan, optiscaler_reset_ini,
     optiscaler_route, PROTON_OPTISCALER_NAMES,
     parse_opti_setting,
@@ -1889,7 +1889,10 @@ class GameDialog(_NAGODialog):
         self._opti_loader_combo = NAGOComboBox()
         self._opti_loader_combo.setObjectName("dlgCombo")
         self._opti_loader_combo.addItem("Auto", userData="auto")
-        for _dll in ASI_LOADER_NAMES:
+        _menu = list(ASI_MENU_NAMES)
+        if _opti_opt["loader"] and _opti_opt["loader"] not in _menu:
+            _menu.append(_opti_opt["loader"])      # an older pick stays visible
+        for _dll in _menu:
             self._opti_loader_combo.addItem(_dll, userData=_dll)
         _i = self._opti_loader_combo.findData(_opti_opt["loader"] or "auto")
         self._opti_loader_combo.setCurrentIndex(max(0, _i))
