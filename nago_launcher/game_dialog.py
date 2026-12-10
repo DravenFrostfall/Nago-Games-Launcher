@@ -2759,8 +2759,13 @@ class GameDialog(_NAGODialog):
             from .library_page import LibraryPage  # late import: library_page imports this module
             val = LibraryPage._parse_env_vars(env_input.text()).get("WINEDLLOVERRIDES", "")
             covered, problems = parse_dll_overrides(val)
-            _op = (opti() or "").lower()
-            clash = _op if _op in st["found"] else ""
+            # opti() gives the name, or (name, blocked): with a plan from the
+            # launch planner only a real blocker is a clash — the game's own
+            # ASI loader under that name is used, not skipped.
+            _o = opti() or ""
+            _op, _blocked = (_o if isinstance(_o, tuple) else (_o, True))
+            _op = (_op or "").lower()
+            clash = _op if (_blocked and _op in st["found"]) else ""
             st["missing"] = [d for d in st["found"] if d not in covered and d != _op]
             _has = ("Game folder has " + ", ".join(f"{d}.dll" for d in st["missing"])
                     if st["missing"] else "")
@@ -2771,6 +2776,7 @@ class GameDialog(_NAGODialog):
             elif clash:
                 lbl.setStyleSheet(f"color: {_warn};")
                 lbl.setText(f"{clash}.dll is already in the game folder, so OptiScaler is skipped"
+                            + (" (see Display)" if isinstance(_o, tuple) else "")
                             + (" · also has " + ", ".join(f"{d}.dll" for d in st["missing"])
                                if st["missing"] else ""))
             elif _has:
@@ -3424,7 +3430,10 @@ class GameDialog(_NAGODialog):
                 def _opti():
                     if not (self._opti_cb.isChecked() and self._opti_cb.isEnabled()):
                         return ""
-                    return self._opti_override_name()
+                    if optiscaler_route()[0] == "proton":
+                        return ""       # Proton's own OptiScaler, not NAGO's files
+                    _pl = self._opti_plan_from_ui() or {}
+                    return (self._opti_override_name(), bool(_pl.get("blocker")))
                 _dh = self._v2_dll_hint(self.env_vars_input, _exe_dir, _opti)
                 self._active_exe_input().textChanged.connect(_dh._rescan)
                 if cur == "gog":
