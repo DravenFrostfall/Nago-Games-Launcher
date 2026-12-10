@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 
 from .common import (
     _fmt_stamp_short, _pil_image, _util, _utils, ART_PATH, LUDUSAVI_AUTO_BACKUPS,
-    NAGO_HOME, OPTISCALER_HOME, UTIL_NOUN,
+    NAGO_HOME, UTIL_NOUN,
 )
 from .logs import _NAGOLog
 from .db import (
@@ -32,28 +32,16 @@ from .gog import (
     SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL,
 )
 from .theme import _set_card_style_flags, DEFAULT_ACCENT
-from .icons import ph_icon, WINDOWS_EXE_EXTS
+from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothScroller
 from .prefix import (
     _norm_prefix_path, _set_pdeathsig_sigterm, _trash_or_delete_path,
     apply_user_env, derive_prefix_path, find_prefix_references, find_umu_run,
-    host_locale_available, log_locked_folders, mangohud_add_launcher_blacklist, mangohud_add_no_display,
-    mangohud_fps_cycle, parse_dll_overrides,
-    MANGOHUD_FPS_CYCLE_EXTRA, mangohud_uncapped_config, merge_mangohud_fps_limit,
-    nago_fps_cycle, NAGO_MANAGED_ENV, parse_env_lines, prefix_location_error,
     prepare_prefix_for_run, resolve_prefix, slugify,
 )
-from .optiscaler import (
-    optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_forget_game,
-    optiscaler_route, optiscaler_sweep_stale, parse_opti_setting,
-    PROTON_OPTISCALER_NAMES,
-)
+from .optiscaler import optiscaler_forget_game, optiscaler_sweep_stale
 from .display import _HDR_HOLDERS, _join_shell, invalidate_display_probe
-from .tools import (
-    _ago, _filesystem_share_root, _game_shader_cache_dir, _newest_local_auto_proton,
-    _per_game_shader_cache_on, _UMU_CHECK_EVERY_S, _umu_mark, _umu_since,
-    build_umu_env, find_ludusavi, SteamPlaytimeWorker,
-)
+from .tools import find_ludusavi, SteamPlaytimeWorker
 from .saves_ui import (
     _write_auto_backup_db, LudusaviBackupWorker, LudusaviFindWorker,
     ManualBackupWorker,
@@ -70,24 +58,22 @@ from .processes import (
     _steam_running_pid_map,
 )
 from .wine_reg import (
-    _apply_tool_dpi_direct, _dpi_claim, _prefix_service_images, _restore_tool_dpi,
-    _SVC_GRACE_S, _SVC_KILL_AFTER_S, _wine_procs_by_prefix,
+    _prefix_service_images, _restore_tool_dpi, _SVC_GRACE_S, _SVC_KILL_AFTER_S,
+    _wine_procs_by_prefix,
 )
 from .run_in_prefix import _fire_steam_exit_post_cmd_async, _RunInPrefixWorker
-from .stores import nwjs_launch_cmd, nwjs_pin_session_auth, nwjs_runtime_ok
 from .library_grid import _LibraryGrid
 from .removal import (
     _comet_gameplay_dirs, _db_rows, _game_backup_dirs, _install_delete_target,
-    _install_inside, _LEGACY_DX_ENV, _move_to_trash, _pending_wipes,
-    _prefix_wipe_target, _rmtree_checked, _set_pending_wipes, _shader_cache_target,
-    _wipe_entry_data, _wipe_paths, history_add, history_keep_icon,
-    RemoveEntryDialog,
+    _install_inside, _move_to_trash, _pending_wipes, _prefix_wipe_target,
+    _rmtree_checked, _set_pending_wipes, _shader_cache_target, _wipe_entry_data,
+    _wipe_paths, history_add, history_keep_icon, RemoveEntryDialog,
 )
 from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
 from .cards import GameCard
-from .install_detect import _win_path_for_wine
 from .game_dialog import GameDialog
 from .art_dialogs import _art_src_of, _set_art_src, ArtPickerDialog
+from .launch_build import fill_plan, LaunchAbort, new_plan, runner_flags
 from . import theme  # live settings: read as theme.NAME so changes are seen
 
 
@@ -797,9 +783,9 @@ class LibraryPage(QWidget):
         runs the pre-launch command or starts comet — that is exactly why it
         runs first: an abort here leaves nothing to undo.
 
-        Phase 2 keeps its own copies of the umu / Wine / Steam checks as a
-        backstop (something could vanish while prep runs); its finally block
-        undoes HDR and comet on those rare paths.
+        launch_build repeats the umu / Wine / Steam checks as a backstop
+        (something could vanish while prep runs); phase 2's _abort_launch
+        undoes HDR, comet and tool DPI on those rare paths.
 
         Abort reasons go to the SESSION log: the launch record belongs to the
         previous successful launch and isn't touched by a launch that never
@@ -824,7 +810,7 @@ class LibraryPage(QWidget):
             return notes
 
         _nwjs_cfg_path = (load_config().get("nwjs_path", "") or "").strip()
-        _nwjs_active = (bool(game.get("use_nwjs")) and nwjs_runtime_ok(_nwjs_cfg_path))
+        _nwjs_active, _ = runner_flags(game)
         # Ticked but unusable: ASK rather than silently reroute. The user
         # chose NW.js for this game, so quietly launching it under Proton
         # would look like the choice was ignored — and the cause (a moved
@@ -886,9 +872,7 @@ class LibraryPage(QWidget):
         # Runner availability — the same branch selection phase 2 makes:
         # Proton/GOG entries, and native entries carrying a Windows exe (the
         # NW.js fallback), go through umu or System Wine.
-        _nwjs_fallback = (not _nwjs_active
-                          and Path(game.get("exe_path") or "").suffix.lower()
-                              in WINDOWS_EXE_EXTS)
+        _nwjs_active, _nwjs_fallback = runner_flags(game)   # use_nwjs may be cleared above
         _needs_runner = (not _nwjs_active
                          and (gtype in ("proton", "gog") or _nwjs_fallback))
         if _needs_runner:
@@ -913,1345 +897,334 @@ class LibraryPage(QWidget):
         return notes
 
     def _launch_game_phase2(self, prep: dict):
-        # Phase 2 of 2 — everything Qt-touching and state-mutating, on the
-        # main thread: env/cmd build, Popen, card state, dialogs, DB writes.
-        from .launch import _log_launch, _UpscalerLaunchWorker  # late import: launch imports this module
+        """Phase 2 of 2, on the main thread: build the command and env
+        (launch_build.py), start the game and register it. Whatever way this
+        is left before the game is running, _abort_launch undoes what prep
+        and the build set up (HDR, comet, tool DPI)."""
+        from .launch import _log_launch  # late import: launch imports this module
         game = prep.get("game") or {}
-        gid  = game.get("id")
-        # Popped FIRST, before anything that can raise: _on_prep_finished
-        # reads "worker still mapped" as "phase 2 never ran" and would undo
-        # this launch's HDR claim if it found it here.
+        gid = game.get("id")
+        # Popped FIRST: _on_prep_finished reads a still-mapped worker as
+        # "phase 2 never ran" and would undo this launch's HDR claim.
         self._launch_prep_workers.pop(gid, None)
-        log_file = None  # initialised here so the except handler can close it on crash
-        # Set once the game process exists and is tracked. Until then, the
-        # finally block treats the launch as aborted and undoes what prep did
-        # (HDR switch, comet), whichever way phase 2 is left — an early
-        # return, an exception, or a dialog-and-return backstop below.
-        _spawned = False
+        plan = None
+        log_path = None
+        spawned = False
         try:
-            # Surface any fail-soft prep warnings (pre-cmd timeout/failure).
             for _w in prep.get("warnings", []):
                 self.status_message.emit(_w)
-            # Prep results computed by _LaunchPrepWorker (phase 1).
-            _hdr_will_fire    = prep["hdr_will_fire"]
-            _hdr_tool_used    = prep["hdr_tool_used"]
-            _hdr_capable_list = prep["hdr_capable"]
-            _hdr_post_cmd     = prep["hdr_post_cmd"]
-            _gamescope_active = prep["gamescope_active"]
             # Fold this launch's restore command into the claim made at the
-            # Play click. Merged rather than assigned: if another HDR game
-            # exited while this one was in prep, its restore was handed to
-            # this claim (see _release_hdr) and must not be overwritten.
-            if _hdr_will_fire:
+            # Play click. Merged, not assigned: another HDR game that exited
+            # during prep may have handed its restore to this claim.
+            if prep["hdr_will_fire"]:
                 self._hdr_games[gid] = _join_shell(self._hdr_games.get(gid, ""),
-                                                   _hdr_post_cmd)
-            # comet was started by prep (its token refresh can block). Track
-            # it right away so every exit path below — including an aborted
-            # launch — reaches it through _stop_comet.
+                                                   prep["hdr_post_cmd"])
+            # comet was started by prep. Tracked now so an abort stops it.
             if prep.get("comet_proc") is not None:
                 self._comet_procs[gid] = prep["comet_proc"]
 
-            # Per-game extras applied to all launch types
-            launch_args = self._parse_launch_args(game.get("launch_args", ""))
-            extra_env   = self._parse_env_vars(game.get("env_vars", ""))
-            # What the user typed for this entry, kept apart from everything
-            # the switches below add to extra_env. Rule 12: at apply time the
-            # order is NAGO's switches -> global env -> this, so a typed
-            # variable always beats a checkbox (it used to be overwritten
-            # here, e.g. a typed PROTON_NO_ESYNC=1 launched as 0).
-            _typed_env  = dict(extra_env)
+            plan = new_plan(self, game, prep)
+            try:
+                fill_plan(self, plan)
+            except LaunchAbort as a:
+                NAGOMessageBox.warning(None, a.title, a.text)
+                return
+            for _m in plan.status:
+                self.status_message.emit(_m)
 
-            # Japanese locale — stored separately, injected at launch only.
-            # Proton recommends HOST_LC_ALL over a raw LC_ALL (Proton sets its own
-            # LC_ALL internally and only honours HOST_LC_ALL for host-side overrides),
-            # so a bare LC_ALL can be silently dropped. JP locale is gated to
-            # Proton/GOG, so HOST_LC_ALL is always the right target here.
-            if game.get("vn_jp_locale"):
-                extra_env.update({
-                    "LANG":        "ja_JP.UTF-8",
-                    "HOST_LC_ALL": "ja_JP.UTF-8",
-                    "LANGUAGE":    "ja_JP",
-                })
-                # System Wine (Tools) has no Proton script to turn HOST_LC_ALL
-                # into LC_ALL, and uses the host's own locales — so set LC_ALL
-                # directly and say so if the locale isn't installed (Wine then
-                # silently falls back to your own locale). Proton runs inside
-                # umu's runtime, which generates missing locales itself.
-                if game.get("proton_path") == SYSTEM_WINE_SENTINEL:
-                    extra_env["LC_ALL"] = "ja_JP.UTF-8"
-                    if not host_locale_available("ja_JP.UTF-8"):
-                        _NAGOLog.launch("[warn] Japanese locale: ja_JP.UTF-8 isn't installed "
-                                        "on this system — System Wine will use your own "
-                                        "locale (Fedora: sudo dnf install glibc-langpack-ja)")
-            # Proton toggles
-            # Excludes system-Wine Tools (SYSTEM_WINE_SENTINEL): PROTON_*/DXVK_HDR
-            # below are Proton wrapper-script and DXVK env vars. Plain Wine reads
-            # neither — DXVK isn't bundled with a distro Wine package the way it
-            # is with every Proton build, and there's no wrapper script to read
-            # PROTON_NO_ESYNC etc. Sending them would be inert noise at best;
-            # excluding them keeps the launch-env dump in Logs honest about what
-            # this runner actually consumes.
-            # _nwjs_active: this entry is flagged for NW.js AND the configured
-            # runtime is usable right now. Computed once and reused by the
-            # command builder below. False for a stale flag (runtime cleared,
-            # moved or deleted), which is what makes the Proton path the
-            # automatic fallback rather than an error. The "ticked but
-            # unusable" question is asked in _preflight_launch, before prep.
-            _nwjs_cfg_path = (load_config().get("nwjs_path", "") or "").strip()
-            _nwjs_active = (bool(game.get("use_nwjs")) and nwjs_runtime_ok(_nwjs_cfg_path))
-            # Gated HERE rather than at the ~54 call sites that read it: with
-            # the override active the process being launched is the NW.js
-            # binary, which reads none of PROTON_*. Inert either way, but it
-            # would otherwise fill the launch log with variables that cannot
-            # apply and imply Proton is involved when it isn't.
-            # A Windows executable cannot run as a native Linux process, so it
-            # goes to Proton whenever the NW.js override is not active — no
-            # matter what the runner says. Deliberately NOT gated on use_nwjs:
-            # three separate paths land a .exe on a "native" entry, and all
-            # three crashed with OSError [Errno 8] Exec format error before
-            # this check existed —
-            #   • ticking the NW.js box, then unticking it (measured: id 223)
-            #   • switching the runner to Native by hand on a .exe entry
-            #   • rows saved Native with a .exe by a build predating the
-            #     WINDOWS_EXE_EXTS suffix logic
-            # Gating on the flag only covered the first, and only while the
-            # flag was still set — which is exactly when it wasn't needed.
-            #
-            # Safe without any prior setup: resolve_prefix creates the prefix on
-            # first launch when missing, and an empty proton_path already falls
-            # back to config["default_proton"] a few lines below.
-            _nwjs_fallback = (not _nwjs_active
-                              and Path(game.get("exe_path") or "").suffix.lower()
-                                  in WINDOWS_EXE_EXTS)
-            if _nwjs_fallback and game["game_type"] == "native":
-                _NAGOLog.launch("runner         native entry has a Windows executable "
-                                "\u2014 launching through Proton")
-            # _nwjs_fallback is included so the fallback entry gets real Proton
-            # env despite its runner reading "native".
-            _is_proton_runtime = ((game["game_type"] in ("proton", "gog") or _nwjs_fallback)
-                                  and game.get("proton_path") != SYSTEM_WINE_SENTINEL
-                                  and not _nwjs_active)
-            if game.get("use_wined3d") and _is_proton_runtime:
-                extra_env["PROTON_USE_WINED3D"] = "1"
-            if game.get("use_wow64") and _is_proton_runtime:
-                extra_env["PROTON_USE_WOW64"] = "1"
-            if game.get("legacy_dx") and _is_proton_runtime:
-                extra_env.update(_LEGACY_DX_ENV)
-            # PROTON_ENABLE_WAYLAND only does anything inside the Proton runtime.
-            # Native games ignore it but it'd still get logged as an "added" env
-            # var — cleaner to not set it at all unless the runtime can read it.
-            # Under gamescope, Wine's Wayland driver must be OFF: the game
-            # has to draw into gamescope's XWayland, not reach past it to the
-            # desktop's Wayland session (GE's docs: don't combine the two).
-            # Saying nothing used to be enough, but Proton Wineland turns the
-            # Wayland driver ON by default, so it has to be said explicitly.
-            # Both spellings: the build reads them in turn, the last one wins.
-            # A Wayland value the user typed (this entry or the global env)
-            # wins — Rule 12 — and NAGO then sets neither spelling, or its
-            # other "0" would still override the user's one.
-            _user_wl = {"PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND"} & (
-                set(_typed_env) | set(parse_env_lines(self.config.get("global_env", ""))))
-            if _gamescope_active and _is_proton_runtime and not _user_wl:
-                extra_env["PROTON_ENABLE_WAYLAND"] = "0"
-                extra_env["PROTON_USE_WAYLAND"] = "0"
-            if (game.get("use_wayland")
-                and not game.get("upscale_enabled")
-                and not _gamescope_active
-                and _is_proton_runtime):
-                extra_env["PROTON_ENABLE_WAYLAND"] = "1"
-                # PROTON_USE_WAYLAND: confirmed via GE-Proton's own script
-                # (grep) to map to the SAME compat flag ("wayland") as
-                # PROTON_ENABLE_WAYLAND via consecutive check_environment()
-                # calls — a genuine synonym, not a separate mechanism (same
-                # confirmation method used for PROTON_USE_HDR). Mirrored here
-                # for the same reason it matters far more below: check_environment
-                # applies each PRESENT var in call order, so an inherited or
-                # per-game PROTON_USE_WAYLAND with a different value than
-                # PROTON_ENABLE_WAYLAND can silently override it — this isn't
-                # just redundancy, it's closing a real override path.
-                extra_env["PROTON_USE_WAYLAND"] = "1"
-            if game.get("hdr_enabled") and not game.get("upscale_enabled"):
-                if _gamescope_active:
-                    # Gamescope owns the HDR pipeline — inject DXVK_HDR=1 only;
-                    # PROTON_ENABLE_WAYLAND/HDR are not needed and would conflict.
-                    # DXVK_HDR is only meaningful for DXVK (Proton/GOG); native
-                    # games don't use DXVK, so don't pollute their env either.
-                    # Also gated on gamescope actually supporting --hdr-enabled
-                    # (v3.13+): otherwise the game would output HDR10 into an
-                    # SDR gamescope surface → washed-out colours.
-                    if _is_proton_runtime and prep["gamescope_hdr_ok"]:
-                        extra_env["DXVK_HDR"] = "1"
-                elif _is_proton_runtime:
-                    # PROTON_ENABLE_HDR/WAYLAND are Proton-only. For native HDR
-                    # the kscreen-doctor mode flip (run as the pre-cmd above)
-                    # is the only thing actually needed.
-                    extra_env["PROTON_ENABLE_WAYLAND"] = "1"
-                    extra_env["PROTON_USE_WAYLAND"] = "1"  # synonym, see note above
-                    extra_env["PROTON_ENABLE_HDR"] = "1"
-                    # PROTON_USE_HDR: confirmed via GE-Proton's own proton
-                    # script (grep) to be a second accepted spelling of the
-                    # SAME compat flag as PROTON_ENABLE_HDR — both map to
-                    # "hdr" via consecutive check_environment() calls, not two
-                    # different mechanisms. Safe to set alongside it. Inert on
-                    # builds that don't parse this name (e.g. Proton-CachyOS,
-                    # which reads neither HDR var at all — confirmed absent
-                    # from its script). NOT extended to the gamescope branch
-                    # above: that branch deliberately sets neither HDR var,
-                    # gamescope owns HDR there and stacking flags on top of
-                    # it is the one combination in this feature already known
-                    # to conflict.
-                    extra_env["PROTON_USE_HDR"] = "1"
-            # FSR4 Upgrade — replace the game's bundled FSR 3.1 DLL
-            if _is_proton_runtime:
-                _fsr4_upgrade = (game.get("fsr4_upgrade") or "").strip()
-                if _fsr4_upgrade:
-                    # Always 1: a version saved before the list was dropped
-                    # (4.1.0 …) may be one current Proton refuses to fetch. A
-                    # pin in the entry's Env field still overrides this.
-                    extra_env["PROTON_FSR4_UPGRADE"] = "1"
-                    # Proton Wineland never reads PROTON_FSR4_UPGRADE (checked
-                    # in its launch script, release 20261119): its one switch
-                    # for upscaler downloads is PROTON_UPSCALER_UPGRADE=1 —
-                    # FSR 4 on AMD, plus DLSS/XeSS where the GPU supports them.
-                    # Each variable is inert on the build that doesn't read it.
-                    extra_env["PROTON_UPSCALER_UPGRADE"] = "1"
-                # OptiScaler is NOT handed to Proton (PROTON_USE_OPTISCALER):
-                # Proton installs it prefix-wide, where store launchers load
-                # it too. NAGO puts its own copy beside the game's exe instead
-                # — see the optiscaler block after the env layers below.
-            # Esync/fsync/ntsync — always emit explicit 1/0 rather than only
-            # setting on disable. Verified against the actual GE-Proton wrapper
-            # script (check_environment()'s nonzero() parser, not presence-only):
-            # explicit "0" correctly forces the script's else-branch (sync ON),
-            # identical outcome to omitting the var, on every current build.
-            # No functional change vs. the old conditional-only behavior — this
-            # exists so the launch-env dump in Logs is self-documenting instead
-            # of requiring the reader to know the script's default branch.
-            #
-            # ntsync gets both PROTON_NO_NTSYNC and PROTON_USE_NTSYNC, inverted
-            # against each other, because two conventions are genuinely live in
-            # the wild: GE-Proton10-10+/official Proton 11 read PROTON_NO_NTSYNC
-            # (opt-out, default-on); GE-Proton10-9 reads PROTON_USE_NTSYNC
-            # (opt-in, default-off) and was confirmed (grep) to not read
-            # PROTON_NO_NTSYNC at all — and vice versa, 10-10 was confirmed to
-            # not read PROTON_USE_NTSYNC. Each var is inert noise on the build
-            # that doesn't read it, so sending both is safe on every build
-            # checked, with no Proton-version detection needed.
-            #
-            # CORRECTION 02-09-2026: this block previously listed "current
-            # CachyOS" among the PROTON_NO_NTSYNC readers. A fresh grep of both
-            # installed CachyOS builds returns ZERO ntsync hits of any kind —
-            # Proton-CachyOS does not implement the toggle at all, under either
-            # name. GE-Proton 11-6 does: check_environment("PROTON_NO_NTSYNC",
-            # "nontsync") -> WINENTSYNC. Keep sending both regardless: the pair
-            # is inert where unread, and PROTON_USE_NTSYNC still has a confirmed
-            # reader in GE-Proton10-9, which a user may install at any time.
-            # Do NOT drop either var on the strength of a current-builds-only
-            # grep — that is exactly the reasoning that produced this error.
-            # esync/fsync have only ever had the disable-only flag — no "USE_"
-            # variant exists or has existed for either, confirmed via source
-            # and web search — so they don't get this treatment.
-            #
-            # PROTON_NO_ESYNC is listed by Valve as "Obsoleted in Proton 11.0"
-            # (verified against the proton_11.0 README's runtime options table,
-            # where it sits with PROTON_USE_SECCOMP/PROTON_USE_D9VK rather than
-            # the live options). That README describes UPSTREAM Proton ONLY.
-            # Hardware greps 02-09-2026 show both forks NAGO actually targets
-            # still parse it: Proton-CachyOS (check_environment("PROTON_NO_ESYNC",
-            # "noesync") -> WINEESYNC=0) and GE-Proton 11-6 (3 hits). So it is
-            # LIVE on every installed runner, not legacy. The checkbox label was
-            # "No esync *" with a legacy asterisk; that marker was removed for
-            # this reason — do not re-add it from the README alone.
-            # It's sent unconditionally either way: effective where read,
-            # ignored where not, no runner-version detection needed. Note
-            # PROTON_NO_FSYNC and PROTON_NO_NTSYNC are NOT obsoleted — both are
-            # still live entries in that same 11.0 table — so do not extend the
-            # legacy treatment to them without re-checking the README.
-            if _is_proton_runtime:
-                extra_env["PROTON_NO_ESYNC"]   = "1" if game.get("no_esync")  else "0"
-                extra_env["PROTON_NO_FSYNC"]   = "1" if game.get("no_fsync")  else "0"
-                _no_ntsync = bool(game.get("no_ntsync"))
-                extra_env["PROTON_NO_NTSYNC"]  = "1" if _no_ntsync else "0"
-                extra_env["PROTON_USE_NTSYNC"] = "0" if _no_ntsync else "1"
-            # Video decode mode — Proton-only var. Confirmed by grepping the
-            # user's actual installed proton scripts (not assumed from docs):
-            # NAGO was sending PROTON_MEDIA_USE_GST, which appears in ZERO of
-            # six installed Proton builds (GE-Proton10-14, GE-Proton9-4,
-            # Proton-GE Latest, UMU-Proton-10.0-4, and both Proton-CachyOS
-            # builds). The correct name — PROTON_MEDIA_FORCE_GST — exists
-            # only on the two Proton-CachyOS builds; none of the GE/UMU-Proton
-            # builds have a GStreamer-forcing mechanism under any name, so
-            # this checkbox is a genuine no-op there regardless of spelling.
-            # Both names are sent: an env var check_environment() doesn't
-            # recognize is simply skipped, not an error, so the old spelling
-            # costs nothing to keep as a fallback for any fork that reads it.
-            _vdm = game.get("video_decode_mode", "default") or "default"
-            if _vdm == "winegstreamer" and _is_proton_runtime:
-                extra_env["PROTON_MEDIA_FORCE_GST"] = "1"
-                extra_env["PROTON_MEDIA_USE_GST"] = "1"
-
-            # Global env vars — loaded from config, applied before per-game vars
-            # so per-game always wins. Parse newline-separated KEY=VALUE pairs.
-            global_env = parse_env_lines(self.config.get("global_env", ""))
-            # Split: _auto_env = what the switches produced, extra_env = only
-            # what the user typed (see _typed_env above).
-            _auto_env = {k: v for k, v in extra_env.items()
-                         if k not in _typed_env or _typed_env[k] != v}
-            extra_env = _typed_env
-            _wine_native = False    # set per branch below; the launch-time log reads it
-
-            if game["game_type"] == "steam":
-                appid = (game.get("exe_path") or "").strip()
-                if not appid:
-                    NAGOMessageBox.warning(None, "No Steam Game",
-                                        "This entry has no Steam appid stored. Edit the game and pick one.")
-                    return
-                # Use the steam:// URL — Steam handles Proton, runtime, cloud saves, etc.
-                # Try `steam` command first; fall back to xdg-open which respects the protocol handler.
-                steam_url = f"steam://rungameid/{appid}"
-                steam_bin = shutil.which("steam") or shutil.which("steam-runtime")
-                if steam_bin:
-                    cmd = [steam_bin, steam_url]
-                elif shutil.which("xdg-open"):
-                    cmd = ["xdg-open", steam_url]
-                else:
-                    NAGOMessageBox.warning(None, "Steam Not Found",
-                                        "Couldn't find the steam command on your PATH. "
-                                        "Make sure Steam is installed and accessible.")
-                    return
-                env = os.environ.copy()
-                # Note: launch_args are intentionally NOT appended for Steam-type games —
-                # Steam manages per-game launch options through its own UI.
-            elif _nwjs_active:
-                # NW.js override — checked BEFORE the native/proton branches so
-                # it wins for either runner, though in practice the entry is a
-                # Proton one (its exe is a Windows .exe; that is what made it an
-                # RPG Maker MV/MZ game in the first place).
-                #
-                # Falls through to the normal branches whenever the runtime is
-                # not usable: _nwjs_active already folded in nwjs_runtime_ok, so
-                # clearing the path in Settings, moving the folder or deleting
-                # the binary silently reverts the entry to Proton rather than
-                # failing the launch. Nothing the user has to notice or fix.
-                _nw_bin = (load_config().get("nwjs_path", "") or "").strip()
-                env = os.environ.copy()
-                cmd = nwjs_launch_cmd(game["exe_path"], _nw_bin,
-                                      self._parse_launch_args(game.get("launch_args", "")))
-                cwd = str(Path(game["exe_path"]).parent)
-                _NAGOLog.launch(f"NW.js          {_nw_bin}")
-                _NAGOLog.launch(f"NW.js game dir {cwd}")
-                # HOME set in the env vars (per-game over global, the same
-                # precedence as the merge below): the user is redirecting a
-                # home-seeking save plugin. The merge applies their value;
-                # this only keeps X11/audio auth pointed at the real home so
-                # the redirect can't break the window or sound, and logs where
-                # HOME ends up. NAGO never redirects HOME or creates a folder
-                # on its own — see nwjs_pin_session_auth.
-                _nw_home_env = (extra_env.get("HOME") or global_env.get("HOME") or "").strip()
-                if _nw_home_env:
-                    nwjs_pin_session_auth(env)
-                    _NAGOLog.launch(f"NW.js home     {_nw_home_env}  (from env vars)")
-            elif game["game_type"] == "native" and not _nwjs_fallback:
-                # Auto-fix missing execute bit — common after extracting a new
-                # version from an archive. The user explicitly chose this file
-                # as the game executable, so chmod +x is safe and expected.
-                _native_exe = Path(game["exe_path"])
-                if _native_exe.exists() and not os.access(str(_native_exe), os.X_OK):
-                    try:
-                        _native_exe.chmod(_native_exe.stat().st_mode | 0o111)
-                        _NAGOLog.launch(f"auto-chmod +x  {_native_exe}")
-                    except Exception as _ce:
-                        _NAGOLog.launch(f"[warn] chmod +x failed: {_ce}")
-                # RenPy games ship a matching binary under lib/py3-linux-x86_64/
-                # and lib/linux-x86_64/ that also needs the execute bit. Strip
-                # the .sh extension from the exe name and chmod it in both dirs
-                # if found. Done every launch — cheap, and handles re-extracts.
-                _renpy_stem = _native_exe.stem
-                for _renpy_lib in ("lib/py3-linux-x86_64", "lib/linux-x86_64"):
-                    _renpy_bin = _native_exe.parent / _renpy_lib / _renpy_stem
-                    if _renpy_bin.exists() and not os.access(str(_renpy_bin), os.X_OK):
-                        try:
-                            _renpy_bin.chmod(_renpy_bin.stat().st_mode | 0o111)
-                            _NAGOLog.launch(f"auto-chmod +x  {_renpy_bin}")
-                        except Exception as _ce:
-                            _NAGOLog.launch(f"[warn] chmod +x renpy bin failed: {_ce}")
-                cmd = [game["exe_path"], *launch_args]
-                env = os.environ.copy()
-            else:
-                # umu is unconditional for all Proton games
-
-                # Resolve this game's prefix, id-anchored and pinned.
-                # resolve_prefix honors a stored path as-is (custom override
-                # or canonical pin, created by umu on first launch if
-                # missing), else self-heals an un-pinned legacy row by
-                # id-exact folder match, else derives and pins the canonical
-                # path — no slug-prefix scan, so a sibling's prefix can
-                # never be selected.
-                pfx = str(resolve_prefix(game, persist=True))
-                # Same rule as Run in Prefix / Winecfg: never start into a
-                # prefix whose location is missing (unmounted drive).
-                _loc_err = prefix_location_error(pfx)
-                if _loc_err:
-                    _NAGOLog.launch(f"[abort] prefix location missing: {pfx}")
-                    NAGOMessageBox.warning(None, "Prefix Not Available", _loc_err)
-                    return
-
-                proton = game.get("proton_path") or self.config.get("default_proton", "")
-                # A pinned build that was deleted falls back to its closest
-                # installed relative, the Settings default, or GE-Proton —
-                # see resolve_proton_value.
-                proton, _proton_note = resolve_proton_value(proton, self.config)
-                if _proton_note:
-                    _NAGOLog.launch(f"Proton fallback {_proton_note}")
-
-                # System Wine fork — Tools only. proton_path can only carry this
-                # sentinel when the dialog offered it (show_wine=True, gated on
-                # is_tool in GameDialog), so a real game can never reach this
-                # branch. Bypasses umu-run and Proton entirely: no Steam Runtime
-                # sandbox, no protonfixes, none of the PROTON_*/DXVK env below
-                # (see _is_proton_runtime's exclusion further up in this method).
-                if proton == SYSTEM_WINE_SENTINEL:
-                    _sw = find_system_wine()
-                    if not _sw:
-                        NAGOMessageBox.warning(
-                            None, "System Wine Not Found",
-                            f"This {_util} is set to launch with System Wine, but no "
-                            "'wine' binary was found on PATH.\n\n"
-                            "Install Wine via your package manager, or edit this "
-                            f"{_util} and pick a Proton build instead."
-                        )
-                        return
-                    cmd = [_sw["wine"], game["exe_path"], *launch_args]
-                    env = os.environ.copy()
-                    env["WINEPREFIX"] = pfx
-                    _reg_bin = _sw["wine"]
-                    _wine_native = True
-                    _NAGOLog.launch(f"runner         system wine ({_sw['wine']})")
-                else:
-                    # umu is unconditional for every other Proton/GOG entry
-                    umu_bin = find_umu_run()
-                    if not umu_bin:
-                        # Backstop only — _preflight_launch checks this before
-                        # prep. The finally block undoes HDR/comet on return.
-                        NAGOMessageBox.warning(
-                            None, "umu-launcher Not Found",
-                            "umu-launcher is required to launch Proton games but 'umu-run' isn't installed.\n\n"
-                            "Install it from Settings → umu-launcher."
-                        )
-                        return
-
-                    # umu's PROTONPATH expects a Proton DIRECTORY, not the proton script inside it.
-                    # find_proton_installations() returns paths to the script (e.g. .../Proton - Experimental/proton),
-                    # so strip the trailing /proton if it's a file, leaving the parent dir.
-                    proton_arg = ""
-                    if proton in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
-                        # Auto options: pass through untouched; build_umu_env interprets the
-                        # sentinel as "no PROTONPATH" (UMU-Proton default) and "GE-Proton" as
-                        # the latest-GE codename.
-                        proton_arg = proton
-                    elif proton:
-                        p = Path(proton).resolve()
-                        if p.is_file() and p.name == "proton":
-                            proton_arg = str(p.parent)
-                        elif p.is_dir():
-                            proton_arg = str(p)
-                        else:
-                            # Path doesn't exist or is something else — treat as a codename like "GE-Proton"
-                            proton_arg = proton
-                    if not proton_arg:
-                        # No selection at all → tell umu to fetch the latest GE-Proton automatically
-                        proton_arg = "GE-Proton"
-
-                    # Protonfix disabled (NAGO 04:20): never pass GAMEID or STORE to
-                    # umu. The per-game protonfix matcher was applying the wrong game's
-                    # fix (loose matcher), and GE-Proton already bundles the common
-                    # fixes. Empty game_id → build_umu_env omits GAMEID → umu falls back
-                    # to umu-default and applies no specific fix. Empty store → no STORE.
-                    # Games launch identically; only the per-game fix injection stops.
-                    game_id = ""
-                    store   = ""
-
-                    env = build_umu_env(os.environ.copy(),
-                                        wineprefix=pfx, proton_path=proton_arg,
-                                        game_id=game_id, store=store,
-                                        extra_share_paths=[game.get("exe_path", "")],
-                                        disable_protonfixes=True)
-                    # Shared-prefix concurrency. umu defaults PROTON_VERB to
-                    # waitforexitandrun, which blocks until the prefix's active
-                    # wineserver exits — so starting a tool while its game is
-                    # still running just sits there looking hung, with no error
-                    # and no window. umu's own FAQ prescribes PROTON_VERB=
-                    # runinprefix for the SECOND and later launches into one
-                    # prefix, so set it only when a peer is genuinely running.
-                    # Left unset otherwise: waitforexitandrun stays the default
-                    # for normal single launches, which is what protonfixes and
-                    # first-launch prefix setup expect.
-                    #
-                    # Deliberately NOT applied on the winetricks/winecfg path
-                    # (_get_prefix_tool_env): umu's winetricks integration is
-                    # implemented BY protonfixes, and protonfixes only runs
-                    # under waitforexitandrun — forcing runinprefix there would
-                    # break it. That path passes disable_protonfixes=False for
-                    # the same reason.
-                    try:
-                        _peers = self._prefix_peers_running(pfx, gid)
-                    except Exception:
-                        _peers = []
-                    if _peers:
-                        env["PROTON_VERB"] = "runinprefix"
-                        _NAGOLog.launch(
-                            f"shared prefix    {len(_peers)} peer(s) already running in this "
-                            f"prefix ({', '.join(_peers)}) — PROTON_VERB=runinprefix")
-                        # umu's FAQ also requires each concurrent launch's Proton
-                        # config to be otherwise equivalent. NAGO lets each row pin
-                        # its own proton_path, so a tool on GE-Proton sharing a
-                        # prefix with a game on Proton-CachyOS is expressible and
-                        # is exactly the mismatch that has corrupted prefixes here
-                        # before. Can't safely block it (the peer is already live),
-                        # so surface it instead of failing silently.
-                        try:
-                            _mismatch = self._prefix_peer_runner_mismatch(pfx, gid, proton_arg)
-                        except Exception:
-                            _mismatch = []
-                        if _mismatch:
-                            self.status_message.emit(
-                                f"Warning: running in a prefix already in use by "
-                                f"{', '.join(_mismatch)} under a different Proton build — "
-                                f"this can corrupt the prefix.")
-                            _NAGOLog.launch(
-                                f"shared prefix    RUNNER MISMATCH vs {', '.join(_mismatch)} "
-                                f"(this launch: {proton_arg})")
-                    # ── Launch speed (see _UMU_CHECK_EVERY_S) ──
-                    # Runtime update check: at most once a day. Through
-                    # _auto_env, so a UMU_RUNTIME_UPDATE you set wins (Rule 12).
-                    _rt_ago = _umu_since("runtime")
-                    if _rt_ago is not None and _rt_ago < _UMU_CHECK_EVERY_S:
-                        _auto_env["UMU_RUNTIME_UPDATE"] = "0"
-                        _NAGOLog.launch(f"umu runtime      update check skipped (checked {_ago(_rt_ago)})")
-                    else:
-                        _umu_mark("runtime")
-                        _NAGOLog.launch("umu runtime      update check (daily)")
-                    # Auto runners: the newest local build for the rest of the
-                    # day instead of asking GitHub on every launch.
-                    _auto_kind = ("UMU-Proton" if proton_arg in (UMU_DEFAULT_SENTINEL, "umu", "UMU-Proton")
-                                  else "GE-Proton" if proton_arg == "GE-Proton" else "")
-                    if _auto_kind:
-                        _local = _newest_local_auto_proton(_auto_kind)
-                        _p_ago = _umu_since(_auto_kind)
-                        if _local and _p_ago is not None and _p_ago < _UMU_CHECK_EVERY_S:
-                            env["PROTONPATH"] = _local
-                            _NAGOLog.launch(f"auto proton      {_auto_kind} → {Path(_local).name} "
-                                            f"(local; GitHub checked {_ago(_p_ago)})")
-                        else:
-                            _umu_mark(_auto_kind)
-                            _NAGOLog.launch(f"auto proton      {_auto_kind}: umu checks GitHub for the latest (daily)")
-                    cmd = [umu_bin, game["exe_path"], *launch_args]
-                    _reg_bin = umu_bin
-                    _wine_native = False
-
-                # Tool UI Scale: apply the LogPixels override INSIDE the child
-                # command (shell-chained before the exe) instead of calling
-                # _set_prefix_dpi() here — that's a synchronous call taking seconds,
-                # which would freeze the main thread on every launch click (the
-                # known spinner-starvation trap). Same two registry keys
-                # _set_prefix_dpi documents. Restore happens in the exit poll via
-                # _tool_dpi_restore (registered at spawn below).
-                #
-                # Moved out of the umu-only branch above (was nested one level
-                # deeper, keyed to `umu_bin` directly) — it was silently skipped
-                # for every System Wine tool, since that branch never runs
-                # umu_bin at all. Tool Scale "not working" under Wine was this:
-                # the override never ran, not that Wine ignored it. _reg_bin is
-                # set at the tail of both branches above, so `reg add`/`reg
-                # delete` always targets whichever binary actually launched —
-                # real Wine understands the identical `reg add` subcommand
-                # umu/Proton use, so no separate wine-specific logic is needed
-                # here, only the right binary.
-                _tool_dpi = int(game.get("tool_dpi", 0) or 0)
-                _tool_dpi_wrapped = bool(game.get("is_tool")) and _tool_dpi > 0
-                # Compat-flag path — System Wine only. LogPixels alone scales
-                # window-manager chrome (title bar, borders) via Wine's own UI
-                # metrics, but doesn't bitmap-stretch a DPI-unaware app's own
-                # content — that needs the AppCompatFlags\Layers "force scaling"
-                # flag too (~ HIGHDPIAWARE, the same trick used on real Windows
-                # for legacy apps). Confirmed Proton doesn't need this — its
-                # Wine fork already applies it more completely — so it's scoped
-                # to _wine_native to avoid writing a key Proton doesn't want.
-                _win_exe_path = (_win_path_for_wine(game.get("exe_path", ""))
-                                if (_tool_dpi_wrapped and _wine_native) else "")
-                if _tool_dpi_wrapped:
-                    # Fast path: prefix idle → write the values straight into
-                    # user.reg (milliseconds) and launch the tool on its own.
-                    # Busy, or a never-run prefix with no user.reg yet → the
-                    # umu/wine `reg add` chain below, exactly as before.
-                    # Claim first: it records the values in place before the
-                    # override, which the exit restore puts back.
-                    _dpi_gen = _dpi_claim(pfx, _win_exe_path)
-                    _dpi_direct = _apply_tool_dpi_direct(pfx, _tool_dpi, _win_exe_path)
-                    _dpi_how = {"written": "written to user.reg",
-                                "unchanged": "already set in user.reg"}.get(
-                        _dpi_direct, "via reg add chain (prefix busy or no user.reg yet)")
-                if _tool_dpi_wrapped and not _dpi_direct:
-                        _reg_cmds = []
-                        for _key in (r"HKEY_CURRENT_USER\Control Panel\Desktop",
-                                     r"HKEY_CURRENT_USER\Software\Wine\Fonts"):
-                            _reg_cmds.append(shlex.join(
-                                [_reg_bin, "reg", "add", _key,
-                                 "/v", "LogPixels", "/t", "REG_DWORD",
-                                 "/d", str(_tool_dpi), "/f"]) + " >/dev/null 2>&1")
-                        if _win_exe_path:
-                            _reg_cmds.append(shlex.join(
-                                [_reg_bin, "reg", "add",
-                                 r"HKEY_CURRENT_USER\Software\Microsoft\Windows NT"
-                                 r"\CurrentVersion\AppCompatFlags\Layers",
-                                 "/v", _win_exe_path, "/t", "REG_SZ",
-                                 "/d", "~ HIGHDPIAWARE", "/f"]) + " >/dev/null 2>&1")
-                        # Force a fresh wineserver session before the real launch —
-                        # Wine only. Root cause of "LogPixels is correctly in the
-                        # registry but the app still doesn't scale, though winecfg
-                        # does work": `wine reg add` and the tool's own `wine
-                        # tool.exe` are two separate wine invocations chained in
-                        # one shell command, and Wine keeps its per-prefix
-                        # wineserver alive ~3s after a client disconnects to avoid
-                        # restart overhead — so the tool's process was very likely
-                        # joining that SAME still-warm session rather than
-                        # negotiating DPI fresh. winecfg's normal use (set, close,
-                        # launch separately later) naturally gets a cold session;
-                        # this chain didn't. `wineserver -k` blocks until the
-                        # server actually exits — confirmed registry-writer child
-                        # is not a hung process needing the harsher /proc-scan
-                        # backstop _kill_wineserver_for_prefix() exists for, so
-                        # the plain shell command is sufficient here and doesn't
-                        # need that heavier, synchronous Python path (which is
-                        # deliberately kept OFF this launch thread — see above).
-                        if _wine_native:
-                            _wsrv = shutil.which("wineserver")
-                            if _wsrv:
-                                _reg_cmds.append(shlex.join([_wsrv, "-k"])
-                                                 + " >/dev/null 2>&1")
-                        _script = "; ".join(_reg_cmds) + '; exec "$@"'
-                        cmd = ["/bin/sh", "-c", _script, "sh", *cmd]
-                if _tool_dpi_wrapped:
-                    # Explicit about the compat-flag write, not just LogPixels —
-                    # this was previously silent about whether AppCompatFlags
-                    # fired at all, which made "scale still not working" reports
-                    # impossible to diagnose from the log alone. Three distinct
-                    # states are now visible: applied, skipped because this
-                    # isn't a Wine launch, or skipped because no drive_c mapping
-                    # was found for the exe. _dpi_how says which write path ran.
-                    if _win_exe_path:
-                        _NAGOLog.launch(
-                            f"tool DPI       LogPixels={_tool_dpi}  "
-                            f"HIGHDPIAWARE=applied ({_win_exe_path})  "
-                            f"{_dpi_how}  (restored on exit)")
-                    elif _wine_native:
-                        _NAGOLog.launch(
-                            f"tool DPI       LogPixels={_tool_dpi}  "
-                            f"HIGHDPIAWARE=SKIPPED (no drive_c mapping resolved for "
-                            f"{game.get('exe_path', '?')!r})  {_dpi_how}  (restored on exit)")
-                    else:
-                        _NAGOLog.launch(
-                            f"tool DPI       LogPixels={_tool_dpi}  "
-                            f"HIGHDPIAWARE=n/a (Proton runtime)  {_dpi_how}  (restored on exit)")
-
-            # Set the working directory to the game's folder so it can find its own
-            # data files (configs/assets sitting next to the exe).
-            # Fallback chain — never leave a Proton/GOG game running in NAGO's own cwd:
-            #   1. exe's parent dir if the exe resolves as a real file (the normal case)
-            #   2. exe's parent dir if that directory exists, even when the exe file
-            #      check is flaky (e.g. a drive mounted just after a path was saved,
-            #      or a path with odd casing) — the data files live there regardless
-            #   3. the Wine prefix dir as a last resort, so the game at least starts
-            #      inside its own sandbox rather than NAGO's install dir
-            # Native/Steam games are launched directly and keep cwd=None (correct).
-            cwd = None
-            if game["game_type"] != "steam":
-                exe_path = Path(game.get("exe_path") or "")
-                parent   = exe_path.parent
-                if exe_path.exists() and exe_path.is_file():
-                    cwd = str(parent)
-                elif str(parent) not in ("", ".") and parent.is_dir():
-                    cwd = str(parent)
-                    _NAGOLog.launch(f"cwd fallback     exe not resolved as file; using parent dir: {cwd}")
-                else:
-                    _pfx_dir = locals().get("pfx")
-                    if _pfx_dir and Path(_pfx_dir).is_dir():
-                        cwd = str(_pfx_dir)
-                        _NAGOLog.launch(f"cwd fallback     exe dir unavailable; using prefix dir: {cwd}")
-                    else:
-                        _NAGOLog.launch("cwd fallback     no valid dir found; launching with NAGO's cwd")
-
-            # Apply environment variables: global first, then per-game on top.
-            # Per-game always wins — it's applied second and overwrites globals.
-            # Both layers respect NAGO_MANAGED_ENV — those vars are NAGO's domain
-            # and cannot be overridden from either layer.
-            # NAGO_MANAGED_ENV is module-level — see its definition for why
-            # these are locked. Layer 1: global env vars (lowest priority).
-            # Reserved keys are collected and reported alongside the per-game
-            # ones below, rather than silently dropped (they used to vanish
-            # with no feedback at all, so a reserved key typed into Settings
-            # looked active forever).
-            # Filtering lives in apply_user_env() so the auxiliary runners
-            # (winetricks/winecfg, installer, Run File in Prefix) enforce the
-            # exact same rule — they used to skip it entirely.
-            # HOME= only reaches NW.js and native launches (see apply_user_env).
-            _home_ok = _nwjs_active or (game["game_type"] == "native" and not _nwjs_fallback)
-            # Per-game shader cache (_game_shader_cache_dir) — Mesa and NVIDIA.
-            # NAGO's layer, so your own MESA_SHADER_CACHE_DIR still wins.
-            # Opt-in (Settings); off = the shared cache Mesa uses by itself.
-            if not game.get("is_tool") and _per_game_shader_cache_on():
-                try:
-                    _sc = _game_shader_cache_dir(game["id"])
-                    _sc.mkdir(parents=True, exist_ok=True)
-                    _auto_env.setdefault("MESA_SHADER_CACHE_DIR", str(_sc))
-                    _auto_env.setdefault("__GL_SHADER_DISK_CACHE_PATH", str(_sc))
-                    # umu's sandbox must see it: home is shared already; a
-                    # cache dir elsewhere (XDG_CACHE_HOME on another mount)
-                    # joins the share list the same way the game's own path does.
-                    _scr = _filesystem_share_root(str(_sc))
-                    if _scr and env.get("STEAM_COMPAT_LIBRARY_PATHS") is not None:
-                        _have = env["STEAM_COMPAT_LIBRARY_PATHS"].split(":")
-                        if _scr not in _have:
-                            env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(sorted(set(_have + [_scr])))
-                    _NAGOLog.launch(f"shader cache     per game: {_sc}")
-                except Exception as _e:
-                    _NAGOLog.launch(f"shader cache     shared (couldn't make the per-game one: {_e})")
-            # Layer 0: NAGO's own switches (lowest priority, Rule 12).
-            apply_user_env(env, _auto_env, allow_home=_home_ok)
-            for _k in sorted(set(global_env) | set(extra_env)):
-                _yours = extra_env.get(_k, global_env.get(_k))
-                if (_k in _auto_env and _k not in NAGO_MANAGED_ENV
-                        and _auto_env[_k] != _yours):
-                    _NAGOLog.launch(f"env            your {_k}={_yours} overrides "
-                                    f"NAGO's {_auto_env[_k]}")
-            _blocked_global = apply_user_env(env, global_env, allow_home=_home_ok)
-            # Layer 2: per-game env vars (overrides globals)
-            blocked = (apply_user_env(env, extra_env, allow_home=_home_ok)
-                       if extra_env else [])
-            _all_blocked = _blocked_global + [k for k in blocked if k not in _blocked_global]
-
-            # Folders the game or its launcher can't write (owned by root, or
-            # read-only): logged with the fix, nothing changed. prefix.py.
-            if game["game_type"] in ("proton", "gog") and env.get("WINEPREFIX"):
-                try:
-                    _gexe = (game.get("exe_path") or "").strip()
-                    log_locked_folders(env["WINEPREFIX"],
-                                       str(Path(_gexe).parent) if _gexe else "")
-                except Exception as _le:
-                    _NAGOLog.launch(f"[warn] locked-folder check failed: {_le}")
-
-            # OptiScaler, game-only: linked into the game's exe folder for this
-            # run and taken out once the prefix is idle (optiscaler.py). The
-            # override is merged in after your env layers so a WINEDLLOVERRIDES
-            # you typed keeps its entries; one naming the same DLL wins.
-            _opti_dll = (game.get("optiscaler_dll") or "").strip()
-            _opti_route, _opti_why = (optiscaler_route() if _opti_dll else ("", ""))
-            if (_opti_dll and _opti_route == "proton" and game["game_type"] in ("proton", "gog")
-                    and not _nwjs_active):
-                # Proton's own OptiScaler (Settings → Tools → Managed by
-                # Proton, or the fallback while NAGO's isn't installed). Only
-                # Proton's four names exist; As ASI and OptiPatcher are
-                # NAGO-only. Vars you set yourself in Env win.
-                _po = parse_opti_setting(_opti_dll)
-                _pname = (_po["dll"] if _po["method"] == "dll"
-                          and _po["dll"] in PROTON_OPTISCALER_NAMES else "dxgi.dll")
-                env.setdefault("PROTON_USE_OPTISCALER", "1")
-                env.setdefault("PROTON_OPTISCALER_NAME", _pname)
-                _NAGOLog.launch(
-                    ("[warn] optiscaler    " + _opti_why + " — using Proton's instead "
-                     "(Settings → Tools to install NAGO's). " if _opti_why else
-                     "optiscaler     managed by Proton. ")
-                    + f"PROTON_USE_OPTISCALER=1 as {env['PROTON_OPTISCALER_NAME']}; "
-                    "needs GE-Proton 11+ or Proton-CachyOS, and loads prefix-wide "
-                    "(launchers too).")
-                _skipped = [n for n, on in (
-                    ("As ASI", _po["method"] == "asi"),
-                    (f"{_po['dll']} (not in Proton's package)",
-                     _po["method"] == "dll" and _po["dll"] not in PROTON_OPTISCALER_NAMES),
-                    ("OptiPatcher", _po["patcher"])) if on]
-                if _skipped:
-                    _NAGOLog.launch("[warn] optiscaler    Proton's OptiScaler can't do: "
-                                    + ", ".join(_skipped) + " — skipped.")
-            elif (_opti_dll and game["game_type"] in ("proton", "gog")
-                    and not _nwjs_active and env.get("WINEPREFIX")):
-                _opti_res = optiscaler_deploy(game, _opti_dll, env["WINEPREFIX"])
-                if _opti_res is not None:
-                    _opti_gen = _opti_res["gen"]
-                    # OptiScaler's DLL name, or the ASI loader's. Names your
-                    # own WINEDLLOVERRIDES already covers are left as you set.
-                    _wdo = env.get("WINEDLLOVERRIDES", "").strip()
-                    _covered, _ = parse_dll_overrides(_wdo)
-                    _add = [n for n in _opti_res["overrides"] if n.lower() not in _covered]
-                    if _add:
-                        # Into your first n,b group ("dinput8=n,b" →
-                        # "dinput8,winmm=n,b"), else as a new group.
-                        _groups = [g.strip() for g in _wdo.split(";") if g.strip()]
-                        for _i, _g in enumerate(_groups):
-                            _lhs, _eq, _mode = _g.partition("=")
-                            if _eq and _mode.replace(" ", "").lower() == "n,b":
-                                _groups[_i] = f"{_lhs.strip().rstrip(',')},{','.join(_add)}=n,b"
-                                break
-                        else:
-                            _groups.append(",".join(_add) + "=n,b")
-                        env["WINEDLLOVERRIDES"] = ";".join(_groups)
-                    _NAGOLog.launch(f"optiscaler     WINEDLLOVERRIDES={env['WINEDLLOVERRIDES']}")
-                    # umu's container must see the files the links point to.
-                    _osr = _filesystem_share_root(str(OPTISCALER_HOME))
-                    if _osr and env.get("STEAM_COMPAT_LIBRARY_PATHS") is not None:
-                        _have = env["STEAM_COMPAT_LIBRARY_PATHS"].split(":")
-                        if _osr not in _have:
-                            env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(sorted(set(_have + [_osr])))
-                    # Waits for the prefix to go idle, so a failed start, a
-                    # launcher hand-off and a normal exit all end the same way.
-                    optiscaler_cleanup_when_idle(game["id"], env["WINEPREFIX"], _opti_gen)
-            if "HOME" in _all_blocked:
-                _NAGOLog.launch("env            HOME= ignored \u2014 only NW.js and native "
-                                "launches use it; under Proton umu would fill it with a "
-                                "second copy of its runtimes")
-            if _all_blocked:
-                self.status_message.emit(
-                    f"Ignored {len(_all_blocked)} reserved env var(s): {', '.join(_all_blocked)}"
-                )
-            # An LC_ALL you set yourself (per-game or global) never reached a
-            # Proton game: Proton's script drops LC_ALL unless HOST_LC_ALL is
-            # set, then copies HOST_LC_ALL into it. Mirror it so your value
-            # actually applies (Rule 12) — unless you set HOST_LC_ALL yourself,
-            # which then stays in charge. Wins over the Japanese-locale
-            # checkbox's HOST_LC_ALL, like any env var you set.
-            if _is_proton_runtime:
-                _user_game_env = self._parse_env_vars(game.get("env_vars", ""))
-                _user_lc = (_user_game_env.get("LC_ALL") or global_env.get("LC_ALL") or "").strip()
-                _user_host = (_user_game_env.get("HOST_LC_ALL")
-                              or global_env.get("HOST_LC_ALL") or "").strip()
-                if _user_lc and not _user_host and env.get("LC_ALL"):
-                    env["HOST_LC_ALL"] = env["LC_ALL"]
-                    _NAGOLog.launch(f"locale         HOST_LC_ALL={env['LC_ALL']} "
-                                    f"(mirrored from your LC_ALL — Proton ignores LC_ALL alone)")
-
-            # MangoHud checkbox only acts when checked — it force-enables
-            # MANGOHUD, overriding global/per-game env vars. Unchecked means
-            # "NAGO doesn't care": existing global/per-game MANGOHUD settings
-            # (or none at all) apply normally. Steam-type games never reach
-            # here with mangohud_enabled=1 (zeroed at save time).
-            # NW.js entries skip it entirely — see _sync_mangohud_state:
-            # the wrapper hangs nw, and the Vulkan layer alone draws nothing.
-            # Gated on _nwjs_active, not use_nwjs, so a Proton fallback keeps
-            # the user's MangoHud choice.
-            # Switch off with an FPS cap set: MangoHud runs hidden, just for
-            # the cap — unless you set MANGOHUD=0 yourself (Rule 12).
-            _fps_limit = int(game.get("fps_limit", 0) or 0)
-            _mh_user = (self._parse_env_vars(game.get("env_vars", "")).get("MANGOHUD")
-                        or global_env.get("MANGOHUD") or "").strip()
-            _mh_hidden = (game["game_type"] != "steam"
-                          and not bool(game.get("mangohud_enabled", 0))
-                          and _fps_limit > 0 and _mh_user != "0")
-            _mh_on = (game["game_type"] != "steam"
-                      and (bool(game.get("mangohud_enabled", 0)) or _mh_hidden))
-            if _mh_on and _nwjs_active:
-                _NAGOLog.launch("mangohud       skipped (not supported through NW.js)")
-            if _mh_on and not _nwjs_active:
-                env["MANGOHUD"] = "1"
-                # FPS limit dropdown — see merge_mangohud_fps_limit() for why
-                # this merges rather than overwrites MANGOHUD_CONFIG. Gated on
-                # the same mangohud_enabled flag as the MANGOHUD=1 line above:
-                # the dropdown is only interactable in the dialog while the
-                # checkbox is checked, so this keeps launch behavior matching
-                # what the UI actually let the user choose, even if a stale
-                # selection sits in the DB from before the box was unchecked.
-                if _fps_limit:
-                    _mh_cycle, _mh_src = mangohud_fps_cycle(
-                        game.get("exe_path", ""), game["game_type"],
-                        env.get("MANGOHUD_CONFIGFILE", ""))
-                    env["MANGOHUD_CONFIG"] = merge_mangohud_fps_limit(
-                        env.get("MANGOHUD_CONFIG", ""), _fps_limit,
-                        nago_fps_cycle(_mh_cycle))
-                    _NAGOLog.launch(
-                        f"mangohud fps   start {_fps_limit}, Shift+F1 cycle from "
-                        + (_mh_src if _mh_cycle else "(no fps_limit list found — unlimited)")
-                        + " + " + "+".join(str(v) for v in MANGOHUD_FPS_CYCLE_EXTRA))
-                else:
-                    _mh_cycle, _mh_src = mangohud_fps_cycle(
-                        game.get("exe_path", ""), game["game_type"],
-                        env.get("MANGOHUD_CONFIGFILE", ""))
-                    _unc = mangohud_uncapped_config(env.get("MANGOHUD_CONFIG", ""), _mh_cycle)
-                    if _unc != env.get("MANGOHUD_CONFIG", ""):
-                        env["MANGOHUD_CONFIG"] = _unc
-                        _NAGOLog.launch(f"mangohud fps   start unlimited (your list in {_mh_src} "
-                                        f"starts at {_mh_cycle[0]}; Shift+F1 still cycles it)")
-                if _mh_hidden:
-                    env["MANGOHUD_CONFIG"] = mangohud_add_no_display(
-                        env.get("MANGOHUD_CONFIG", ""))
-                    _NAGOLog.launch("mangohud       HUD hidden (FPS cap only — Right Shift+F12 shows it)")
-                # Windows games: keep the HUD off store launchers (Rockstar,
-                # Ubisoft, …) that run in the same prefix as the game.
-                if game["game_type"] in ("proton", "gog"):
-                    env["MANGOHUD_CONFIG"] = mangohud_add_launcher_blacklist(
-                        env.get("MANGOHUD_CONFIG", ""), game.get("exe_path", ""))
-                    _NAGOLog.launch("mangohud       hidden on store launchers (Rockstar, Ubisoft, EA, …)")
-
-            # AI upscaler forces XWayland (PROTON_ENABLE_WAYLAND=0) on Proton/GOG so it can
-            # capture the game window. Apply it to env HERE — before the launch log is
-            # written below — so the logged env-diff reflects what the game actually
-            # receives, not the pre-override state. The full UPSCALER section further down
-            # handles the capture worker/timer and its own logging.
-            _upscale_enabled = bool(game.get("upscale_enabled", 0))
-            _upscale_bin = (shutil.which("upscale")
-                            if (_upscale_enabled and game["game_type"] != "steam") else "")
-            if _upscale_bin and game["game_type"] in ("proton", "gog"):
-                env["PROTON_ENABLE_WAYLAND"] = "0"
-                # PROTON_USE_WAYLAND is a confirmed synonym of PROTON_ENABLE_WAYLAND
-                # on GE-Proton (both map to the same "wayland" compat flag). This
-                # line is not redundancy — it's the fix for a real bug: neither var
-                # is in NAGO_MANAGED_ENV, so a per-game env field (or an inherited
-                # shell var) setting PROTON_USE_WAYLAND=1 already passed the
-                # apply_user_env() filter above and could still be sitting in `env`
-                # at this point. GE's check_environment() applies whichever vars are
-                # PRESENT in call order — ENABLE first, USE second — so a leftover
-                # PROTON_USE_WAYLAND=1 would silently re-enable Wayland immediately
-                # after this line thinks it forced XWayland, breaking the upscaler's
-                # window capture with no visible error. Force both to 0 together.
-                env["PROTON_USE_WAYLAND"] = "0"
-            # Native games: the upscaler captures X11/XWayland windows only
-            # (XShm/XDamage; native Wayland is "not planned" upstream). SDL3
-            # opens a Wayland window by default, so ask SDL for X11 — under
-            # both its SDL2 and SDL3 variable names. A value already in the
-            # environment (per-game, global, or the session's own) wins, per
-            # Rule 12 — and is called out in the log, since it may stop the
-            # upscaler from seeing the game.
-            _native_x11_note = ""
-            if _upscale_bin and game["game_type"] == "native":
-                _sdl_user = env.get("SDL_VIDEODRIVER") or env.get("SDL_VIDEO_DRIVER")
-                if _sdl_user:
-                    _native_x11_note = (f"SDL_VIDEODRIVER={_sdl_user} kept from your "
-                                        f"environment (x11 needed for capture)")
-                else:
-                    env["SDL_VIDEODRIVER"] = "x11"
-                    env["SDL_VIDEO_DRIVER"] = "x11"
-                    _native_x11_note = "SDL_VIDEODRIVER=x11 injected (SDL games use XWayland)"
-
-            # Gamescope — wrap the launch command when active.
-            # Applied before the log write so the logged CMD shows the full command.
-            # ── MangoHud command wrapper ───────────────────────────────────
-            # MANGOHUD=1 above is NOT sufficient on its own. That variable is
-            # the `enable_environment` of MangoHud's Vulkan implicit layer, so
-            # the Vulkan loader picks it up when the game creates its instance
-            # — Vulkan titles only. OpenGL has no layer system: it needs
-            # LD_PRELOAD=libMangoHud.so, which is exactly what the `mangohud`
-            # wrapper script sets up. Without this, the checkbox silently did
-            # nothing for every OpenGL game (verified on hardware: `mangohud
-            # <game>` showed the HUD, the checkbox alone did not).
-            #
-            # Prepended BEFORE the gamescope block below, which prepends its
-            # own argv — so the final order is `gamescope … -- mangohud <game>`,
-            # matching the Steam launch-option convention. Reversing them would
-            # put the HUD on gamescope's own surface rather than the game's.
-            #
-            # Same gate as the MANGOHUD=1 line above so the checkbox drives
-            # both. shutil.which tests for the WRAPPER, not for MangoHud being
-            # installed — a Flatpak MangoHud has the Vulkan layer but no script
-            # on PATH — hence the warning wording.
-            #
-            # Proton note: cmd starts with umu-run there, and the Steam Linux
-            # Runtime sandbox may not resolve a host LD_PRELOAD inside the
-            # container. If it doesn't, this is a harmless no-op — Proton games
-            # already get the HUD through the Vulkan layer. The definite win is
-            # native OpenGL.
-            if _mh_on and not _nwjs_active:
-                _mh_bin = shutil.which("mangohud")
-                if _mh_bin:
-                    cmd = [_mh_bin, *cmd]
-                    _NAGOLog.launch(f"mangohud       wrapper ({_mh_bin})")
-                else:
-                    _NAGOLog.launch("[warn] mangohud wrapper not on PATH — "
-                                    "Vulkan games still get the HUD via the implicit "
-                                    "layer, OpenGL games won't")
-
-            # Resolution is read from kscreen-doctor (physical pixels, correct under
-            # fractional scaling). Falls back to 1920x1080 if detection fails.
-            # When HDR is also on: adds --hdr-enabled if the installed gamescope
-            # supports it (v3.13+). Older builds get a warning in the log and
-            # the flag is dropped so they don't crash on launch.
-            if _gamescope_active:
-                _gs_bin = shutil.which("gamescope")  # already confirmed truthy via _gamescope_active
-                _gs_w, _gs_h, _gs_r = prep["gamescope_res"] or (1920, 1080, 60)
-                _gs_cmd = [_gs_bin, "-W", str(_gs_w), "-H", str(_gs_h), "-r", str(_gs_r), "-f"]
-                if game.get("hdr_enabled") and not game.get("upscale_enabled"):
-                    if prep["gamescope_hdr_ok"]:
-                        _gs_cmd.append("--hdr-enabled")
-                    else:
-                        _NAGOLog.launch("[warn] installed gamescope doesn't support --hdr-enabled; HDR signalling skipped (upgrade to v3.13+)")
-                _gs_cmd.append("--")
-                cmd = _gs_cmd + cmd
-
-            # Write stdout/stderr to a per-game log so users can debug failed launches.
-            # Rotate so the last 3 launches are preserved (current + .1 + .2).
             log_path = self._game_log_path(game)
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            self._rotate_log(log_path, keep=3)
-            log_file = open(log_path, "w")
+            _env_diff = {k: v for k, v in plan.env.items() if os.environ.get(k) != v}
+            _log_launch(game, plan.cmd, _env_diff, plan.pfx,
+                        plan.umu_bin if plan.gtype not in ("native", "steam") else "",
+                        plan.env.get("PROTONDB_FIX", "") or plan.env.get("UMU_PROTONFIX", ""),
+                        plan.launch_proton,
+                        gamescope_active=plan.gamescope_active,
+                        gamescope_res=plan.gs_res,
+                        hdr_tool=prep["hdr_tool_used"],
+                        hdr_capable=prep["hdr_capable"],
+                        hdr_switched=prep.get("hdr_switched"),
+                        hdr_already_on=prep.get("hdr_already_on"),
+                        share_paths=plan.env.get("STEAM_COMPAT_LIBRARY_PATHS", ""),
+                        prep_secs=(time.monotonic() - self._launch_clicked.pop(gid))
+                                  if gid in self._launch_clicked else None)
+            self._report_comet(prep)
 
-            # Write launch context to the top of the log: command, cwd, and every
-            # env var that differs from the base system environment.  This makes it
-            # easy to verify that per-game env vars (MANGOHUD, DXVK_HUD, etc.) are
-            # actually being passed correctly, and to debug launch failures.
-            log_file.write(f"=== NAGO launch: {game['name']} ===\n")
-            log_file.write(f"CMD : {' '.join(str(a) for a in cmd)}\n")
-            log_file.write(f"CWD : {cwd}\n")
+            proc = self._spawn_game(plan, log_path)
+            self._register_launch(plan, proc)
+            spawned = True
+            # Only now: a window search for a game that never started would
+            # run for 90 s for nothing.
+            self._start_upscaler(plan)
+
+            self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
+            self._ensure_poll_running()
+            self._notify_running()
+            self.game_launched.emit(str(log_path))
+            self._set_last_played(gid)
+        except Exception as e:
+            self._report_launch_error(game, e, log_path)
+        finally:
+            # Every exit path: the game is now either tracked or not launching.
+            self._launching_games.discard(gid)
+            self._launch_clicked.pop(gid, None)
+            self._launch_t0.pop(gid, None)
+            if not spawned:
+                self._abort_launch(gid, plan)
+
+    def _spawn_game(self, plan, log_path: Path):
+        """Start the game, its output going to the per-game log (last 3 kept),
+        headed by the command, folder and every env var that differs from
+        the system's.
+
+        start_new_session: its own process group, so Force Terminate can
+        killpg the whole tree without taking NAGO with it.
+
+        stdin=DEVNULL — keep it. Started from a terminal, NAGO's stdin is a
+        live pty, and a launcher script ending in `read` (Severed Chains:
+        "Press enter to exit") would wait on it forever with the game long
+        gone, leaving the card on Running. EOF makes `read` fail and the
+        script end; under `set -e` that's exit code 1 on a clean close,
+        which is expected. Don't feed it a newline instead: a `read` that
+        succeeds can send a script down a branch it would have skipped."""
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._rotate_log(log_path, keep=3)
+        with open(log_path, "w") as log_file:
+            log_file.write(f"=== NAGO launch: {plan.game['name']} ===\n")
+            log_file.write(f"CMD : {' '.join(str(a) for a in plan.cmd)}\n")
+            log_file.write(f"CWD : {plan.cwd}\n")
             log_file.write("ENV (overrides / additions vs system environment):\n")
-            for k, v in sorted(env.items()):
+            for k, v in sorted(plan.env.items()):
                 if os.environ.get(k) != v:
                     log_file.write(f"  {k}={v}\n")
             log_file.write("=" * 40 + "\n\n")
             log_file.flush()
-
-            # Write NAGO verbose launch log (in-memory, viewable in Logs page)
-            _env_diff      = {k: v for k, v in env.items() if os.environ.get(k) != v}
-            # The Proton actually launched — after any missing-build fallback.
-            _launch_proton = (locals().get("proton")
-                              or game.get("proton_path")
-                              or self.config.get("default_proton", ""))
-            _launch_prefix = locals().get("pfx", "")
-            _launch_umu    = (locals().get("umu_bin", "") or "") if game["game_type"] not in ("native", "steam") else ""
-            _launch_fix    = env.get("PROTONDB_FIX", "") or env.get("UMU_PROTONFIX", "")
-            _log_launch(game, cmd, _env_diff, _launch_prefix,
-                        _launch_umu, _launch_fix, _launch_proton,
-                        gamescope_active=_gamescope_active,
-                        gamescope_res=(_gs_w, _gs_h, _gs_r) if _gamescope_active else None,
-                        hdr_tool=_hdr_tool_used,
-                        hdr_capable=_hdr_capable_list,
-                        hdr_switched=prep.get("hdr_switched"),
-                        hdr_already_on=prep.get("hdr_already_on"),
-                        share_paths=env.get("STEAM_COMPAT_LIBRARY_PATHS", ""),
-                        prep_secs=(time.monotonic() - self._launch_clicked.pop(gid))
-                                  if gid in self._launch_clicked else None)
-
-            # ── AI Upscaler ────────────────────────────────────────────────
-            # When enabled: inject PROTON_ENABLE_WAYLAND=0 for Proton/GOG games
-            # (forces XWayland so the upscaler can capture the window), then fire
-            # `upscale -t <window_title> -m <model>` in parallel.
-            #
-            # Window detection: _UpscalerLaunchWorker finds the game's window by
-            # process (then by title words) and returns its exact title, which
-            # handles games whose exe stem doesn't match the window title
-            # (e.g. utaware-voice.exe titled "Utawarerumono").
-            _upscale_enabled = bool(game.get("upscale_enabled", 0))
-            if _upscale_enabled and game["game_type"] != "steam":
-                _NAGOLog.launch("-" * 64)
-                _NAGOLog.launch("UPSCALER")
-                _NAGOLog.launch(f"  enabled        yes")
-                _NAGOLog.launch(f"  binary         {_upscale_bin or '(not found)'}")
-                if _upscale_bin:
-                    # XWayland was already forced (PROTON_ENABLE_WAYLAND=0) above, before
-                    # the launch log — upscaler can't capture native Wayland windows.
-                    if game["game_type"] in ("proton", "gog"):
-                        _NAGOLog.launch(f"  wayland        PROTON_ENABLE_WAYLAND=0 injected (XWayland forced)")
-                    else:
-                        _NAGOLog.launch(f"  wayland        {_native_x11_note}")
-                    _upscale_model = game.get("upscale_model", "fast") or "fast"
-                    _NAGOLog.launch(f"  model          {_upscale_model}")
-                    _crop = _parse_upscale_crop(game.get("upscale_crop", ""))
-                    _crop_args = [
-                        f"--crop-{_side}={_px}"
-                        for _side, _px in zip(("top", "bottom", "left", "right"), _crop)
-                        if _px
-                    ]
-                    if _crop_args:
-                        _NAGOLog.launch(
-                            "  crop           "
-                            + "  ".join(f"{_sd}={_px}" for _sd, _px in
-                                        zip(("top", "bottom", "left", "right"), _crop) if _px))
-                    _NAGOLog.launch(f"  status         looking for the game window "
-                                    f"(every 0.5s, up to 90s)")
-
-                    def _on_upscaler_ready(
-                        _bin: str, _title: str, _model: str, _gid: int, _log_msg: str,
-                        _self=self, _gname=game["name"], _crop_args=_crop_args,
-                    ):
-                        if _log_msg:
-                            _NAGOLog.launch(_log_msg)
-                        _self._upscaler_worker = None
-                        if not _title:
-                            return
-                        # The game can end between the window being found and
-                        # this slot running. Its exit cleanup has then already
-                        # run, so an upscaler started now would never be
-                        # stopped — and would latch onto any lookalike window.
-                        if _gid not in _self._running_games:
-                            _NAGOLog.launch("  status         game already exited — "
-                                            "upscaler not started")
-                            return
-                        _cmd = [_bin, "-t", _title, "-m", _model, *_crop_args, "--quiet"]
-                        # shlex.join quotes the title, so the logged line can be
-                        # pasted into a terminal as-is.
-                        _NAGOLog.launch(f"  command        {shlex.join(_cmd)}")
-                        try:
-                            _up_proc = subprocess.Popen(
-                                _cmd,
-                                env=env,
-                                # --quiet leaves only errors; both streams
-                                # go to one pipe, drained by the log pump.
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT,
-                                preexec_fn=_set_pdeathsig_sigterm,
-                            )
-                            _self._upscale_procs[_gid] = _up_proc
-                            _NAGOLog.launch(f"  upscaler pid   {_up_proc.pid}")
-                            threading.Thread(
-                                target=_upscaler_log_pump,
-                                args=(_up_proc, _gname),
-                                daemon=True,
-                            ).start()
-                        except Exception as _e:
-                            _NAGOLog.launch(f"  upscaler error {_e}")
-
-                    _upscaler_worker = _UpscalerLaunchWorker(
-                        _upscale_bin, _upscale_model, game, self._running_games,
-                        prefix=(locals().get("pfx", "") or ""
-                                if game["game_type"] in ("proton", "gog") else ""),
-                        parent=self,
-                    )
-                    _upscaler_worker.ready.connect(_on_upscaler_ready)
-                    _upscaler_worker.finished.connect(_upscaler_worker.deleteLater)
-                    _upscaler_worker.start()
-                    self._upscaler_worker = _upscaler_worker
-                else:
-                    _NAGOLog.launch(f"  status         SKIPPED — 'upscale' not found on PATH")
-                    _NAGOLog.launch(f"                 install: pip install linux-rt-upscaler")
-
-            # comet — GOG Galaxy Communication Service. Per-game opt-in
-            # (use_comet), GOG-only. Started before the game so the service is
-            # listening on 127.0.0.1:9977 by the time the Galaxy SDK probes it.
-            #
-            # Fail-soft: any problem emits a status message and the game still
-            # launches. comet only adds online features, so a missing binary or
-            # a stale sign-in must never block a single-player start.
-            #
-            # Tracked in _comet_procs (NOT _running_games — see that dict's
-            # comment) and terminated by _stop_comet when the game exits.
-            # comet's own --quit cannot be relied on: its idle check requires
-            # ever_connected, which is only set once a client has actually
-            # connected (comet main.rs:354/374).
-            if prep.get("comet_ran"):
-                _cm_proc, _cm_warn = prep.get("comet_proc"), prep.get("comet_warn", "")
-                if _cm_warn:
-                    self.status_message.emit(_cm_warn)
-                    _NAGOLog.launch(f"  comet          {_cm_warn}")
-                elif _cm_proc is not None:
-                    # Already in _comet_procs — registered at the top of
-                    # phase 2 so an aborted launch still stops it.
-                    # Success needs a visible signal too. Without it, a working
-                    # comet and an ignored checkbox look identical from the UI —
-                    # only failures spoke, so silence was ambiguous.
-                    self.status_message.emit("comet started — GOG online features active")
-                    _NAGOLog.launch(f"  comet          started (pid {_cm_proc.pid}, tracked)")
-                else:
-                    # Not ours — a hand-run comet, or an orphan from a previous
-                    # NAGO crash. Reused either way, but logged because an
-                    # orphan's access token may be hours stale, which fails
-                    # silently (no error surface in comet's protocol).
-                    self.status_message.emit(
-                        f"comet already running on port {COMET_PORT} — reusing it")
-                    _NAGOLog.launch(
-                        f"  comet          port {COMET_PORT} already held — reusing an "
-                        f"untracked instance (may be stale)")
-
-            # start_new_session=True puts this process (and everything gamescope/
-            # umu/Proton/wine spawns under it, unless they explicitly detach like
-            # wineserver does) into its own process group, separate from NAGO's.
-            # Required for Force Terminate to safely killpg() the whole launch
-            # tree — without this, the child shares NAGO's own process group and
-            # a group-kill would take NAGO down with it.
-            # stdin=DEVNULL — do not remove, and do not "improve" it by feeding
-            # the child a newline instead.
-            #
-            # Without it the child inherits NAGO's own stdin. When NAGO is
-            # started from a terminal (e.g. the konsole -e launcher entry) that
-            # is a live pty, and any wrapper script ending in `read` parks on it
-            # forever waiting for a keypress nobody will type. The game itself
-            # has already exited by then — the shell fork-and-waits on it — but
-            # Popen.poll() tracks the *script*, so the card stays Running and
-            # only Force Terminate clears it. Severed Chains ships exactly this
-            # (`read -p "Press enter to exit"` as the final line); it is a common
-            # tail on native Linux game launchers, which assume a double-click
-            # from a file manager where the terminal would otherwise vanish.
-            #
-            # DEVNULL makes any read return EOF immediately, so the script falls
-            # off its own end and the normal exit path runs (playtime, auto
-            # backup, post-exit cmd, card state). Note the side effect: `read`
-            # returns non-zero at EOF, so a script under `set -e` — Severed
-            # Chains again — exits 1 on a perfectly clean close and the launch
-            # log reads "Exit code 1 (general error)". That is expected, not a
-            # crash.
-            #
-            # Feeding a newline via stdin=PIPE would report 0 instead, but an
-            # empty stdin only lets a `read` *fail*, whereas a newline lets it
-            # *succeed* — which can push an unfamiliar script down a branch it
-            # would otherwise have skipped. Honest exit codes are not worth that.
-            # Nothing in the launch path reads stdin (verified: no `.stdin` or
-            # `.communicate()` anywhere in NAGO, and every game already inherits
-            # this pty today without hanging), so nothing loses anything here.
-            proc = subprocess.Popen(cmd, env=env, cwd=cwd,
+            # The child gets its own copy of the handle; ours closes here.
+            return subprocess.Popen(plan.cmd, env=plan.env, cwd=plan.cwd,
                                     stdin=subprocess.DEVNULL,
                                     stdout=log_file, stderr=subprocess.STDOUT,
                                     start_new_session=True)
-            # Close our copy of the handle now that the child has its own dup'd fd.
-            # The child keeps writing to the file fine; this just stops NAGO from
-            # leaking a parent-side handle on every launch.
+
+    def _register_launch(self, plan, proc) -> None:
+        """Track a started game for the exit poll and the UI.
+
+        Steam: the Popen is only the steam:// hand-off, so the game is watched
+        by appid (/proc scan) and its card turns Running once it's seen. HDR
+        restores stay in self._hdr_games so exits can defer the SDR restore
+        while another HDR game still runs."""
+        game, gid = plan.game, plan.game["id"]
+        post_cmd = (game.get("post_exit_cmd") or "").strip()
+        now = time.monotonic()
+        if plan.gtype == "steam":
+            appid = (game.get("exe_path") or "").strip()
+            self._steam_watched[appid] = (gid, post_cmd, now)
+            self._session_starts[gid] = now
+            return
+        self._running_games[gid] = (proc, post_cmd, bool(game.get("auto_backup")))
+        self._dx_arm(game, proc.pid)
+        t0 = self._launch_t0.pop(gid, None)
+        if (t0 is not None and plan.gtype in ("proton", "gog")
+                and not plan.wine_native and not plan.nwjs_active):
+            self._launch_timing(game, proc, t0)
+        # Leftover Windows services (Proton/GOG prefixes only). Opt out with
+        # NAGO_KEEP_SERVICES=1 in the entry's or the global env.
+        if (plan.gtype in ("proton", "gog") and plan.pfx
+                and str(plan.env.get("NAGO_KEEP_SERVICES", "")).strip().lower()
+                not in ("1", "true", "yes", "on")):
+            self._svc_watch[gid] = {"pfx": plan.pfx, "name": game.get("name", ""),
+                                    "armed": False, "idle_since": None, "termed": None}
+        if plan.tool_dpi_wrapped:
+            self._tool_dpi_restore[gid] = (plan.reg_bin, plan.env, plan.win_exe_path,
+                                           plan.pfx, plan.dpi_gen)
+        self._session_starts[gid] = now
+        self._set_card_running(gid, True)
+
+    def _abort_launch(self, gid: int, plan) -> None:
+        """Undo a launch that ended before its game was running: the display
+        back to SDR (unless another HDR game needs it), comet stopped (urgent:
+        no game ever connected, so its own --quit never fires), and the tool
+        DPI put back if it was already written. OptiScaler cleans itself up
+        once the prefix is idle."""
+        try:
+            _restore = self._release_hdr(gid, "launch aborted")
+            if _restore:
+                self._run_hdr_restore(_restore, "launch aborted — back to SDR")
+        except Exception as _e:
+            _NAGOLog.launch(f"[error] HDR restore after abort failed: {_e}")
+        try:
+            self._stop_comet(gid, urgent=True)
+        except Exception:
+            pass
+        if plan is not None and plan.tool_dpi_wrapped and plan.dpi_gen is not None:
+            threading.Thread(target=_restore_tool_dpi,
+                             args=(plan.reg_bin, plan.env, plan.win_exe_path,
+                                   plan.pfx, plan.dpi_gen),
+                             daemon=True).start()
+            _NAGOLog.launch("tool DPI       launch aborted — putting it back")
+
+    def _set_card_running(self, gid: int, on: bool) -> None:
+        card = self._cards.get(gid)
+        if card:
             try:
-                log_file.close()
+                card.set_running(on)
+            except RuntimeError:
+                pass
+
+    @staticmethod
+    def _set_last_played(gid: int) -> None:
+        con = None
+        try:
+            con = db_con()
+            con.execute("UPDATE games SET last_played = datetime('now') WHERE id = ?", (gid,))
+            con.commit()
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+
+    def _report_comet(self, prep: dict) -> None:
+        """comet (GOG Galaxy service, per-game opt-in) was started by prep so
+        it's listening before the Galaxy SDK probes it. Fail-soft: a problem
+        is reported and the game still starts. Success is reported too, or a
+        working comet and an ignored checkbox would look the same."""
+        if not prep.get("comet_ran"):
+            return
+        proc, warn = prep.get("comet_proc"), prep.get("comet_warn", "")
+        if warn:
+            self.status_message.emit(warn)
+            _NAGOLog.launch(f"  comet          {warn}")
+        elif proc is not None:
+            self.status_message.emit("comet started — GOG online features active")
+            _NAGOLog.launch(f"  comet          started (pid {proc.pid}, tracked)")
+        else:
+            # A hand-run comet or an orphan from a NAGO crash: reused, but an
+            # orphan's token may be hours stale and fail silently.
+            self.status_message.emit(f"comet already running on port {COMET_PORT} — reusing it")
+            _NAGOLog.launch(f"  comet          port {COMET_PORT} already held — reusing an "
+                            f"untracked instance (may be stale)")
+
+    def _start_upscaler(self, plan) -> None:
+        """AI upscaler: `upscale -t <window title> -m <model>` beside the game.
+        _UpscalerLaunchWorker finds the window by process, then by title words
+        (exe names often don't match the title), and returns its exact title."""
+        from .launch import _UpscalerLaunchWorker  # late import: launch imports this module
+        game = plan.game
+        if not game.get("upscale_enabled") or plan.gtype == "steam":
+            return
+        _NAGOLog.launch("-" * 64)
+        _NAGOLog.launch("UPSCALER")
+        _NAGOLog.launch("  enabled        yes")
+        _NAGOLog.launch(f"  binary         {plan.upscale_bin or '(not found)'}")
+        if not plan.upscale_bin:
+            _NAGOLog.launch("  status         SKIPPED — 'upscale' not found on PATH")
+            _NAGOLog.launch("                 install: pip install linux-rt-upscaler")
+            return
+        if plan.gtype in ("proton", "gog"):
+            _NAGOLog.launch("  wayland        PROTON_ENABLE_WAYLAND=0 injected (XWayland forced)")
+        else:
+            _NAGOLog.launch(f"  wayland        {plan.native_x11_note}")
+        model = game.get("upscale_model", "fast") or "fast"
+        _NAGOLog.launch(f"  model          {model}")
+        sides = ("top", "bottom", "left", "right")
+        crop = _parse_upscale_crop(game.get("upscale_crop", ""))
+        crop_args = [f"--crop-{s}={px}" for s, px in zip(sides, crop) if px]
+        if crop_args:
+            _NAGOLog.launch("  crop           "
+                            + "  ".join(f"{s}={px}" for s, px in zip(sides, crop) if px))
+        _NAGOLog.launch("  status         looking for the game window (every 0.5s, up to 90s)")
+        env, gname = plan.env, game["name"]
+
+        def _on_ready(_bin: str, _title: str, _model: str, _gid: int, _log_msg: str):
+            if _log_msg:
+                _NAGOLog.launch(_log_msg)
+            self._upscaler_worker = None
+            if not _title:
+                return
+            # The game may have ended since the window was found; its exit
+            # cleanup has run, so an upscaler started now would never stop.
+            if _gid not in self._running_games:
+                _NAGOLog.launch("  status         game already exited — upscaler not started")
+                return
+            cmd = [_bin, "-t", _title, "-m", _model, *crop_args, "--quiet"]
+            _NAGOLog.launch(f"  command        {shlex.join(cmd)}")
+            try:
+                up = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT,
+                                      preexec_fn=_set_pdeathsig_sigterm)
+                self._upscale_procs[_gid] = up
+                _NAGOLog.launch(f"  upscaler pid   {up.pid}")
+                threading.Thread(target=_upscaler_log_pump, args=(up, gname),
+                                 daemon=True).start()
+            except Exception as _e:
+                _NAGOLog.launch(f"  upscaler error {_e}")
+
+        worker = _UpscalerLaunchWorker(
+            plan.upscale_bin, model, game, self._running_games,
+            prefix=plan.pfx if plan.gtype in ("proton", "gog") else "", parent=self)
+        worker.ready.connect(_on_ready)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        self._upscaler_worker = worker
+
+    def _report_launch_error(self, game: dict, e: Exception, log_path) -> None:
+        import traceback as _tb
+        tb = _tb.format_exc()
+        name = game.get("name", "?") if isinstance(game, dict) else "?"
+        _NAGOLog.launch("=" * 64)
+        _NAGOLog.launch(f"LAUNCH ERROR  game={name!r}")
+        _NAGOLog.launch(f"  {e}")
+        _NAGOLog.launch(tb.strip())
+        _NAGOLog.launch("=" * 64)
+        if log_path is not None and Path(log_path).exists():
+            try:
+                with open(log_path, "a") as f:
+                    f.write("\n[NAGO] Launch error: " + str(e) + "\n" + tb)
             except Exception:
                 pass
-            log_file = None  # mark as closed so the except handler skips it
-            # Track only types where Popen represents the actual game lifetime.
-            # The Steam-type Popen exits as soon as steam:// is handed off to Steam,
-            # so we register it in _steam_watched and use registry.vdf polling instead.
-            _post_cmd_base = (game.get("post_exit_cmd") or "").strip()
+        exe = (game.get("exe_path") or "") if isinstance(game, dict) else ""
+        if isinstance(e, FileNotFoundError):
+            noun = UTIL_NOUN if (isinstance(game, dict) and game.get("is_tool")) else "Game"
+            msg = (f"{noun} executable not found:\n{exe}\n\nCheck the path in Edit." if exe
+                   else f"{noun} executable not found. Check the path in Edit.")
+        elif isinstance(e, PermissionError):
+            msg = (f"Permission denied — could not make executable runnable:\n{exe}"
+                   "\n\nTry: chmod +x \"<path>\" in a terminal." if exe else
+                   "Permission denied launching the game executable.\n\nSee Game Log for details.")
+        else:
+            msg = str(e) + "\n\nSee Game Log for details."
+        NAGOMessageBox.critical(None, "Launch Error", msg)
 
-            # HDR restore is NOT glued into the post-exit cmd string. It's
-            # held in self._hdr_games (shared _HDR_HOLDERS, gid → restore
-            # cmd), claimed at the Play click and completed at the top of
-            # this method, so the exit paths can defer the SDR restore while
-            # another HDR game is still running. Steam entries are claimed
-            # the same way; their exit folds the restore into the post-exit
-            # shell (see _fire_steam_exit_post_cmd_async).
-            if game["game_type"] == "steam":
-                appid = (game.get("exe_path") or "").strip()
-                if appid:
-                    self._steam_watched[appid] = (
-                        game["id"],
-                        _post_cmd_base,
-                        time.monotonic(),
-                    )
-                    self._session_starts[game["id"]] = time.monotonic()
-                    _spawned = True
-                    # Don't set_running yet — /proc scan will confirm when up.
-            else:
-                self._running_games[game["id"]] = (proc, _post_cmd_base, bool(game.get("auto_backup")))
-                self._dx_arm(game, proc.pid)
-                _t0 = self._launch_t0.pop(game["id"], None)
-                if (_t0 is not None and game["game_type"] in ("proton", "gog")
-                        and not _wine_native and not _nwjs_active):
-                    self._launch_timing(game, proc, _t0)
-                # Leftover-service watch (Proton/GOG only — the only paths with
-                # a NAGO-owned Wine prefix). Opt-out per Rule 12: the entry's or
-                # global NAGO_KEEP_SERVICES=1.
-                if (game["game_type"] in ("proton", "gog") and locals().get("pfx")
-                        and str(env.get("NAGO_KEEP_SERVICES", "")).strip().lower()
-                        not in ("1", "true", "yes", "on")):
-                    self._svc_watch[game["id"]] = {
-                        "pfx": locals().get("pfx"), "name": game.get("name", ""),
-                        "armed": False, "idle_since": None, "termed": None}
-                if locals().get("_tool_dpi_wrapped"):
-                    # _reg_bin (set at the tail of each launch branch above) —
-                    # not umu_bin directly, which is undefined for System Wine
-                    # launches and would restore against the wrong binary even
-                    # where it does exist for a Proton launch that happens to
-                    # follow a Wine one in the same session. Third element is
-                    # the AppCompatFlags value name to delete — "" for Proton
-                    # (never written there) or a Wine tool with no drive_c
-                    # mapping resolved.
-                    # 4th/5th elements: the prefix and this run's restore
-                    # generation, for _restore_tool_dpi's direct user.reg undo.
-                    self._tool_dpi_restore[game["id"]] = (
-                        locals().get("_reg_bin", ""), env,
-                        locals().get("_win_exe_path", ""),
-                        locals().get("pfx", ""),
-                        locals().get("_dpi_gen"))
-                self._session_starts[game["id"]] = time.monotonic()
-                _spawned = True
-                if game["id"] in self._cards:
-                    try:
-                        self._cards[game["id"]].set_running(True)
-                    except RuntimeError:
-                        pass
+    # Longest a post-exit command waits for the auto-backup.
+    _POST_EXIT_WAIT_MS = 5 * 60 * 1000
 
-            self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
-            # Both tracking inserts (_running_games / _steam_watched) happen in
-            # the if/else above — (re)start the exit-poll here, once, for both.
-            self._ensure_poll_running()
-            self._notify_running()
-            self.game_launched.emit(str(log_path))
-
-            # Update last played
-            con = None
-            try:
-                con = db_con()
-                con.execute("UPDATE games SET last_played = datetime('now') WHERE id = ?", (game["id"],))
-                con.commit()
-            finally:
-                if con is not None:
-                    try:
-                        con.close()
-                    except Exception:
-                        pass
-        except Exception as e:
-            import traceback as _tb
-            _tb_str = _tb.format_exc()
-            _game_name = game.get("name", "?") if isinstance(game, dict) else "?"
-            _NAGOLog.launch("=" * 64)
-            _NAGOLog.launch(f"LAUNCH ERROR  game={_game_name!r}")
-            _NAGOLog.launch(f"  {e}")
-            _NAGOLog.launch(_tb_str.strip())
-            _NAGOLog.launch("=" * 64)
-            # HDR restore and comet shutdown for this crash happen in the
-            # finally block below, shared with every other abort path.
-            # Also write to the per-game log file if it was opened before the crash
-            _lf = locals().get("log_file")
-            if _lf is not None:
-                try:
-                    _lf.write("\n[NAGO] Launch error: " + str(e) + "\n" + _tb_str)
-                    _lf.flush()
-                    _lf.close()
-                except Exception:
-                    pass
-            if isinstance(e, FileNotFoundError):
-                _exe = (game.get("exe_path") or "") if isinstance(game, dict) else ""
-                _tn = UTIL_NOUN if (isinstance(game, dict) and game.get("is_tool")) else "Game"
-                _user_msg = (
-                    f"{_tn} executable not found:\n{_exe}\n\nCheck the path in Edit."
-                    if _exe else
-                    f"{_tn} executable not found. Check the path in Edit."
-                )
-            elif isinstance(e, PermissionError):
-                _exe = (game.get("exe_path") or "") if isinstance(game, dict) else ""
-                _user_msg = (
-                    f"Permission denied — could not make executable runnable:\n{_exe}"
-                    "\n\nTry: chmod +x \"<path>\" in a terminal."
-                    if _exe else
-                    "Permission denied launching the game executable.\n\nSee Game Log for details."
-                )
-            else:
-                _user_msg = str(e) + "\n\nSee Game Log for details."
-            NAGOMessageBox.critical(None, "Launch Error", _user_msg)
-        finally:
-            # Clear the phase-1 guard on every exit path — success, early
-            # return (missing umu/steam/appid), or exception. From here the
-            # game is either in _running_games/_steam_watched or not launching.
-            self._launching_games.discard(gid)
-            self._launch_clicked.pop(gid, None)
-            if not _spawned:
-                # Launch aborted after prep ran: put the display back (unless
-                # another HDR game still needs it) and stop the comet started
-                # for a game that will never connect to it. urgent=True —
-                # nothing to sync, and comet's own --quit never fires without
-                # a client having connected.
-                try:
-                    _restore = self._release_hdr(gid, "launch aborted")
-                    if _restore:
-                        self._run_hdr_restore(_restore, "launch aborted — back to SDR")
-                except Exception as _e:
-                    _NAGOLog.launch(f"[error] HDR restore after abort failed: {_e}")
-                try:
-                    self._stop_comet(gid, urgent=True)
-                except Exception:
-                    pass
-
-    def _auto_backup_game(self, gid: int) -> None:
+    def _auto_backup_game(self, gid: int, on_finished=None) -> None:
         """
         Run find→backup silently after game exit.
         Shows a pill on the GameCard: "Backing up…" → "Saved ✓" or "Backup failed".
         No dialogs; no blocking the UI.
+
+        on_finished: called once when the backup has ended whichever way
+        (every path ends in a final pill), or after _POST_EXIT_WAIT_MS if it
+        never does — the exit path chains the post-exit command on it.
         """
+        _fired = [False]
+
+        def _finished(why: str = "") -> None:
+            if _fired[0] or on_finished is None:
+                return
+            _fired[0] = True
+            if why:
+                _NAGOLog.launch(f"Post-exit cmd  {why}")
+            try:
+                on_finished()
+            except Exception as e:
+                _NAGOLog.session(f"[warn] after-backup step failed for game {gid}: {e}")
+
+        if on_finished is not None:
+            QTimer.singleShot(self._POST_EXIT_WAIT_MS,
+                              lambda: _finished("backup still running after 5 min — "
+                                                "running it anyway"))
         # Read the game row from DB so we have a fresh copy with all fields.
         con = None
         game = None
@@ -2264,6 +1237,7 @@ class LibraryPage(QWidget):
                 game = dict(zip(cols, row))
         except Exception as e:
             _NAGOLog.session(f"[auto-backup] DB read failed for game {gid}: {e}")
+            _finished()
             return
         finally:
             if con:
@@ -2271,9 +1245,12 @@ class LibraryPage(QWidget):
                 except Exception: pass
 
         if not game:
+            _finished()
             return
 
         def _set_pill(state: str) -> None:
+            if state != "running":
+                _finished()
             card = self._cards.get(gid)
             if card:
                 try:
@@ -2891,8 +1868,6 @@ class LibraryPage(QWidget):
           • _running_games  — native/proton games tracked via Popen.poll()
           • _steam_watched  — Steam games tracked via registry.vdf RunningAppID
         """
-        from .launch import _find_proton_install_dir, _resolve_proton_from_umu_log  # late import: launch imports this module
-
         try:
             self._watch_leftover_services()
         except Exception as e:
@@ -2918,111 +1893,7 @@ class LibraryPage(QWidget):
                     exited.append((gid, post_cmd, do_auto_bk, None))
             for gid, post_cmd, do_auto_bk, _exit_code in exited:
                 self._running_games.pop(gid, None)
-                self._dx_finish(gid)
-                self.game_exited.emit(gid)
-                self._stop_comet(gid)
-                # Tool DPI restore — delete LogPixels in a daemon thread (it
-                # waits for the prefix to go idle, and its umu fallback takes
-                # seconds; blocking the poll loop would freeze the UI).
-                # _restore_tool_dpi swallows its own errors.
-                _dpi_info = self._tool_dpi_restore.pop(gid, None)
-                if _dpi_info:
-                    threading.Thread(target=_restore_tool_dpi,
-                                     args=_dpi_info, daemon=True).start()
-                    _NAGOLog.launch(f"tool DPI       restore fired for game {gid}")
-                # ── Accumulate playtime ───────────────────────────────────
-                start = self._session_starts.get(gid)
-                elapsed_min = self._flush_playtime(gid, final=True)
-                _NAGOLog.launch("-" * 64)
-                _NAGOLog.launch(f"EXIT  game_id={gid}")
-                _exit_hint = ""
-                if _exit_code is not None and _exit_code != 0:
-                    _exit_hint = {
-                        1:   " (general error)",
-                        127: " (command not found)",
-                        134: " (abort/assert)",
-                        137: " (killed — OOM or SIGKILL)",
-                        139: " (segfault)",
-                        143: " (SIGTERM)",
-                    }.get(_exit_code, " (non-zero)")
-                _NAGOLog.launch(f"Exit code      {_exit_code if _exit_code is not None else '(unknown)'}{_exit_hint}")
-                if start is not None:
-                    _NAGOLog.launch(f"Session time   {elapsed_min} min")
-                # Resolved Proton: read the build umu actually used back from the
-                # per-game log (umu prints it at startup). This is the only place
-                # the real build/path is known for the auto options, where NAGO
-                # set no PROTONPATH and let umu resolve/download at runtime.
-                con = None
-                try:
-                    con = db_con()
-                    _row = con.execute(
-                        "SELECT name, game_type, proton_path FROM games WHERE id=?", (gid,)
-                    ).fetchone()
-                    if _row and (_row[1] in ("proton", "gog")):
-                        _glog = NAGO_HOME / "logs" / f"{slugify(_row[0])}_{gid}.log"
-                        _build, _channel = _resolve_proton_from_umu_log(_glog)
-                        if _build or _channel:
-                            _via = f"  via {_channel}" if _channel else ""
-                            _NAGOLog.launch(f"Proton resolved {_build or '(unknown build)'}{_via}")
-                            _install = _find_proton_install_dir(_channel, _build)
-                            if not _install:
-                                # umu reports the build's display name, which can
-                                # differ from its folder (CachyOS ships
-                                # 'Proton-CachyOS Latest' in a '...-x86_64_v3'
-                                # folder). When the entry (or the default) pins a
-                                # real Proton folder, that folder is what ran.
-                                _pp = (_row[2] or self.config.get("default_proton", "") or "").strip()
-                                if _pp and _pp not in (UMU_DEFAULT_SENTINEL, "GE-Proton",
-                                                       SYSTEM_WINE_SENTINEL):
-                                    _ppd = Path(_pp)
-                                    if _ppd.name == "proton":
-                                        _ppd = _ppd.parent
-                                    if _ppd.is_dir():
-                                        _install = str(_ppd)
-                            if _install:
-                                _NAGOLog.launch(f"Proton dir     {_install}")
-                            else:
-                                _NAGOLog.launch("Proton dir     (umu-managed — not found on disk)")
-                except Exception as e:
-                    _NAGOLog.session(f"[warn] resolved-Proton read failed for game {gid}: {e}")
-                finally:
-                    if con is not None:
-                        try:
-                            con.close()
-                        except Exception:
-                            pass
-                # ─────────────────────────────────────────────────────────
-                if gid in self._cards:
-                    try:
-                        self._cards[gid].set_running(False)
-                    except RuntimeError:
-                        pass
-                # Auto-backup — runs silently; pill on card shows result
-                if do_auto_bk:
-                    self._auto_backup_game(gid)
-                if post_cmd:
-                    try:
-                        subprocess.Popen(post_cmd, shell=True,
-                                         stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL)
-                        _NAGOLog.launch(f"Post-exit cmd  started: {post_cmd}")
-                    except Exception as e:
-                        self.status_message.emit(f"Post-exit command failed: {e}")
-                        _NAGOLog.launch(f"[error] Post-exit command failed: {e}  cmd={post_cmd}")
-                # HDR restore — only when this was the LAST running HDR game,
-                # and only what this launch (or a game that handed its restore
-                # over) actually switched. See _release_hdr.
-                _hdr_disable = self._release_hdr(gid)
-                if _hdr_disable:
-                    self._run_hdr_restore(_hdr_disable, "started (back to SDR)")
-                # Kill upscaler if one was started for this game
-                _up = self._upscale_procs.pop(gid, None)
-                if _up is not None:
-                    try:
-                        _up.terminate()
-                        _NAGOLog.launch(f"Upscaler terminated  pid={_up.pid}  game_id={gid}")
-                    except Exception:
-                        pass
+                self._finish_game(gid, post_cmd, do_auto_bk, _exit_code)
 
         # ── Steam: /proc-based tracking ───────────────────────────────────
         if not self._steam_watched:
@@ -3190,6 +2061,113 @@ class LibraryPage(QWidget):
         # Last tracked game exited (or timed out) this tick — park the timer.
         if not self._running_games and not self._steam_watched:
             self._poll_timer.stop()
+
+    _EXIT_HINTS = {1: " (general error)", 127: " (command not found)",
+                   134: " (abort/assert)", 137: " (killed — OOM or SIGKILL)",
+                   139: " (segfault)", 143: " (SIGTERM)"}
+
+    def _finish_game(self, gid: int, post_cmd: str, do_auto_bk: bool, exit_code) -> None:
+        """The one place a NAGO-started game's session ends (normal exit,
+        crash and Force Terminate all arrive here through the exit poll).
+
+        Order: what draws over the game first, then the UI, the records, what
+        the session held, and last what you asked to run after it — the
+        auto-backup, then your post-exit command once the backup is done, so
+        a command that syncs or moves saves never races the backup."""
+        # 1. The upscaler latches onto windows: stop it before anything else.
+        up = self._upscale_procs.pop(gid, None)
+        if up is not None:
+            try:
+                up.terminate()
+                _NAGOLog.launch(f"Upscaler terminated  pid={up.pid}  game_id={gid}")
+            except Exception:
+                pass
+        # 2. UI.
+        self._set_card_running(gid, False)
+        self.game_exited.emit(gid)
+        self._dx_finish(gid)
+        # 3. Records.
+        had_session = gid in self._session_starts
+        mins = self._flush_playtime(gid, final=True)
+        _NAGOLog.launch("-" * 64)
+        _NAGOLog.launch(f"EXIT  game_id={gid}")
+        hint = self._EXIT_HINTS.get(exit_code, " (non-zero)") if exit_code else ""
+        _NAGOLog.launch(f"Exit code      {exit_code if exit_code is not None else '(unknown)'}{hint}")
+        if had_session:
+            _NAGOLog.launch(f"Session time   {mins} min")
+        threading.Thread(target=self._log_resolved_proton, args=(gid,),
+                         name="nago-exit-proton", daemon=True).start()
+        # 4. What the session held. Comet gets time to sync achievements; the
+        #    DPI restore waits for the prefix to go idle (both threaded).
+        self._stop_comet(gid)
+        dpi = self._tool_dpi_restore.pop(gid, None)
+        if dpi:
+            threading.Thread(target=_restore_tool_dpi, args=dpi, daemon=True).start()
+            _NAGOLog.launch(f"tool DPI       restore fired for game {gid}")
+        # Only when this was the last HDR game, and only what was switched.
+        hdr = self._release_hdr(gid)
+        if hdr:
+            self._run_hdr_restore(hdr, "started (back to SDR)")
+        # 5. After-steps.
+        if do_auto_bk:
+            self._auto_backup_game(
+                gid, on_finished=(lambda c=post_cmd: self._run_post_exit(c)) if post_cmd else None)
+        elif post_cmd:
+            self._run_post_exit(post_cmd)
+
+    def _run_post_exit(self, post_cmd: str) -> None:
+        try:
+            subprocess.Popen(post_cmd, shell=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _NAGOLog.launch(f"Post-exit cmd  started: {post_cmd}")
+        except Exception as e:
+            self.status_message.emit(f"Post-exit command failed: {e}")
+            _NAGOLog.launch(f"[error] Post-exit command failed: {e}  cmd={post_cmd}")
+
+    def _log_resolved_proton(self, gid: int) -> None:
+        """Thread: log the Proton build umu actually ran, read back from the
+        game's log (umu prints it at startup) — the only place it's known for
+        the auto choices. Off the UI thread: the log can be large."""
+        from .launch import _find_proton_install_dir, _resolve_proton_from_umu_log  # late import: launch imports this module
+        con = None
+        try:
+            con = db_con()
+            row = con.execute("SELECT name, game_type, proton_path FROM games WHERE id=?",
+                              (gid,)).fetchone()
+            con.close()
+            con = None
+            if not row or row[1] not in ("proton", "gog"):
+                return
+            build, channel = _resolve_proton_from_umu_log(
+                NAGO_HOME / "logs" / f"{slugify(row[0])}_{gid}.log")
+            if not (build or channel):
+                return
+            lines = [f"Proton resolved {build or '(unknown build)'}"
+                     + (f"  via {channel}" if channel else "")]
+            install = _find_proton_install_dir(channel, build)
+            if not install:
+                # umu reports the display name, which can differ from the
+                # folder (CachyOS: 'Proton-CachyOS Latest' in '...-x86_64_v3').
+                # A pinned real folder is what ran.
+                pp = (row[2] or self.config.get("default_proton", "") or "").strip()
+                if pp and pp not in (UMU_DEFAULT_SENTINEL, "GE-Proton", SYSTEM_WINE_SENTINEL):
+                    ppd = Path(pp)
+                    if ppd.name == "proton":
+                        ppd = ppd.parent
+                    if ppd.is_dir():
+                        install = str(ppd)
+            lines.append(f"Proton dir     {install}" if install
+                         else "Proton dir     (umu-managed — not found on disk)")
+            for ln in lines:
+                _NAGOLog.launch(ln)
+        except Exception as e:
+            _NAGOLog.session(f"[warn] resolved-Proton read failed for game {gid}: {e}")
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
 
     def _game_log_path(self, game: dict) -> Path:
         """Compute the per-game log file path."""
