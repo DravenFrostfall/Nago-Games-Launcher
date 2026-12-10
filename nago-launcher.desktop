@@ -1,9 +1,9 @@
 [Desktop Entry]
 Name=NAGO Launcher
 Comment=Linux game launcher with SteamGridDB, Proton, and umu support
-# EDIT: replace /path/to with the actual folder where nago-launcher.py lives
+# EDIT: replace USER with your username (or the path with wherever nago.py lives)
 Exec=python3 /home/USER/.local/share/nago-launcher/nago.py
-Icon=/home/USER/.local/share/nago-launcher/icons/nago-logo.png
+Icon=/home/USER/.local/share/nago-launcher/assets/icons/nago-logo.png
 Type=Application
 Categories=Game;
 Terminal=true

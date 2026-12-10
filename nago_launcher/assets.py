@@ -42,7 +42,7 @@ def _nago_asset(*parts: str) -> Path:
     return script_path  # not found — return script-relative for error messages
 
 
-# Bundled asset files — all live in assets/ next to nago-launcher.py (or under
+# Bundled asset files — all live in assets/ next to nago.py (or under
 # NAGO_HOME when installed): fonts, the QSS stylesheet, and icons/ (logo, svgs).
 # Shipped files only. User data — covers/, prefixes/, logs/, gamesaves/,
 # games.db — stays at the top level: it accumulates and must survive assets/

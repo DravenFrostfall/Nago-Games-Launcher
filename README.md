@@ -120,7 +120,7 @@ NAGO does not bundle Proton. Install at least one:
 python nago.py
 ```
 
-`python nago-launcher.py` and `python -m nago_launcher` also work; all three start the same app.
+`python -m nago_launcher` also works; both start the same app.
 
 ### Folder layout
 
@@ -129,7 +129,6 @@ NAGO resolves its files relative to the folder holding `nago.py` (or from `~/.lo
 ```
 nago-launcher/
 ├── nago.py                     # start here
-├── nago-launcher.py            # same as nago.py (kept for old shortcuts)
 ├── nago_launcher/              # the application code (required)
 │   ├── app.py                  # startup, main()
 │   ├── main_window.py
