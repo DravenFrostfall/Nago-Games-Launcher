@@ -4160,7 +4160,16 @@ class GameDialog(_NAGODialog):
                   (self._bk_backup_btn, self._bk_restore_btn, self._bk_edit_paths_btn))
         for _b in (self._bk_backup_btn, self._bk_restore_btn, self._bk_edit_paths_btn):
             _b.setFixedWidth(_bw)
-        _cb_row.addWidget(self._bk_edit_paths_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        # The choice keeps the Manual tile's width (equal halves, the tiles'
+        # 8 px gap); Save paths starts under the On exit tile.
+        _cb_row.setSpacing(8)
+        _sp_half = QWidget()
+        _sp_half.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        _sp_lay = QHBoxLayout(_sp_half)
+        _sp_lay.setContentsMargins(0, 0, 0, 0)
+        _sp_lay.addWidget(self._bk_edit_paths_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        _sp_lay.addStretch(1)
+        _cb_row.addWidget(_sp_half, 1)
         btn_row.addWidget(self._bk_backup_btn)
         btn_row.addWidget(self._bk_restore_btn)
         btn_row.addStretch(1)
