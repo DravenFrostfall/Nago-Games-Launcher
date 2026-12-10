@@ -674,6 +674,16 @@ class _ProtonPanesPopup(QFrame):
     item_selected = pyqtSignal(int)
     _SHADOW = _NAGOComboPopup._SHADOW
     _LEFT_W = 190
+    # What the panes are. A subclass swaps these for a different picker
+    # (OptiScaler's DLL / ASI) and turns off the Custom pane.
+    FAMILIES = _PP_FAMILIES
+    STRIP = _PP_STRIP
+    HAS_CUSTOM = True
+    SHOW_COUNTS = True
+    MIN_RIGHT_W = 260
+
+    def _family_of(self, data, fam, detail):
+        return _pp_family_of(data, fam, detail)
     _AIM_MS = 140       # only while the pointer heads right, towards the builds:
                         # a diagonal move then doesn't flip families on the way.
                         # Moving up/down the families switches at once.
@@ -725,22 +735,23 @@ class _ProtonPanesPopup(QFrame):
             detail = idx.data(_COMBO_DETAIL_ROLE) or ""
             if detail:
                 text = text.partition(_COMBO_SEP)[0]
-            fam = _pp_family_of(data, idx.data(_COMBO_FAM_ROLE), detail)
+            fam = self._family_of(data, idx.data(_COMBO_FAM_ROLE), detail)
             enabled = bool(model.flags(idx) & Qt.ItemFlag.ItemIsEnabled)
             self._fams.setdefault(fam, []).append(
                 dict(row=row, text=text, detail=detail, data=data, enabled=enabled))
             if row == cur and data != "__custom__":
                 self._cur_fam = fam
-        self._fams.setdefault("auto", [])
-        self._fams.setdefault("custom", [])
+        if self.HAS_CUSTOM:
+            self._fams.setdefault("auto", [])
+            self._fams.setdefault("custom", [])
         if self._cur_fam is None:
-            self._cur_fam = "auto"
+            self._cur_fam = "auto" if self.HAS_CUSTOM else self.FAMILIES[0][0]
 
     def _display_name(self, fam, it) -> str:
         if it["data"] == "__custom__":
             return "Choose a folder…" if len(self._fams["custom"]) == 1 else "Choose another folder…"
         t = it["text"]
-        for pre in _PP_STRIP.get(fam, ()):
+        for pre in self.STRIP.get(fam, ()):
             if t.startswith(pre + " ") and len(t) > len(pre) + 1:
                 return t[len(pre) + 1:]
         return t
@@ -748,13 +759,17 @@ class _ProtonPanesPopup(QFrame):
     # ── left pane ──
     def _build_left(self):
         self._fam_rows = {}
-        names = dict((f, n) for f, n, _d in _PP_FAMILIES)
-        order = [f for f, _n, _d in _PP_FAMILIES if f != "custom" and (self._fams.get(f) or f == "auto")]
+        names = dict((f, n) for f, n, _d in self.FAMILIES)
+        order = [f for f, _n, _d in self.FAMILIES if f != "custom" and (self._fams.get(f) or f == "auto")]
         for fam in order:
             n = len([i for i in self._fams[fam] if i["data"] != "__custom__"])
-            row = _PPRow(names[fam], count=str(n) if n else "", marker=(fam == self._cur_fam) or None)
+            row = _PPRow(names[fam], count=str(n) if (n and self.SHOW_COUNTS) else "", marker=(fam == self._cur_fam) or None)
             self._wire_fam(row, fam)
             self._llyt.addWidget(row)
+        if not self.HAS_CUSTOM:
+            self._llyt.addStretch(1)
+            self._fam_order = order
+            return
         sep = QFrame(); sep.setFixedHeight(9); sep.setObjectName("transparentBg")
         line = _HairLine(sep); line.setFixedHeight(1); line.setGeometry(4, 4, self._LEFT_W - 14, 1)
         line.setStyleSheet(f"background: {_t('#3a3a42', '#e4e4e8')};")
@@ -789,8 +804,8 @@ class _ProtonPanesPopup(QFrame):
 
     # ── right pane: one page per family, built once ──
     def _build_pages(self):
-        names = dict((f, n) for f, n, _d in _PP_FAMILIES)
-        descs = dict((f, d) for f, _n, d in _PP_FAMILIES)
+        names = dict((f, n) for f, n, _d in self.FAMILIES)
+        descs = dict((f, d) for f, _n, d in self.FAMILIES)
         cur = self._combo.currentIndex()
         self._pages = {}
         head_css = (f"color: {_t('#a1a1aa', '#52525b')}; font-size: 12px; "
@@ -890,7 +905,7 @@ class _ProtonPanesPopup(QFrame):
     # ── geometry: once, for the largest family ──
     def _fit_once(self, combo, gpos):
         s = self._SHADOW
-        rw = 260
+        rw = self.MIN_RIGHT_W
         for pg in self._pages.values():
             for r in pg["rows"]:
                 rw = max(rw, r.needed_width())
@@ -991,6 +1006,39 @@ class ProtonPanesCombo(NAGOComboBox):
             old.hide()
             old.deleteLater()
         self._popup = _ProtonPanesPopup(self)
+        self._popup.item_selected.connect(self._on_item_selected)
+        self._set_open(True)
+        self._popup.showUnder(self)
+
+
+class _OptiPanesPopup(_ProtonPanesPopup):
+    """OptiScaler's load method: DLL names on one pane, ASI loader names on
+    the other — the same two-pane picker as Proton's."""
+    FAMILIES = (
+        ("dll", "As a DLL", "OptiScaler goes next to the game's exe under this "
+                            "name. Use the one the game's OptiScaler wiki page names."),
+        ("asi", "As ASI",   "OptiScaler.asi, loaded by an ASI loader under this name. "
+                            "Auto uses a loader the game already has (ScriptHook, "
+                            "a mod loader…), else puts NAGO's in under the first free name."),
+    )
+    STRIP = {"asi": ("ASI:",)}
+    HAS_CUSTOM = False
+    SHOW_COUNTS = False
+    _LEFT_W = 150
+    MIN_RIGHT_W = 220
+
+    def _family_of(self, data, fam, detail):
+        return "asi" if str(data).startswith("asi:") else "dll"
+
+
+class OptiPanesCombo(NAGOComboBox):
+    """NAGOComboBox whose popup is the two-pane DLL / ASI picker."""
+    def showPopup(self):
+        old = self._live_popup()
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        self._popup = _OptiPanesPopup(self)
         self._popup.item_selected.connect(self._on_item_selected)
         self._set_open(True)
         self._popup.showUnder(self)

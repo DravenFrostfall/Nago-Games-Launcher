@@ -94,7 +94,7 @@ from .stores import (
 from .removal import _LEGACY_DX_ENV, _LEGACY_DX_TIP
 from .art_workers import SGDBWorker
 from .cards import StarRating
-from .combos import _AdaptiveStack, NAGOComboBox, ProtonComboBox
+from .combos import _AdaptiveStack, NAGOComboBox, OptiPanesCombo, ProtonComboBox
 from .install_detect import (
     _DETACHED_COVER_WORKERS, _format_last_played, _install_exe_rank,
     _InstalledExePicker, compute_install_result,
@@ -191,7 +191,7 @@ class GameDialog(_NAGODialog):
         # line both showing, it needed a scrollbar. +36 = room for each of
         # those two lines to wrap one 18 px line further than measured.
         # The Display tab's worst case (two-line warning + rt-upscaler open)
-        # fits thanks to its tighter row spacing; NAGO ships its own font
+        # fits with room to spare; NAGO ships its own font
         # (Inter), so the measurement holds on every system. A fixed number
         # on purpose — the dialog must not resize itself.
         EDIT_H = 820
@@ -1863,57 +1863,30 @@ class GameDialog(_NAGODialog):
             "Combine with FSR4 Upgrade to use FSR 4 via OptiScaler."
         )
 
-        # How OptiScaler gets loaded: under one of its DLL names (this
-        # dropdown), or — "As ASI" on — as OptiScaler.asi through an ASI
-        # loader whose file name the second dropdown picks.
+        # How OptiScaler gets loaded, in one two-pane picker (the same kind
+        # as Proton's): "As a DLL" — under one of its DLL names — or "As ASI"
+        # — OptiScaler.asi through an ASI loader under the picked name.
+        # Item data is the stored setting minus OptiPatcher: "winmm.dll",
+        # "asi:auto", "asi:dinput8.dll".
         _opti_opt = parse_opti_setting(_saved_opti)
-        self._opti_dll_combo = NAGOComboBox()
+        self._opti_dll_combo = OptiPanesCombo()
         self._opti_dll_combo.setObjectName("dlgCombo")
         for _dll in OPTISCALER_DLL_NAMES:
             self._opti_dll_combo.addItem(_dll, userData=_dll)
-        # Shown (greyed) while As ASI is on; never picked by hand.
-        self._opti_dll_combo.addItem("OptiScaler.asi", userData="asi")
+        _asi_menu = ["auto"] + list(ASI_MENU_NAMES)
+        if _opti_opt["loader"] and _opti_opt["loader"] not in _asi_menu:
+            _asi_menu.append(_opti_opt["loader"])     # an older pick stays visible
+        for _dll in _asi_menu:
+            self._opti_dll_combo.addItem("ASI: " + ("Auto" if _dll == "auto" else _dll),
+                                         userData="asi:" + _dll)
         self._opti_dll_combo.setToolTip(
-            "The file name OptiScaler goes in as. A game loads only some names —\n"
-            "OptiScaler's wiki page for the game lists which work.")
-        self._opti_last_dll = _opti_opt["dll"] or "dxgi.dll"
-        _i = self._opti_dll_combo.findData("asi" if _opti_opt["method"] == "asi"
-                                           else self._opti_last_dll)
+            "How OptiScaler goes in. As a DLL: under one of its DLL names.\n"
+            "As ASI: as OptiScaler.asi, through an ASI loader. A game loads only\n"
+            "some names — OptiScaler's wiki page for the game lists which work.")
+        _i = self._opti_dll_combo.findData(
+            "asi:" + (_opti_opt["loader"] or "auto") if _opti_opt["method"] == "asi"
+            else (_opti_opt["dll"] or "dxgi.dll"))
         self._opti_dll_combo.setCurrentIndex(max(0, _i))
-
-        self._opti_asi_cb = NAGOCheckBox("As ASI")
-        self._opti_asi_cb.setChecked(_opti_opt["method"] == "asi")
-        self._opti_asi_cb.setToolTip(
-            "Load OptiScaler as OptiScaler.asi through an ASI loader — for\n"
-            "games whose wiki page says the DLL names don't work.")
-        self._opti_loader_combo = NAGOComboBox()
-        self._opti_loader_combo.setObjectName("dlgCombo")
-        self._opti_loader_combo.addItem("Auto", userData="auto")
-        _menu = list(ASI_MENU_NAMES)
-        if _opti_opt["loader"] and _opti_opt["loader"] not in _menu:
-            _menu.append(_opti_opt["loader"])      # an older pick stays visible
-        for _dll in _menu:
-            self._opti_loader_combo.addItem(_dll, userData=_dll)
-        _i = self._opti_loader_combo.findData(_opti_opt["loader"] or "auto")
-        self._opti_loader_combo.setCurrentIndex(max(0, _i))
-        self._opti_loader_combo.setToolTip(
-            "The ASI loader's file name. Auto uses a loader the game folder\n"
-            "already has (ScriptHook, a mod loader…), else puts NAGO's in\n"
-            "under the first free name, dinput8.dll first.")
-
-        def _asi_toggled(on):
-            # The DLL dropdown shows OptiScaler.asi while As ASI is on and
-            # gets its last name back when it goes off.
-            if on:
-                cur = self._opti_dll_combo.currentData()
-                if cur and cur != "asi":
-                    self._opti_last_dll = cur
-                self._opti_dll_combo.setCurrentIndex(self._opti_dll_combo.findData("asi"))
-            else:
-                self._opti_dll_combo.setCurrentIndex(
-                    max(0, self._opti_dll_combo.findData(self._opti_last_dll)))
-            self._refresh_opti_dll_states()
-        self._opti_asi_cb.toggled.connect(_asi_toggled)
 
         self._opti_patcher_cb = NAGOCheckBox("OptiPatcher")
         self._opti_patcher_cb.setChecked(bool(_opti_opt["patcher"]))
@@ -1951,7 +1924,7 @@ class GameDialog(_NAGODialog):
         self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
         self._opti_warn_lbl.setVisible(False)
         for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
-                   self._opti_dll_combo, self._opti_asi_cb, self._opti_loader_combo,
+                   self._opti_dll_combo,
                    self._opti_patcher_cb, self._opti_ini_edit_btn,
                    self._opti_ini_reset_btn, self._opti_warn_lbl):
             self._park_lay.addWidget(_w)
@@ -1960,8 +1933,6 @@ class GameDialog(_NAGODialog):
         if self.game and self.game.get("id"):
             QTimer.singleShot(0, self._run_fsr_scan)
         self._opti_cb.toggled.connect(self._refresh_opti_dll_states)
-        self._opti_loader_combo.currentIndexChanged.connect(
-            lambda _i: self._refresh_opti_dll_states())
         self._opti_dll_combo.currentIndexChanged.connect(
             lambda _i: self._refresh_opti_dll_states())
         self._opti_patcher_cb.toggled.connect(
@@ -3136,10 +3107,6 @@ class GameDialog(_NAGODialog):
         # ── Display ─────────────────────────────────────────────────────────
         if not is_tool:
             pg, v = self._v2_page()
-            # 9, not the pages' usual 12: the tallest case (rt-upscaler open
-            # plus a two-line OptiScaler warning) then fits the fixed 820 px
-            # dialog without a scrollbar.
-            v.setSpacing(9)
             if is_steam:
                 self._hdr_cb.setSwitch("Turns on HDR for the monitor and the game")
                 self._hdr_tooltip_base = (
@@ -3231,17 +3198,15 @@ class GameDialog(_NAGODialog):
                 v.addWidget(self._v2_solo(self._st_fsr4_sw))
             else:
                 if is_pg:
-                    # OptiScaler section: OptiScaler + its DLL name, As ASI +
-                    # the loader name, OptiPatcher + the ini buttons. The
+                    # OptiScaler section: OptiScaler + its load method (DLL or
+                    # ASI picker), OptiPatcher + the ini buttons. The
                     # dropdowns and buttons share one right-hand column. With
                     # OptiScaler off its rows grey out instead of hiding, so
                     # the page doesn't jump.
                     self._opti_cb.setSwitch("Replaces the game's upscaler")
-                    self._opti_asi_cb.setSwitch("Load through an ASI loader", label="As ASI")
                     self._opti_patcher_cb.setSwitch("DLSS inputs without spoofing",
                                                     label="OptiPatcher")
                     v.addWidget(self._v2_row(self._opti_cb, self._opti_dll_combo))
-                    v.addWidget(self._v2_row(self._opti_asi_cb, self._opti_loader_combo))
                     _prow = QWidget()
                     _prh = QHBoxLayout(_prow)
                     _prh.setContentsMargins(0, 0, 0, 0)
@@ -3469,7 +3434,6 @@ class GameDialog(_NAGODialog):
                     self._install_dir_input.textChanged.connect(_dh._rescan)
                 self._opti_cb.toggled.connect(_dh._sync)
                 self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
-                self._opti_loader_combo.currentIndexChanged.connect(_dh._sync)
                 v.addWidget(_dh)
             # Footer, pinned to the card's bottom (the stretch goes above it):
             # GOG online, then the shader cache — each behind a separator, so
@@ -7408,12 +7372,11 @@ class GameDialog(_NAGODialog):
         """The optiscaler_dll value the controls stand for ('' when off)."""
         if not (getattr(self, "_opti_cb", None) and self._opti_cb.isChecked()):
             return ""
-        asi = self._opti_asi_cb.isChecked()
-        sel = self._opti_dll_combo.currentData() or ""
-        return make_opti_setting("asi" if asi else "dll",
-                                 "" if asi else (sel if sel != "asi" else self._opti_last_dll),
-                                 self._opti_loader_combo.currentData() or "auto",
-                                 self._opti_patcher_cb.isChecked())
+        sel = self._opti_dll_combo.currentData() or "dxgi.dll"
+        if sel.startswith("asi:"):
+            return make_opti_setting("asi", "", sel[4:] or "auto",
+                                     self._opti_patcher_cb.isChecked())
+        return make_opti_setting("dll", sel, "auto", self._opti_patcher_cb.isChecked())
 
     def _opti_plan_from_ui(self) -> "dict | None":
         if not self.game:
@@ -7431,11 +7394,11 @@ class GameDialog(_NAGODialog):
     def _opti_override_name(self) -> str:
         """The DLL name (no '.dll') OptiScaler's run adds to WINEDLLOVERRIDES:
         OptiScaler's own name, or the ASI loader's."""
-        if not self._opti_asi_cb.isChecked():
-            sel = self._opti_dll_combo.currentData() or ""
+        sel = self._opti_dll_combo.currentData() or ""
+        if not sel.startswith("asi:"):
             return sel[:-4] if sel.endswith(".dll") else ""
         plan = self._opti_plan_from_ui()
-        want = self._opti_loader_combo.currentData() or "auto"
+        want = sel[4:] or "auto"
         name = (plan or {}).get("loader") or (want if want != "auto" else "dinput8.dll")
         return name[:-4] if name else ""
 
@@ -7450,10 +7413,8 @@ class GameDialog(_NAGODialog):
         if combo is None or lbl is None or cb is None:
             return
         on = cb.isChecked()
-        asi = self._opti_asi_cb.isChecked()
-        combo.setEnabled(on and not asi)
-        self._opti_asi_cb.setEnabled(on)
-        self._opti_loader_combo.setEnabled(on and asi)
+        asi = (combo.currentData() or "").startswith("asi:")
+        combo.setEnabled(on)
         self._opti_patcher_cb.setEnabled(on)
         has_id = bool(self.game and self.game.get("id"))
         for b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
@@ -7466,7 +7427,7 @@ class GameDialog(_NAGODialog):
             # again once NAGO manages it — but say what Proton will do.
             lost = []
             if asi:
-                lost.append("As ASI")
+                lost.append("ASI (dxgi.dll used)")
             elif (combo.currentData() or "") not in PROTON_OPTISCALER_NAMES:
                 lost.append(f"{combo.currentData()} (dxgi.dll used)")
             if self._opti_patcher_cb.isChecked():
@@ -7493,10 +7454,10 @@ class GameDialog(_NAGODialog):
                        "OptiPatcher. It's skipped until then.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
-        # What the ASI choice resolves to, in As ASI's own subtitle line.
-        if self._opti_asi_cb._switch:
-            self._opti_asi_cb.setDescription(info if (on and asi and info)
-                                             else "Load through an ASI loader")
+        # What the ASI choice resolves to, in OptiScaler's own subtitle line.
+        if cb._switch:
+            cb.setDescription(info if (on and asi and info)
+                              else "Replaces the game's upscaler")
 
     def _on_opti_ini_edit(self) -> None:
         gid = (self.game or {}).get("id")
