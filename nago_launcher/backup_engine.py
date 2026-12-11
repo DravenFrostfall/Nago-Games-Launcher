@@ -461,33 +461,64 @@ def _roots_to_list(game: dict) -> list:
     return out
 
 
+def _titles_in(root: Path) -> list:
+    """Ludusavi titles backed up in one folder, read from each game folder's
+    mapping.yaml ("name: <title>"). Listing a folder without naming titles
+    makes Ludusavi check its whole game database (minutes), so the titles
+    are read here and listed one by one."""
+    out = []
+    try:
+        subs = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return out
+    for sub in subs:
+        try:
+            with open(sub / "mapping.yaml", encoding="utf-8", errors="replace") as f:
+                head = [next(f, "") for _ in range(5)]
+        except OSError:
+            continue
+        for line in head:
+            if line.startswith("name:"):
+                v = line[5:].strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                    v = v[1:-1].replace("''", "'") if v[0] == "'" else json.loads(v)
+                if v and v not in out:
+                    out.append(v)
+                break
+    return out
+
+
 def versions(game: dict, title: str) -> list:
     """Every backup of this game, newest first. Each: {name, when (aware
-    datetime or None), locked, kind, root, legacy}. `name` + `root` go to
-    restore()."""
+    datetime or None), locked, kind, root, legacy, title}. `name` + `root` +
+    `title` go to restore().
+
+    The game's own folders are listed whole, whatever title each backup was
+    made under: change the match and the earlier backups are still there.
+    The old shared folders hold every game, so only `title` is read there."""
     from datetime import datetime
-    if not title:
-        return []
     out = []
-    with _Session(game, [title]) as s:
+    with _Session(game, [title] if title else []) as s:
         for kind, root, legacy in _roots_to_list(game):
             if not root.is_dir():
                 continue
-            data = s.run(["backups", "--api", "--path", str(root), title],
-                         timeout=120, ok_empty=True)
-            g = _games(data)
-            entry = g.get(title) or (next(iter(g.values())) if len(g) == 1 else None)
-            for b in ((entry or {}).get("backups") or []):
-                if not isinstance(b, dict) or not str(b.get("name") or "").strip():
-                    continue
-                when = None
-                try:
-                    when = datetime.fromisoformat(str(b.get("when") or "")).astimezone()
-                except ValueError:
-                    pass
-                out.append({"name": str(b["name"]).strip(), "when": when,
-                            "locked": bool(b.get("locked")), "kind": kind,
-                            "root": str(root), "legacy": legacy})
+            titles = ([title] if title else []) if legacy else _titles_in(root)
+            for t in titles:
+                data = s.run(["backups", "--api", "--path", str(root), t],
+                             timeout=120, ok_empty=True)
+                g = _games(data)
+                entry = g.get(t) or (next(iter(g.values())) if len(g) == 1 else None)
+                for b in ((entry or {}).get("backups") or []):
+                    if not isinstance(b, dict) or not str(b.get("name") or "").strip():
+                        continue
+                    when = None
+                    try:
+                        when = datetime.fromisoformat(str(b.get("when") or "")).astimezone()
+                    except ValueError:
+                        pass
+                    out.append({"name": str(b["name"]).strip(), "when": when,
+                                "locked": bool(b.get("locked")), "kind": kind,
+                                "root": str(root), "legacy": legacy, "title": t})
     out.sort(key=lambda v: v["when"].timestamp() if v["when"] else 0.0, reverse=True)
     return out
 
@@ -520,6 +551,7 @@ def restore_plan(game: dict, title: str, version: dict | None = None) -> dict:
     """What restoring would do, without doing it: {files: [target paths],
     overwrite: n files that exist and differ, redirects: [...]}. A backup made
     in an older prefix (game re-added) is retargeted to the current one."""
+    title = (version or {}).get("title") or title
     root = Path(version["root"]) if version else backup_root(game)
     args = ["restore", "--preview", "--api", "--path", str(root)]
     if version and version.get("name") and version["name"] != ".":
@@ -575,6 +607,7 @@ def version_size(game: dict, title: str, root: str, name: str) -> tuple:
 def restore(game: dict, title: str, version: dict | None = None) -> dict:
     """Restore one version (None = newest manual). Returns {fileCount,
     totalBytes, anyFailed, redirected}."""
+    title = (version or {}).get("title") or title
     if not title:
         raise EngineError("This game has no Ludusavi match yet.")
     root = Path(version["root"]) if version else backup_root(game)

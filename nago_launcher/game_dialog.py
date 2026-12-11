@@ -4534,7 +4534,8 @@ class GameDialog(_NAGODialog):
                 self._bk_match_box.set_text(title, tip)
             else:
                 self._bk_match_box.set_text("No match yet, pick game", tips.BK_MATCH_BOX)
-            self._bk_match_box.setEnabled(not self._bk_matching and bool(find_ludusavi()))
+            self._bk_match_box.setEnabled(not self._bk_matching and bool(find_ludusavi())
+                                          and bool(self.game.get("id")))
             self._bk_confirm_btn.setVisible(bool(title) and not self._bk_matching)
             self._bk_confirm_btn.set_confirmed(confirmed)
             gate = bool(title) and confirmed
@@ -4546,13 +4547,15 @@ class GameDialog(_NAGODialog):
             gate = has_paths
             gate_tip = tips.BK_AUTO if gate else tips.BK_AUTO_NEEDS_PATHS
         if hasattr(self, "_bk_auto_cb"):
-            self._bk_auto_cb.setEnabled(gate)
+            # Gated only for turning it ON: one already on (set before the
+            # rewrite, or the match was changed since) can always go off.
+            self._bk_auto_cb.setEnabled(gate or self._bk_auto_cb.isChecked())
             self._bk_auto_cb.setToolTip(gate_tip)
 
     def _bk_kick_versions(self, title: str):
         """List this title's backups once (cached until a backup / restore /
         delete clears it), then refresh the tiles."""
-        if self._bk_vers_job or not title:
+        if self._bk_vers_job or not self.game.get("id"):
             return
         self._bk_vers_job = True
 
@@ -4604,7 +4607,7 @@ class GameDialog(_NAGODialog):
 
         title, last_manual, _loc, manual_summary, last_auto, auto_summary = self._bk_db_read()
         vs = None
-        if installed and title:
+        if installed and self.game.get("id"):
             if self._bk_vers_title != title:
                 self._bk_forget_versions()
             vs = self._bk_vers
@@ -4661,6 +4664,8 @@ class GameDialog(_NAGODialog):
     def _bk_open_picker(self, after=None):
         """The "Which game is this?" picker. A pick is a confirmation. "None of
         these" switches the game to Custom paths."""
+        if not self.game.get("id"):
+            return
         title, _c = self._bk_match_state()
         sugg = list(self._bk_match.suggestions) if self._bk_match else []
         if title and title not in [t for t, _n in sugg]:
@@ -4803,6 +4808,8 @@ class GameDialog(_NAGODialog):
             NAGOMessageBox.warning(self, "Ludusavi Not Installed",
                 "Install Ludusavi first from Settings -> Ludusavi.")
             return
+        if not self.game.get("id"):
+            return          # no Save backups tab before the game is added
         title, _confirmed = self._bk_match_state()
         if not title:
             # No match yet: pick one, then back up with it.
@@ -5071,9 +5078,7 @@ class GameDialog(_NAGODialog):
             NAGOMessageBox.warning(self, "Ludusavi Not Installed",
                 "Install Ludusavi first from Settings -> Ludusavi.")
             return
-        if not title:
-            NAGOMessageBox.warning(self, "No Backup Found",
-                "This game has no Ludusavi match yet, so there are no backups to show.")
+        if not self.game.get("id"):
             return
         self._bk_set_busy(True)
         game = dict(self.game)
@@ -5082,6 +5087,9 @@ class GameDialog(_NAGODialog):
             self._bk_vers, self._bk_vers_title = list(vs), title
             if not vs:
                 self._bk_set_busy(False)
+                if raw_ok:
+                    self._restore_manual()
+                    return
                 NAGOMessageBox.warning(self, "No Backup Found",
                     "No backups were found on disk for this game.")
                 return

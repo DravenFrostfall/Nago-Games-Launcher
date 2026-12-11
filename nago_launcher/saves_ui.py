@@ -101,6 +101,10 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self._overwrite_count = int(overwrite_count)
         self._game_name = game_name
         self._title = title
+        # Each backup's own Ludusavi title: the game's folder can hold
+        # backups made under an earlier match.
+        self._vtitle = {(v.get("root", ""), v["name"]): (v.get("title") or title)
+                        for v in versions}
         self._versions = list(versions)
         self._labels = dict(root_labels or {})
         self._tagged = len({v.get("root", "") for v in self._versions}) > 1
@@ -208,6 +212,9 @@ class RestoreVersionPickerDialog(_NAGODialog):
             tag = (f"{self._labels.get(v.get('root', ''), '')}   ·   "
                    if self._tagged else "")
             base = tag + self._base_text(v)
+            vt = self._vtitle.get((v.get("root", ""), v["name"]), self._title)
+            if vt != self._title:
+                base += f"   ·   as {vt}"
             it = QListWidgetItem(f"{base}      …")
             it.setData(Qt.ItemDataRole.UserRole, (v.get("root", ""), v["name"]))
             self._list.addItem(it)
@@ -272,9 +279,10 @@ class RestoreVersionPickerDialog(_NAGODialog):
     def _start_sizing(self):
         by_root: dict = {}
         for v in self._versions:
-            by_root.setdefault(v.get("root", ""), []).append(v["name"])
-        for root, names in by_root.items():
-            w = VersionSizeWorker(self._game, self._title, root, names)
+            key = (v.get("root", ""), self._vtitle.get((v.get("root", ""), v["name"]), self._title))
+            by_root.setdefault(key, []).append(v["name"])
+        for (root, vt), names in by_root.items():
+            w = VersionSizeWorker(self._game, vt, root, names)
             w.sized.connect(lambda n, c, b, r=root: self._on_sized(r, n, c, b))
             w.finished.connect(w.deleteLater)
             self._size_workers.append(w)
@@ -302,7 +310,8 @@ class RestoreVersionPickerDialog(_NAGODialog):
         if not key:
             return
         root, name = key
-        plan = backup_delete_plan(root, self._title, name)
+        vt = self._vtitle.get(key, self._title)
+        plan = backup_delete_plan(root, vt, name)
         if plan.get("error"):
             NAGOMessageBox.warning(self, "Delete Backup", plan["error"])
             return
@@ -319,7 +328,7 @@ class RestoreVersionPickerDialog(_NAGODialog):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            err = delete_backup_version(root, self._title, name, self._game)
+            err = delete_backup_version(root, vt, name, self._game)
         finally:
             QApplication.restoreOverrideCursor()
         if err:
@@ -340,9 +349,9 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self._list.setCurrentRow(min(row, self._list.count() - 1))
 
     def _on_delete_all(self):
-        folders = [f for f in (ludusavi_backup_folder(r, self._title)
-                               for r in sorted({v.get("root", "") for v in self._versions}))
-                   if f is not None]
+        pairs = sorted({(v.get("root", ""), self._vtitle.get((v.get("root", ""), v["name"]), self._title))
+                        for v in self._versions})
+        folders = [f for f in (ludusavi_backup_folder(r, t) for r, t in pairs) if f is not None]
         if not folders:
             return
         n = len(self._versions)
