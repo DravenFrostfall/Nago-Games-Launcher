@@ -2130,6 +2130,7 @@ class LibraryPage(QWidget):
         step("exit signal", lambda: self.game_exited.emit(gid))
         step("graphics API scan", lambda: self._dx_finish(gid))
         step("playtime", records)
+        step("last played", lambda: self._set_last_played(gid))   # "N minutes ago" counts from the end
         step("comet", lambda: self._stop_comet(gid))   # gets time to sync achievements
         step("tool DPI", tool_dpi)
         step("HDR restore", hdr)

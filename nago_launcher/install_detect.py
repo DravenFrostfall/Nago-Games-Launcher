@@ -16,10 +16,15 @@ from .icons import ph_icon
 from .widgets_base import _NAGODialog, LeftDoubleClickList, NAGOCheckBox
 
 
+_HOURS_AGO_MAX = 6      # "5 hours ago" is the last clock count; then "Today"/"Yesterday"
+
+
 def _format_last_played(last_played: str, exact: bool = False) -> str:
     """Stored last_played (SQLite datetime('now'), UTC) as readable text.
 
-    Default: relative ("Today", "Yesterday", "3 days ago", "2w ago" …),
+    Default: relative. Within the last few hours it counts the clock
+    ("Just now", "1 minute ago", "45 minutes ago", "3 hours ago"); after
+    that "Today", "Yesterday", "3 days ago", "2w ago" …,
     counted in LOCAL calendar days — a session at 23:30 is "Yesterday" the
     next morning. (It used to count 24-hour blocks in UTC, so that session
     stayed "Today" until the next evening.)
@@ -40,7 +45,16 @@ def _format_last_played(last_played: str, exact: bool = False) -> str:
             mo = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
                   "Sep", "Oct", "Nov", "Dec")[local.month - 1]
             return f"{wd} {local.day} {mo} {local.year}, {local:%H:%M}"
-        days = (datetime.now().astimezone().date() - local.date()).days
+        now = datetime.now().astimezone()
+        mins = int((now - local).total_seconds() // 60)
+        if mins < 1:
+            return "Just now"
+        if mins < 60:
+            return "1 minute ago" if mins == 1 else f"{mins} minutes ago"
+        if mins < _HOURS_AGO_MAX * 60:
+            h = mins // 60
+            return "1 hour ago" if h == 1 else f"{h} hours ago"
+        days = (now.date() - local.date()).days
         if days <= 0:
             return "Today"
         elif days == 1:
