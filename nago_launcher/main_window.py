@@ -58,6 +58,12 @@ from . import tooltips as tips
 
 # ── Main Window ────────────────────────────────────────────────────────────────
 
+# The tray menu is drawn by the desktop, which sets the icon-to-text gap
+# itself (KDE's is tight). A leading en space is the one gap every desktop
+# shows the same way.
+_TRAY_GAP = "\u2002"
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -122,11 +128,11 @@ class MainWindow(QMainWindow):
         # Structure: [recent games] | sep | Show NAGO | Quit
         # Recent games are inserted at the top on demand via aboutToShow.
         tray_menu = QMenu()
-        show_act = tray_menu.addAction("Show NAGO")
+        show_act = tray_menu.addAction(_TRAY_GAP + "Show NAGO")
         if LOGO_PATH.exists():
             show_act.setIcon(QIcon(str(LOGO_PATH)))
         show_act.triggered.connect(self._tray_restore)
-        quit_act = tray_menu.addAction("Quit")
+        quit_act = tray_menu.addAction(_TRAY_GAP + "Quit")
         # Neutral grey: the desktop draws this menu, light or dark.
         quit_act.setIcon(ph_icon("sign-out", 16, "#a1a1aa"))
         quit_act.triggered.connect(self._tray_quit)
@@ -211,7 +217,7 @@ class MainWindow(QMainWindow):
             return
         # Find Show NAGO action to insert before it.
         show_act = next((a for a in self._tray_menu.actions()
-                         if a.text() == "Show NAGO"), None)
+                         if a.text() == _TRAY_GAP + "Show NAGO"), None)
         if show_act is None:
             return
 
@@ -224,7 +230,7 @@ class MainWindow(QMainWindow):
         # Insert recent games above the separator, newest first
         for row in rows:
             game = dict(zip(cols_desc, row))
-            act = QAction(game["name"], self._tray_menu)
+            act = QAction(_TRAY_GAP + game["name"], self._tray_menu)
             act.setIcon(self._tray_game_icon(game))
             act.triggered.connect(lambda checked, g=game: self._tray_launch(g))
             self._tray_menu.insertAction(sep, act)
