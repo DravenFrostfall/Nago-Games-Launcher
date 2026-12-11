@@ -2639,8 +2639,21 @@ class GameDialog(_NAGODialog):
         lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         h.addWidget(lbl, 1)
         btn = QPushButton("Add overrides")
-        btn.setObjectName("primary")
-        btn.setIcon(ph_icon("plus", 14, "#ffffff"))
+        btn.setObjectName("secondary")
+        # Link style: bold accent text and +, no fill or border; brighter and
+        # underlined on hover, hand cursor.
+        _app = QApplication.instance()
+        _acc = (_app.property("nagoAccent") if _app else None) or "#4f46e5"
+        _acc2 = (_app.property("nagoAccent2") if _app else None) or "#818cf8"
+        _fg = _t(_acc2, _acc)
+        _fg_hi = _t("#c7d2fe" if _acc2 == "#818cf8" else _acc2, _acc)
+        btn.setStyleSheet(
+            f"QPushButton#secondary {{ background: transparent; border: none; color: {_fg};"
+            f" font-weight: 700; font-size: 14px; padding: 0 2px; }}"
+            f"QPushButton#secondary:hover {{ background: transparent; border: none;"
+            f" color: {_fg_hi}; text-decoration: underline; }}")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setIcon(ph_icon("plus", 14, _fg))
         _tight_btn(btn, 26)
         btn.setToolTip(tips.ADD_OVERRIDES)
         h.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2660,7 +2673,7 @@ class GameDialog(_NAGODialog):
             _op = (_op or "").lower()
             clash = _op if (_blocked and _op in st["found"]) else ""
             st["missing"] = [d for d in st["found"] if d not in covered and d != _op]
-            _has = ("DLLs in the game folder: " + ", ".join(st["missing"])
+            _has = ("Custom DLLs: " + ", ".join(st["missing"])
                     if st["missing"] else "")
             if problems:
                 lbl.setStyleSheet(f"color: {_warn};")
