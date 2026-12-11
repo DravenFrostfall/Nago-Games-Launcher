@@ -2610,7 +2610,7 @@ class LibraryPage(QWidget):
                                     f"Couldn't save {name} to History, so nothing was changed.\n\n{e}")
             return
         if history_keep_icon(game, hid):
-            game = dict(game, icon_path="")      # moved — the wipe must not see it
+            game = dict(game, icon_path="")      # History's now — the wipe must not see it
         self._drop_entry(game)
         self.status_message.emit(f"Moved {name} to History — backing up saves…")
         self.history_changed.emit()

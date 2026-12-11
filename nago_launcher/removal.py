@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import (
-    _home_short, _human_size, _MONTH_ABBR, ART_PATH, HISTORY_ICONS, LUDUSAVI_AUTO_BACKUPS,
+    _home_short, _human_size, _MONTH_ABBR, ART_PATH, LUDUSAVI_AUTO_BACKUPS,
     LUDUSAVI_MANUAL_BACKUPS, NAGO_HOME, NAGO_MANUAL_BACKUPS, NAGO_SAVE_BACKUPS,
     PREFIXES_PATH, THUMB_CACHE, TOOLS_HOME, UMU_HOME, UTIL_NOUN, UTIL_NOUN_PLURAL,
     XDG_DATA,
@@ -780,49 +780,57 @@ def _hist_date(v: str) -> str:
         return ""
 
 
-_HISTORY_ICONS = HISTORY_ICONS
+_ICONS_DIR = ART_PATH / "icons"     # Library and History icons alike
+
+
+def history_icon_file(path: str) -> str:
+    """A History icon path that still points at a file: the stored one, else
+    the same file name in the icons folder (icons used to live in
+    covers/history/ and may have been moved by hand). '' when neither."""
+    p = (path or "").strip()
+    if not p:
+        return ""
+    if Path(p).is_file():
+        return p
+    alt = _ICONS_DIR / Path(p).name
+    return str(alt) if alt.is_file() else ""
 
 
 def history_keep_icon(game: dict, hid: int) -> str:
-    """Move the game's icon out of its art folder into History's own, so the
-    entry wipe that follows leaves it. '' when there is none."""
+    """Hand the game's icon to its new History entry. The file stays where it
+    is (covers/icons/ — Library numbers are never reused, so its name stays
+    unique); the caller keeps it out of the entry wipe. '' when there is none."""
     ic = (game.get("icon_path") or "").strip()
     if not ic or not Path(ic).is_file():
         return ""
     try:
-        _HISTORY_ICONS.mkdir(parents=True, exist_ok=True)
-        dest = _HISTORY_ICONS / f"{hid}.png"
         con = db_con()
         prev = con.execute("SELECT icon_path FROM history WHERE id=?", (hid,)).fetchone()
-        con.close()
-        if prev and prev[0] and Path(prev[0]).is_file() and Path(prev[0]) != dest:
-            Path(prev[0]).unlink(missing_ok=True)   # a merged entry's older icon
-        shutil.move(ic, dest)
-        con = db_con()
-        con.execute("UPDATE history SET icon_path=? WHERE id=?", (str(dest), hid))
+        old = history_icon_file(prev[0]) if prev else ""
+        if old and Path(old) != Path(ic):
+            Path(old).unlink(missing_ok=True)   # a merged entry's older icon
+        con.execute("UPDATE history SET icon_path=? WHERE id=?", (ic, hid))
         con.commit()
         con.close()
-        return str(dest)
+        return ic
     except Exception as e:
         _NAGOLog.session(f"[history] keeping icon for {hid}: {e}")
         return ""
 
 
 def history_icon_to_game(con, h: dict, gid: int, name: str) -> None:
-    """Hand a History entry's icon back to a Library entry (moved, not
-    copied), unless that entry already has one — then it's just deleted."""
-    hi = (h.get("icon_path") or "").strip()
-    if not hi or not Path(hi).is_file():
+    """Hand a History entry's icon back to a Library entry (same file, just
+    pointed at), unless that entry already has one — then it's deleted."""
+    hi = history_icon_file(h.get("icon_path") or "")
+    if not hi:
         return
     try:
         cur = con.execute("SELECT icon_path FROM games WHERE id=?", (gid,)).fetchone()
         if cur and cur[0] and Path(cur[0]).is_file():
-            Path(hi).unlink(missing_ok=True)
+            if Path(cur[0]) != Path(hi):
+                Path(hi).unlink(missing_ok=True)
             return
-        (ART_PATH / "icons").mkdir(parents=True, exist_ok=True)
-        dest = ART_PATH / "icons" / f"{slugify(name or 'game', fallback='game')}_{gid}.png"
-        shutil.move(hi, dest)
-        con.execute("UPDATE games SET icon_path=? WHERE id=?", (str(dest), gid))
+        con.execute("UPDATE games SET icon_path=? WHERE id=?", (hi, gid))
     except Exception as e:
         _NAGOLog.session(f"[history] icon back to game {gid}: {e}")
 
@@ -833,6 +841,16 @@ def history_rows() -> list:
         cur = con.execute("SELECT * FROM history")
         cols = [d[0] for d in cur.description]
         rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        for r in rows:
+            # An icon moved by hand from covers/history/ to covers/icons/:
+            # follow it and remember the new place.
+            ip = (r.get("icon_path") or "").strip()
+            if ip and not Path(ip).is_file():
+                found = history_icon_file(ip)
+                if found:
+                    r["icon_path"] = found
+                    con.execute("UPDATE history SET icon_path=? WHERE id=?", (found, r["id"]))
+        con.commit()
         con.close()
         return rows
     except Exception as e:

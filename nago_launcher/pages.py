@@ -555,11 +555,10 @@ class HistoryPage(QWidget):
     def _change_icon(self, row: dict):
         """Right-click › Change icon…: the art window with only its Icons row
         (SteamGridDB search, a file of your own, or Remove). Saved straight
-        to History's own icon (HISTORY_ICONS/<id>.png), never into the
-        Library's icon folder, where a game could share the file name."""
+        to covers/icons/history_<id>.png, next to the Library's icons."""
         from .art_dialogs import ArtPickerDialog
         from .art_workers import SGDBWorker
-        from .common import HISTORY_ICONS
+        from .common import ART_PATH
         from .db import _save_icon_bytes, load_config
         hid, name = int(row["id"]), row.get("name") or ""
         cur = (row.get("icon_path") or "").strip()
@@ -571,7 +570,7 @@ class HistoryPage(QWidget):
         sel = dlg.choice().get("icon")
         if not sel:
             return
-        dest = HISTORY_ICONS / f"{hid}.png"
+        dest = ART_PATH / "icons" / f"history_{hid}.png"
 
         def _store(path: str):
             try:
