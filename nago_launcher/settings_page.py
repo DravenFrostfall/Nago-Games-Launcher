@@ -1299,8 +1299,8 @@ class SettingsPage(QWidget):
         _g2 = QHBoxLayout()
         _g2.setSpacing(12)
         _g2.addWidget(_take(self._tray_on_game_run), 1)
-        _g2.addWidget(_take(self._tray_on_close), 1)
         _g2.addWidget(_take(self._tray_show_on_exit), 1)
+        _g2.addWidget(_take(self._tray_on_close), 1)
         v.addLayout(_g2)
         v.addWidget(_sep())
 
