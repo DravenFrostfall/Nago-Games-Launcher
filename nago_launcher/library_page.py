@@ -3231,6 +3231,8 @@ class LibraryPage(QWidget):
                         f"The folder goes to your trash when the system allows it; otherwise it is deleted for good."
                     )
 
+        # Delete is also the reset: umu / Wine build a new prefix on first run.
+        warn_html += "<br><br>Nago creates a fresh prefix the next time you play."
         box = NAGOMessageBox(
             "warning", "Delete Prefix", warn_html,
             parent=self, buttons=("Delete", "Cancel"), default_button="Cancel",
