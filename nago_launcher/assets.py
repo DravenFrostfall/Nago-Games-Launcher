@@ -75,6 +75,12 @@ _INTER_MED_TTF = _nago_asset("assets", "Inter-Medium.ttf")
 # Codepoints for every icon used in NAGO (Phosphor v2.1.2 — identical in
 # every weight; verified Regular vs Bold for all entries)
 PH = {
+    # ── Save list file types ──────────────────────────────────────────────────
+    "file":                     0x0E230,
+    "file-text":                0x0E23A,
+    "file-image":               0x0EA24,
+    "file-zip":                 0x0E958,
+    "gear-six":                 0x0E272,
     # ── Edit dialog sections ──────────────────────────────────────────────────
     "monitor":                  0x0E32E,
     "cpu":                      0x0E610,

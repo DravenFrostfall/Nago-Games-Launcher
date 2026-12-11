@@ -3406,13 +3406,12 @@ class GameDialog(_NAGODialog):
             _bf.setStyleSheet("QFrame#bkFlat { background: transparent; border: none; }")
             _bf.layout().setContentsMargins(0, 0, 0, 0)
             _bf.layout().setSpacing(12)
-            self._bk_title_lbl.setText("LAST BACKUPS")
-            self._bk_title_lbl.setObjectName("sectionLabel")
-            self._bk_title_lbl.style().unpolish(self._bk_title_lbl)
-            self._bk_title_lbl.style().polish(self._bk_title_lbl)
-            _bf.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-            v.addWidget(_bf)
-            v.addStretch(1)
+            # No heading: the Manual / On exit tiles say what they are. (The
+            # row stays for the "Not installed" pill; empty, it takes no room.)
+            self._bk_title_lbl.hide()
+            # Fills the page, so the save list gets every whole row that fits.
+            _bf.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            v.addWidget(_bf, 1)
             _add("backup", "floppy-disk", "Save backups", pg)
 
         # ── Steam: the generated line, always in view above the footer ──────
@@ -4035,39 +4034,42 @@ class GameDialog(_NAGODialog):
         title_row.addWidget(self._bk_lud_pill)
         v.addLayout(title_row)
 
-        # Manual / on-exit backup state as two stat tiles. Deliberately the same
-        # two QLabel objects as before (_bk_manual_lbl / _bk_auto_lbl) so
-        # _bk_flash, _bk_show_status and _refresh_backup_card keep writing to
-        # the widgets they already know — only the framing around them changed.
+        # Manual / on-exit backup state as two stat tiles, two lines each:
+        #   Manual                 2 backups
+        #   10-Dec-2026 21:41  ·  9.0 MB
+        # _bk_manual_lbl / _bk_auto_lbl are the second line (date, "None yet",
+        # or a backup/restore result flash); the count sits top right.
+        self._bk_detail_ss = (f"color: {_t('#d4d4d8', '#3f3f46')}; font-size: 14px;"
+                              " background: transparent;")
         self._bk_manual_lbl = QLabel("")
-        self._bk_manual_lbl.setObjectName("bkInfo")
         self._bk_auto_lbl = QLabel("")
-        self._bk_auto_lbl.setObjectName("bkInfo")
-        # Timestamps get their own line. Measured: count + date on one line is
-        # 169px against a 156px tile at the 409px card width — it clips. The
-        # tile is caption / value / timestamp, which is how the mockup drew it
-        # anyway, and it keeps both readable instead of eliding one.
-        self._bk_manual_sub = QLabel("")
-        self._bk_manual_sub.setObjectName("fieldHint")
-        self._bk_auto_sub = QLabel("")
-        self._bk_auto_sub.setObjectName("fieldHint")
+        self._bk_manual_cnt = QLabel("")
+        self._bk_auto_cnt = QLabel("")
+        for _l in (self._bk_manual_lbl, self._bk_auto_lbl):
+            _l.setStyleSheet(self._bk_detail_ss)
+        for _l in (self._bk_manual_cnt, self._bk_auto_cnt):
+            _l.setStyleSheet(f"color: {_t('#fafafa', '#18181b')}; font-size: 14px;"
+                             " font-weight: 600; background: transparent;")
 
-        def _bk_tile(caption: str, value_lbl: QLabel, sub_lbl: QLabel) -> QFrame:
+        def _bk_tile(caption: str, value_lbl: QLabel, count_lbl: QLabel) -> QFrame:
             t = QFrame()
             # Same frame style as the Playtime / Last session stats in the
-            # header: filled background, 6px radius, no border. Reusing
-            # #statWidget rather than #settingsSection keeps these reading as
-            # stats instead of as nested cards.
+            # header: filled background, 6px radius, no border.
             t.setObjectName("statWidget")
             t.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             tv = QVBoxLayout(t)
-            tv.setContentsMargins(10, 7, 10, 8)
-            tv.setSpacing(1)
+            tv.setContentsMargins(12, 8, 12, 9)
+            tv.setSpacing(2)
+            top = QHBoxLayout()
+            top.setContentsMargins(0, 0, 0, 0)
             cap = QLabel(caption)
-            cap.setObjectName("fieldHint")
-            tv.addWidget(cap)
+            cap.setStyleSheet(f"color: {_t('#a1a1aa', '#52525b')}; font-size: 14px;"
+                              " background: transparent;")
+            top.addWidget(cap)
+            top.addStretch(1)
+            top.addWidget(count_lbl)
+            tv.addLayout(top)
             tv.addWidget(value_lbl)
-            tv.addWidget(sub_lbl)
             return t
 
         # Tiles and busy-status are two pages of one stack rather than two
@@ -4084,10 +4086,8 @@ class GameDialog(_NAGODialog):
         _tiles = QHBoxLayout(self._bk_tiles_row)
         _tiles.setContentsMargins(0, 0, 0, 0)
         _tiles.setSpacing(8)
-        _tiles.addWidget(_bk_tile("Manual", self._bk_manual_lbl,
-                                  self._bk_manual_sub), 1)
-        _tiles.addWidget(_bk_tile("On exit", self._bk_auto_lbl,
-                                  self._bk_auto_sub), 1)
+        _tiles.addWidget(_bk_tile("Manual", self._bk_manual_lbl, self._bk_manual_cnt), 1)
+        _tiles.addWidget(_bk_tile("On exit", self._bk_auto_lbl, self._bk_auto_cnt), 1)
         self._bk_state_stack.addWidget(self._bk_tiles_row)
 
         # Busy/prompt status — page 2 of the stack.
@@ -4624,31 +4624,30 @@ class GameDialog(_NAGODialog):
             if vs is None:
                 self._bk_kick_versions(title)
 
-        def _tile(lbl, sub, kind, last, summary):
+        def _tile(lbl, cnt, kind, last, summary):
             mine = [v for v in (vs or []) if v["kind"] == kind]
             size = self._bk_size_from_summary(summary)
             if mine:
                 n = len(mine)
                 newest = mine[0]["when"]
                 stamp = _fmt_stamp_short(newest) if newest else (last or "")
-                lbl.setText(f"{n} backup{'s' if n != 1 else ''}")
-                sub.setText(f"{stamp}  ·  {size}" if (size and stamp == last) else stamp)
+                cnt.setText(f"{n} backup{'s' if n != 1 else ''}")
+                lbl.setText(f"{stamp}  ·  {size}" if (size and stamp == last) else stamp)
             elif vs is None and title and last:
-                lbl.setText("Backed up")          # still listing
-                sub.setText(last)
+                cnt.setText("")                   # still listing
+                lbl.setText(last)
             else:
+                cnt.setText("")
                 lbl.setText("None yet")
-                sub.setText("")
             lbl.show()
-            sub.show()
-        _tile(self._bk_manual_lbl, self._bk_manual_sub, "manual", last_manual, manual_summary)
-        _tile(self._bk_auto_lbl, self._bk_auto_sub, "auto", last_auto, auto_summary)
+        _tile(self._bk_manual_lbl, self._bk_manual_cnt, "manual", last_manual, manual_summary)
+        _tile(self._bk_auto_lbl, self._bk_auto_cnt, "auto", last_auto, auto_summary)
 
         # Your own folders, copied (Custom paths backups).
         if manual_summary and "manual" in manual_summary.lower() and raw_ok and not lud:
             _m_size = self._bk_size_from_summary(manual_summary)
-            self._bk_manual_lbl.setText("Raw copy")
-            self._bk_manual_sub.setText(f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
+            self._bk_manual_cnt.setText("Own folders")
+            self._bk_manual_lbl.setText(f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
 
         self._bk_restore_btn.setEnabled(bool(vs) or raw_ok)
 
@@ -4656,10 +4655,10 @@ class GameDialog(_NAGODialog):
         _ft = getattr(self, "_bk_flash_timer", None)
         if _ft is not None and _ft.isActive():
             self._bk_manual_lbl.setText(getattr(self, "_bk_flash_text", ""))
-            self._bk_manual_lbl.setStyleSheet(
-                f"color: {getattr(self, '_bk_flash_col', '')}; font-weight: 600;")
+            self._bk_manual_lbl.setStyleSheet(self._bk_detail_ss + (
+                f"color: {getattr(self, '_bk_flash_col', '')}; font-weight: 600;"))
+            self._bk_manual_lbl.setToolTip(getattr(self, "_bk_flash_text", ""))
             self._bk_manual_lbl.show()
-            self._bk_manual_sub.hide()
 
     # ── Match: confirm / pick ─────────────────────────────────────────────────
 
@@ -4775,10 +4774,6 @@ class GameDialog(_NAGODialog):
         # The flash lands in the manual tile, so the row must be back from
         # whatever _bk_show_status did before the result can be seen.
         self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
-        # The flash message owns the manual tile while it shows, so the
-        # timestamp line steps aside rather than sitting under an unrelated
-        # result.
-        self._bk_manual_sub.hide()
         # Remembered so _refresh_backup_card can re-assert the message: the
         # async count worker fires a refresh a second or two after every
         # backup, which used to overwrite the result while the timer still had
@@ -4786,7 +4781,8 @@ class GameDialog(_NAGODialog):
         self._bk_flash_text = text
         self._bk_flash_col  = col
         self._bk_manual_lbl.setText(text)
-        self._bk_manual_lbl.setStyleSheet(f"color: {col}; font-weight: 600;")
+        self._bk_manual_lbl.setToolTip(text)
+        self._bk_manual_lbl.setStyleSheet(self._bk_detail_ss + f"color: {col}; font-weight: 600;")
         self._bk_manual_lbl.show()
         # Restart the revert timer so back-to-back flashes don't fight.
         if getattr(self, "_bk_flash_timer", None) is not None:
@@ -4805,7 +4801,8 @@ class GameDialog(_NAGODialog):
             self._bk_flash_timer.stop()
         # Drop the inline color (back to the #fieldHint QSS rule) and let the
         # normal refresh restore the real backup-info line.
-        self._bk_manual_lbl.setStyleSheet("")
+        self._bk_manual_lbl.setStyleSheet(self._bk_detail_ss)
+        self._bk_manual_lbl.setToolTip("")
         self._refresh_backup_card()
 
     # -- Backup flow ----------------------------------------------------------

@@ -858,6 +858,32 @@ class SaveListWorker(_NAGOThread):
             self.failed.emit(str(e))
 
 
+# File-type icons for the save list: (icon, dark colour, light colour).
+_FT_SAVE = ("floppy-disk", "#60a5fa", "#2563eb")
+_FT_CONFIG = ("gear-six", "#a78bfa", "#7c3aed")
+_FT_TEXT = ("file-text", "#d4d4d8", "#52525b")
+_FT_IMAGE = ("file-image", "#4ade80", "#16a34a")
+_FT_ARCHIVE = ("file-zip", "#fbbf24", "#d97706")
+_FT_OTHER = ("file", "#71717a", "#a1a1aa")
+_FT_BY_EXT = {}
+for _ft, _exts in ((_FT_SAVE, "sav save sav1 sav2 dat bin sl2 es3 rpgsave rvdata2 rxdata "
+                              "profile slot gam svg0 sv sve"),
+                   (_FT_CONFIG, "ini cfg conf config json xml yaml yml toml vdf plist reg"),
+                   (_FT_TEXT, "txt log md csv"),
+                   (_FT_IMAGE, "png jpg jpeg bmp webp tga dds gif"),
+                   (_FT_ARCHIVE, "zip 7z gz rar tar bz2 xz")):
+    for _e in _exts.split():
+        _FT_BY_EXT[_e] = _ft
+
+
+def _file_type_icon(name: str) -> tuple:
+    """(icon, dark colour, light colour) for a file in the save list, by its
+    extension; a plain grey page for anything unknown (or without one)."""
+    base = os.path.basename(name)
+    ext = base.rsplit(".", 1)[1].lower() if "." in base.strip(".") else ""
+    return _FT_BY_EXT.get(ext, _FT_OTHER)
+
+
 class _SaveListDelegate(QStyledItemDelegate):
     """Paints the save list: caret + short path on folder rows, file names
     indented under them, muted sizes on the right, faint grid lines between
@@ -904,7 +930,20 @@ class _SaveListDelegate(QStyledItemDelegate):
         if not child and data.get("kind") == "dir" and data.get("count"):
             name = "caret-down" if self._view.isExpanded(idx) else "caret-right"
             ph_icon(name, 12, muted.name()).paint(p, QRect(x, r.center().y() - 6, 12, 12))
-        x = r.left() + (44 if child else 30)
+        x = r.left() + (52 if child else 30)
+        kind = data.get("kind")
+        if child and kind == "file":
+            icon, dark, light = _file_type_icon(data.get("path") or "")
+            ph_icon(icon, 14, _t(dark, light)).paint(p, QRect(x, r.center().y() - 7, 14, 14))
+            x += 20
+        elif not child and kind in ("dir", "file", "missing"):
+            if kind == "file":          # a single file picked under Save paths
+                icon, dark, light = _file_type_icon(data.get("path") or "")
+            else:
+                icon = "folder-open" if kind == "dir" and self._view.isExpanded(idx) else "folder"
+                dark, light = ("#facc15", "#ca8a04") if kind == "dir" else ("#71717a", "#a1a1aa")
+            ph_icon(icon, 16, _t(dark, light)).paint(p, QRect(x, r.center().y() - 8, 16, 16))
+            x += 22
         if child or data.get("kind") in ("missing", "more"):
             p.setPen(muted)
         else:
