@@ -297,6 +297,10 @@ def init_db():
     # or a pick from the match picker). Auto-backup on exit waits for it.
     if "ludusavi_confirmed" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN ludusavi_confirmed INTEGER DEFAULT 0")
+    # Folder key for this game's save backups (backup_engine.backup_root).
+    # Empty = the game id; a game back from History keeps its old key.
+    if "backup_key" not in existing_cols:
+        con.execute("ALTER TABLE games ADD COLUMN backup_key TEXT DEFAULT ''")
     if "last_backup" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN last_backup TEXT DEFAULT ''")
     # Absolute path to the ludusavi backup folder for this game (verified at
@@ -385,7 +389,11 @@ def init_db():
     """)
     _hcols = {r[1] for r in con.execute("PRAGMA table_info(history)")}
     for _c, _d in (("icon_path", "TEXT DEFAULT ''"), ("rating", "REAL DEFAULT 0"),
-                   ("categories", "TEXT DEFAULT ''")):
+                   ("categories", "TEXT DEFAULT ''"), ("backup_key", "TEXT DEFAULT ''"),
+                   ("ludusavi_title", "TEXT DEFAULT ''"),
+                   ("ludusavi_confirmed", "INTEGER DEFAULT 0"),
+                   ("use_ludusavi", "INTEGER DEFAULT 1"),
+                   ("custom_save_paths", "TEXT DEFAULT ''")):
         if _c not in _hcols:
             con.execute(f"ALTER TABLE history ADD COLUMN {_c} {_d}")
     # The old hidden archive (playtime + settings of every removed game,

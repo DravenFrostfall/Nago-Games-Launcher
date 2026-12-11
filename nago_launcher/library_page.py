@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import (
-    _fmt_stamp_short, _pil_image, _util, _utils, ART_PATH, LUDUSAVI_AUTO_BACKUPS,
+    _fmt_stamp_short, _pil_image, _util, _utils, ART_PATH,
     NAGO_HOME, UTIL_NOUN,
 )
 from .logs import _NAGOLog
@@ -42,9 +42,10 @@ from .prefix import (
 )
 from .optiscaler import optiscaler_forget_game, optiscaler_sweep_stale
 from .display import _HDR_HOLDERS, _join_shell, invalidate_display_probe
-from .tools import find_ludusavi, SteamPlaytimeWorker
+from .tools import SteamPlaytimeWorker
+from . import backup_engine as _engine
+from .backup_ui import run_job
 from .saves_ui import (
-    _write_auto_backup_db, LudusaviBackupWorker, LudusaviFindWorker,
     ManualBackupWorker,
 )
 from .proton import find_system_wine, resolve_proton_value
@@ -1332,18 +1333,6 @@ class LibraryPage(QWidget):
             self._auto_bk_workers.setdefault(gid, []).append(mbk)
             return True
 
-        def _nothing_found(why: str) -> None:
-            """Ludusavi had nothing to back up. Same fallback the Edit dialog
-            uses — the stored manual paths — and otherwise a neutral pill: a
-            game with no save yet is not a failed backup."""
-            if _run_manual(why):
-                return
-            _set_pill("nosaves")
-            _NAGOLog.session(
-                f"[auto-backup] {why} for game {gid} '{game.get('name','')}' — "
-                f"nothing backed up"
-            )
-
         # Per-game "Use Ludusavi" off → raw-copy the stored manual paths instead
         # of running ludusavi. If none are stored we fail the pill rather than
         # prompting.
@@ -1356,106 +1345,57 @@ class LibraryPage(QWidget):
                 )
             return
 
-        # Checked here, after the manual-copy branch above: a game with "Use
-        # Ludusavi" off backs up by plain copy and doesn't need the binary
-        # (the check used to sit at the top and skipped those too).
-        if not find_ludusavi():
-            if not _run_manual("ludusavi not installed"):
-                _set_pill("failed")
-                _NAGOLog.session(f"[auto-backup] skipped game {gid}: ludusavi not found")
+        # Ludusavi mode backs up only a match the user confirmed (the ✓ on
+        # the Save backups tab). An unconfirmed guess could be the wrong game,
+        # and nothing can ask mid-exit, so it is skipped with its own pill.
+        title = (game.get("ludusavi_title") or "").strip()
+        if not title or not int(game.get("ludusavi_confirmed") or 0):
+            _set_pill("unconfirmed")
+            _NAGOLog.session(
+                f"[auto-backup] skipped game {gid} '{game.get('name','')}': "
+                f"Ludusavi match not confirmed"
+            )
+            return
+        if not _engine.available():
+            _set_pill("failed")
+            _NAGOLog.session(f"[auto-backup] skipped game {gid}: ludusavi not found")
             return
 
-        stored_title = (game.get("ludusavi_title") or "").strip()
-        game_for_find = dict(game, ludusavi_title=stored_title)
-
-        find_worker = LudusaviFindWorker(game_for_find)
-
-        def _on_resolved(titles: list) -> None:
-            _cleanup(find_worker)
-            if not titles:
-                _nothing_found("no title resolved")
-                return
-            title = titles[0]
-            bk_worker = LudusaviBackupWorker(game, title,
-                                             backup_root=str(LUDUSAVI_AUTO_BACKUPS))
-
-            def _on_done(summary: dict) -> None:
-                _cleanup(bk_worker)
-                if int(summary.get("fileCount", 0) or 0) < 1:
-                    # ludusavi ran clean but copied nothing. This used to be
-                    # written to the DB as a backup ("0 file(s)") and shown
-                    # as "Saved ✓".
-                    _nothing_found(f"ludusavi found no files for '{title}'")
-                    return
-                _write_auto_backup_db(gid, title, summary)
-                _set_pill("success")
-                _mb = summary.get("totalBytes", 0) / (1024 * 1024)
+        def _on_done(summary: dict) -> None:
+            n = int(summary.get("fileCount", 0) or 0)
+            if n < 1:
+                # Ran clean, copied nothing: no save yet, or the saves moved.
+                _set_pill("nosaves")
                 _NAGOLog.session(
-                    f"[auto-backup] success  game {gid} '{game.get('name','')}'  "
-                    f"title='{title}'  "
-                    f"files={summary.get('fileCount', 0)}  size={_mb:.2f} MB  "
-                    f"path='{str(LUDUSAVI_AUTO_BACKUPS)}'"
-                    + ("  (ludusavi reported some files FAILED)"
-                       if summary.get("anyFailed") else "")
+                    f"[auto-backup] '{title}' found no save files for game {gid}"
                 )
-
-            def _on_bk_failed(msg: str) -> None:
-                _set_pill("failed")
-                _NAGOLog.session(f"[auto-backup] backup failed game {gid}: {msg}")
-                _cleanup(bk_worker)
-
-            bk_worker.done.connect(_on_done)
-            bk_worker.failed.connect(_on_bk_failed)
-            bk_worker.finished.connect(bk_worker.deleteLater)
-            bk_worker.start()
-            self._auto_bk_workers.setdefault(gid, []).append(bk_worker)
-
-        def _on_candidates(titles: list) -> None:
-            _cleanup(find_worker)
-            if not titles:
-                # In the manifest, but no save resolved (not played yet).
-                _nothing_found("no saves resolved")
                 return
-            # Ambiguous title — can't show picker during auto-backup. Stored
-            # manual paths still get the saves out; otherwise it's a failure
-            # the user has to resolve once from the Edit dialog.
-            _NAGOLog.session(f"[auto-backup] ambiguous title for game {gid}: {titles}")
-            if not _run_manual("ambiguous ludusavi title"):
-                _set_pill("failed")
+            import datetime as _dt
+            mb = summary.get("totalBytes", 0) / (1024 * 1024)
+            try:
+                con2 = db_con()
+                con2.execute(
+                    "UPDATE games SET last_auto_backup=?, auto_backup_summary=? WHERE id=?",
+                    (_fmt_stamp_short(_dt.datetime.now()), f"{n} file(s) ({mb:.1f} MB)", gid),
+                )
+                con2.commit()
+                con2.close()
+            except Exception as e:
+                _NAGOLog.session(f"[auto-backup] DB write failed for game {gid}: {e}")
+            _set_pill("success")
+            _NAGOLog.session(
+                f"[auto-backup] success  game {gid} '{game.get('name','')}'  "
+                f"title='{title}'  files={n}  size={mb:.2f} MB  path='{summary.get('root')}'"
+                + ("  (ludusavi reported some files FAILED)"
+                   if summary.get("anyFailed") else "")
+            )
 
-        def _on_find_failed(msg: str) -> None:
-            _cleanup(find_worker)
-            _NAGOLog.session(f"[auto-backup] find failed game {gid}: {msg}")
-            # Genuine manifest-miss → auto-disable Use Ludusavi in the DB so the
-            # next exit skips find entirely and goes straight to manual. Silent:
-            # no dialog can open mid-exit, so the flipped state just shows next
-            # time the backup card is opened. Skipped for exception/timeout
-            # failures (find_miss stays False on those).
-            if getattr(find_worker, "find_miss", False) and int(game.get("use_ludusavi", 1) or 0):
-                try:
-                    con3 = db_con()
-                    con3.execute("UPDATE games SET use_ludusavi=0 WHERE id=?", (gid,))
-                    con3.commit()
-                    con3.close()
-                    _NAGOLog.session(
-                        f"[auto-backup] '{game.get('name','')}' has no ludusavi "
-                        f"manifest entry — auto-disabled Use Ludusavi"
-                    )
-                except Exception as e:
-                    _NAGOLog.session(
-                        f"[auto-backup] use_ludusavi disable failed game {gid}: {e}"
-                    )
-            # This exit's saves still matter: use the manual paths now rather
-            # than waiting for the next exit to pick them up.
-            if not _run_manual("ludusavi find failed"):
-                _set_pill("failed")
+        def _on_failed(msg: str) -> None:
+            _set_pill("failed")
+            _NAGOLog.session(f"[auto-backup] backup failed game {gid}: {msg}")
 
-        find_worker.resolved.connect(_on_resolved)
-        find_worker.candidates.connect(_on_candidates)
-        find_worker.failed.connect(_on_find_failed)
-        find_worker.finished.connect(find_worker.deleteLater)
-        find_worker.start()
-        self._auto_bk_workers.setdefault(gid, []).append(find_worker)
+        run_job(_engine.backup, game, title, "auto",
+                on_done=_on_done, on_failed=_on_failed)
 
     def running_ids(self) -> set:
         """Entries actually up: Popen-tracked ones, plus Steam games once the
@@ -2277,6 +2217,14 @@ class LibraryPage(QWidget):
             game["banner_zoom"] = row[2] if row[2] is not None else 1.0
             game["banner_pos"]  = row[3] if row[3] is not None else 50.0
             game["banner_pos_x"] = row[4] if row[4] is not None else 50.0
+        # Save-backup fields change behind the card's back (the Save backups
+        # tab writes them directly, History restore sets backup_key).
+        fresh = self._entry_row(game["id"]) or {}
+        for k in ("backup_key", "ludusavi_title", "ludusavi_confirmed", "use_ludusavi",
+                  "custom_save_paths", "auto_backup", "last_backup", "backup_summary",
+                  "backup_location", "last_auto_backup", "auto_backup_summary"):
+            if k in fresh:
+                game[k] = fresh[k]
         dlg = GameDialog(self.config, game, self.parent())
         if dlg.exec() == QDialog.DialogCode.Accepted:
             d = dlg.result_data
@@ -2692,53 +2640,38 @@ class LibraryPage(QWidget):
             if not _manual():
                 on_done("none")
 
-        if not int(game.get("use_ludusavi", 1) or 0) or not find_ludusavi():
-            _nothing("ludusavi off or not installed")
+        if not int(game.get("use_ludusavi", 1) or 0) or not _engine.available():
+            _nothing("custom save paths mode, or ludusavi not installed")
             return
-        fw = LudusaviFindWorker(dict(game, ludusavi_title=(game.get("ludusavi_title") or "").strip()))
 
-        def _resolved(titles):
-            if not titles:
-                _nothing("ludusavi resolved no title")
+        def _job(game=game):
+            # The stored match, confirmed or not: the prefix is about to go,
+            # so a likely guess beats no backup. No match yet → find one now.
+            title = (game.get("ludusavi_title") or "").strip()
+            if not title:
+                m = _engine.match(game)
+                if not m.title or not m.files:
+                    return {"fileCount": 0, "title": m.title}
+                title = m.title
+            return _engine.backup(game, title, "manual")
+
+        def _done(r: dict):
+            n = int(r.get("fileCount", 0) or 0)
+            if n < 1:
+                _nothing(f"ludusavi found no files ({r.get('title') or 'no match'})")
                 return
-            bw = LudusaviBackupWorker(game, titles[0], backup_root=str(LUDUSAVI_AUTO_BACKUPS))
+            _NAGOLog.session(f"[history] backed up {name} via ludusavi as "
+                             f"'{r.get('title')}' ({n} files)")
+            on_done("ok")
 
-            def _bk_done(summary):
-                if int(summary.get("fileCount", 0) or 0) < 1:
-                    _nothing(f"ludusavi found no files for '{titles[0]}'")
-                else:
-                    _NAGOLog.session(f"[history] backed up {name} via ludusavi "
-                                     f"({summary.get('fileCount', 0)} files)")
-                    on_done("ok")
-            bw.done.connect(_bk_done)
-            bw.failed.connect(lambda m: (_NAGOLog.session(f"[history] ludusavi backup failed for {name}: {m}"),
-                                         None if _manual() else on_done("failed")))
-            _keep(bw)
-            bw.start()
-
-        fw.resolved.connect(_resolved)
-        def _failed(why: str):
-            # ludusavi knows something here but couldn't back it up: the
+        def _failed(msg: str):
+            # Ludusavi knows something here but couldn't back it up: the
             # stored save paths, or count it as failed so the prefix is kept.
-            _NAGOLog.session(f"[history] {name}: {why}")
+            _NAGOLog.session(f"[history] ludusavi backup failed for {name}: {msg}")
             if not _manual():
                 on_done("failed")
 
-        def _candidates(titles):
-            if not titles:
-                _nothing("in ludusavi's manifest, no saves found")
-            else:
-                _failed(f"ambiguous ludusavi title {titles}")
-
-        def _find_failed(msg):
-            if getattr(fw, "find_miss", False):
-                _nothing("not in ludusavi's manifest")
-            else:
-                _failed(f"ludusavi find failed: {msg}")
-        fw.candidates.connect(_candidates)
-        fw.failed.connect(_find_failed)
-        _keep(fw)
-        fw.start()
+        run_job(_job, on_done=_done, on_failed=_failed)
 
     def _toggle_hide_game(self, game: dict):
         """Toggle the hidden flag for a game, then remove its card from the current view."""

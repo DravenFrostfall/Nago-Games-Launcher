@@ -40,7 +40,8 @@ from .prefix import (
 from .keepawake import _ControllerKeepAwake
 from .removal import (
     _archive_store_key, _containing_prefix, history_cats_to_game,
-    history_find_library_match, history_icon_to_game, restore_from_history,
+    history_find_library_match, history_icon_to_game, history_saves_to_game,
+    restore_from_history,
 )
 from .art_workers import _prune_thumb_cache
 from .cards import _CatDropContainer, _RunDot, _RunDotPlacer, DraggableCategoryButton
@@ -1360,6 +1361,13 @@ class MainWindow(QMainWindow):
                                 (float(h["rating"]), dup["id"]))
                     sets["rating"] = float(h["rating"])
                 _dcats = history_cats_to_game(con, h, dup["id"])
+                history_saves_to_game(con, h, dup["id"])
+                _sv = ("backup_key", "ludusavi_title", "ludusavi_confirmed",
+                       "use_ludusavi", "custom_save_paths")
+                _svr = con.execute(f"SELECT {', '.join(_sv)} FROM games WHERE id=?",
+                                   (dup["id"],)).fetchone()
+                if _svr:
+                    sets.update(zip(_sv, _svr))
                 con.execute("DELETE FROM history WHERE id=?", (hid,))
                 con.commit()
                 con.close()
@@ -1411,6 +1419,7 @@ class MainWindow(QMainWindow):
             if float(h.get("rating") or 0):
                 con.execute("UPDATE games SET rating=? WHERE id=?", (float(h["rating"]), new_id))
             _ncats = history_cats_to_game(con, h, new_id)
+            history_saves_to_game(con, h, new_id)
             con.execute("DELETE FROM history WHERE id=?", (hid,))
             con.commit()
             cur = con.execute("SELECT * FROM games WHERE id=?", (new_id,))

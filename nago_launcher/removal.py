@@ -139,7 +139,8 @@ def _runtime_family(game_type: str) -> str:
 _HISTORY_COLS = ("name", "game_type", "exe_path", "install_dir", "store_key",
                  "umu_store", "gog_id", "store_url", "launch_args", "env_vars",
                  "playtime_minutes", "last_session_minutes", "last_played",
-                 "rating", "categories")
+                 "rating", "categories", "backup_key", "ludusavi_title",
+                 "ludusavi_confirmed", "use_ludusavi", "custom_save_paths")
 
 
 def _real(p) -> str:
@@ -303,8 +304,8 @@ def _shader_cache_target(game: dict) -> "Path | None":
 
 
 def _game_backup_dirs(game: dict, others: "list | None" = None) -> list:
-    """Save backups NAGO made for this game (ludusavi manual and auto, raw
-    copies), skipping any folder another entry's name or title maps to."""
+    """Save backups NAGO made for this game (its own per-game folder, the old
+    shared ludusavi manual and auto folders, raw copies), skipping any folder another entry's name or title maps to."""
     title = (game.get("ludusavi_title") or game.get("name") or "").strip()
     name = (game.get("name") or "").strip()
     cands = []
@@ -324,6 +325,12 @@ def _game_backup_dirs(game: dict, others: "list | None" = None) -> list:
             if v:
                 taken.add(_ludusavi_sanitize_title(v))
     out, seen = [], set()
+    # The rewrite's per-game folder (backup_engine.backup_root): this game's
+    # alone, so no name clash to check.
+    own = NAGO_SAVE_BACKUPS / "games" / str(game.get("backup_key") or game.get("id") or "")
+    if (game.get("backup_key") or game.get("id")) and own.is_dir() and not own.is_symlink():
+        out.append(own)
+        seen.add(str(own))
     for c in cands:
         base = c.name[:-4] if c.name.endswith(".old") else (
             c.name[:-8] if c.name.endswith(".staging") else c.name)
@@ -663,6 +670,13 @@ def _history_shell(game: dict) -> dict:
         "last_played": game.get("last_played") or "",
         "rating": float(game.get("rating") or 0),
         "categories": "",
+        # Save backups: the folder key (so a re-add finds its old backups)
+        # and the save setup, so the match needn't be found and OK'd again.
+        "backup_key": str(game.get("backup_key") or game.get("id") or ""),
+        "ludusavi_title": (game.get("ludusavi_title") or "").strip(),
+        "ludusavi_confirmed": int(game.get("ludusavi_confirmed") or 0),
+        "use_ludusavi": int(game.get("use_ludusavi", 1) if game.get("use_ludusavi") is not None else 1),
+        "custom_save_paths": game.get("custom_save_paths") or "",
     }
 
 
@@ -721,6 +735,29 @@ def _history_match_sql(shell: dict) -> "tuple[str, tuple] | None":
     if exe:
         return ("exe_path=? AND game_type!='steam'", (exe,))
     return None
+
+
+def history_saves_to_game(con, h: dict, gid: int) -> None:
+    """Give a game back from History its save backups: the old folder key
+    when the game has no backups of its own yet, and the save setup (match,
+    mode, custom paths) when it has none of its own."""
+    key = str(h.get("backup_key") or "").strip()
+    row = con.execute("SELECT backup_key, ludusavi_title, custom_save_paths "
+                      "FROM games WHERE id=?", (gid,)).fetchone()
+    if row is None:
+        return
+    cur_key, cur_title, cur_paths = row
+    own = NAGO_SAVE_BACKUPS / "games" / str(cur_key or gid)
+    if key and key != str(gid) and not cur_key and not own.exists():
+        con.execute("UPDATE games SET backup_key=? WHERE id=?", (key, gid))
+    if not (cur_title or "").strip() and not (cur_paths or "").strip() and (
+            (h.get("ludusavi_title") or "").strip() or (h.get("custom_save_paths") or "").strip()):
+        con.execute("UPDATE games SET ludusavi_title=?, ludusavi_confirmed=?, "
+                    "use_ludusavi=?, custom_save_paths=? WHERE id=?",
+                    ((h.get("ludusavi_title") or "").strip(),
+                     int(h.get("ludusavi_confirmed") or 0),
+                     int(h.get("use_ludusavi") if h.get("use_ludusavi") is not None else 1),
+                     h.get("custom_save_paths") or "", gid))
 
 
 def history_add(game: dict) -> int:
@@ -935,6 +972,7 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
         con.execute("UPDATE games SET rating=? WHERE id=? AND COALESCE(rating, 0)=0",
                     (float(h["rating"]), new_id))
     history_cats_to_game(con, h, new_id)
+    history_saves_to_game(con, h, new_id)
     con.execute("DELETE FROM history WHERE id=?", (h["id"],))
     con.commit()
     return {"archived_type": h.get("game_type") or "", "category_names": "",
