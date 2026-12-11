@@ -1442,7 +1442,16 @@ class GameCard(QFrame):
         _manual_ok = bool(_manual_bk and _manual_bk.is_dir() and (_manual_bk / "mapping.yaml").exists())
         _auto_ok   = bool(_auto_bk   and _auto_bk.is_dir()   and (_auto_bk   / "mapping.yaml").exists())
         _raw_ok    = bool(_raw_bk    and _raw_bk.is_dir()    and any(_raw_bk.iterdir()))
-        if _raw_ok and (_manual_ok or _auto_ok):
+        # The rewrite's own folder: games/<backup_key or id>/{manual,auto}.
+        _key = str(self.game.get("backup_key") or self.game.get("id") or "")
+        _own_bk = NAGO_SAVE_BACKUPS / "games" / _key if _key else None
+        _own_ok = bool(_own_bk and _own_bk.is_dir()
+                       and any(_own_bk.glob("*/*/mapping.yaml")))
+        if _own_ok and (_raw_ok or _manual_ok or _auto_ok):
+            _bk_folder = NAGO_SAVE_BACKUPS         # old and new — open gamesaves root
+        elif _own_ok:
+            _bk_folder = _own_bk
+        elif _raw_ok and (_manual_ok or _auto_ok):
             _bk_folder = NAGO_SAVE_BACKUPS         # spread across roots — open gamesaves root
         elif _manual_ok and _auto_ok:
             _bk_folder = LUDUSAVI_BACKUPS          # both present — open root so both visible

@@ -9,25 +9,9 @@ from .prefix import derive_prefix_path
 
 
 #
-# Architecture
-# ============
-# Every backup/restore goes through two sequential phases:
-#
-#   Phase 1 — FIND (LudusaviFindWorker)
-#     Resolves the game to a canonical Ludusavi manifest title. Resolution order
-#     exactly mirrors ludusavi's own precedence:
-#       Steam ID  →  GOG ID  →  Lutris ID  →  exact name  →  normalized/fuzzy
-#     Shortcut: if `ludusavi_title` is cached in the DB, find + verify are
-#     skipped entirely (stored-title shortcut). The shortcut self-heals: a
-#     preview runs first to confirm the title still resolves saves; if it
-#     doesn't, the cache is cleared and the full resolution runs again.
-#     For RenPy games not in the manifest, the NAGO game title is used directly
-#     as the customGames key — no manifest resolution needed.
-#
-#   Phase 2 — BACKUP or RESTORE (LudusaviBackupWorker / LudusaviRestoreWorker)
-#     Writes a per-game config.yaml (roots appropriate to the game type), then
-#     runs `backup --api --force <title>` or `restore --api --force <title>`.
-#     The title comes from Phase 1 or from the DB shortcut.
+# These helpers feed backup_engine, which runs every Ludusavi call (matching,
+# backup, restore, listing). The match is stored once per game in
+# `ludusavi_title` and confirmed by the user (`ludusavi_confirmed`).
 #
 # Root strategy by game type
 # ==========================
@@ -53,12 +37,6 @@ from .prefix import derive_prefix_path
 #              with glob paths pointing at ~/.renpy/<SaveDir>/ so saves are
 #              backed up even when the game is not in the community manifest.
 #
-# The DB column `ludusavi_title` caches the resolved manifest title. It is the
-# backbone of the stored-title shortcut in LudusaviFindWorker: when set, find +
-# verify are skipped (after one self-heal preview confirms it still resolves
-# saves). Written by the manual picker (trilogy disambiguation) and auto-cached
-# after a clean single-title backup. Self-healing: cleared automatically if it
-# ever stops resolving saves.
 #
 def _ludusavi_steam_root() -> str:
     """Return the main Steam install dir (contains steamapps + userdata), or ''.

@@ -1112,8 +1112,7 @@ class LudusaviManifestUpdateWorker(_NAGOThread):
     update: the binary is the program, the manifest is its data, and they
     update on entirely different cadences and sources.
 
-    Runs `ludusavi manifest update`. Uses the bare binary + config (NOT
-    _ludusavi_base_cmd, whose --no-manifest-update would suppress the update).
+    Runs `ludusavi manifest update` with the bare binary + config.
     We read only the exit code, so no --api/JSON is needed (and --api is a
     global flag that must precede the subcommand, not follow it).
     Ludusavi throttles the actual download to once per 24h internally and uses

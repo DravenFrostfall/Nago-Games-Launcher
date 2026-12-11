@@ -23,7 +23,6 @@ from PyQt6.QtWidgets import (
 
 from .common import (
     _fmt_stamp, _fmt_stamp_short, _human_size, _pil_image, _util, _utils, ART_PATH,
-    LUDUSAVI_AUTO_BACKUPS, LUDUSAVI_BIN, LUDUSAVI_MANUAL_BACKUPS,
     NAGO_MANUAL_BACKUPS, PREFIXES_PATH, UTIL_NOUN, UTIL_NOUN_PLURAL,
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
@@ -57,8 +56,7 @@ from .tools import (
     build_umu_env, find_ludusavi, find_winetricks,
 )
 from .saves import (
-    _detect_renpy, _find_install_dir, _find_renpy_save_dir_candidates,
-    resolve_steam_prefix,
+    _find_install_dir, resolve_steam_prefix,
 )
 from .upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
 from .optiscaler import (
@@ -68,10 +66,8 @@ from .optiscaler import (
     parse_opti_setting,
 )
 from .saves_ui import (
-    _ludusavi_sanitize_title, _renpy_store_save_dir, _SAVE_LIST_CACHE,
-    _SaveListDelegate, _WholeRowsBox, LudusaviBackupsListWorker,
-    LudusaviBackupWorker, LudusaviFindWorker, LudusaviRestorePreviewWorker,
-    LudusaviRestoreWorker, ManualBackupWorker, ManualPathsDialog,
+    _ludusavi_sanitize_title, _SAVE_LIST_CACHE,
+    _SaveListDelegate, _WholeRowsBox, ManualBackupWorker, ManualPathsDialog,
     ManualRestoreWorker, RestoreVersionPickerDialog, SaveListView, SaveListWorker,
     _save_list_group,
 )
@@ -4039,18 +4035,6 @@ class GameDialog(_NAGODialog):
         title_row.addWidget(self._bk_lud_pill)
         v.addLayout(title_row)
 
-        # Count cache for the backup card: root-path str -> version count. Filled
-        # async by _bk_kick_count (via `backups --api`, the authoritative source)
-        # and invalidated after a backup, so the card doesn't spawn a ludusavi
-        # subprocess on every refresh.
-        self._bk_counts: dict = {}
-        # Full version lists from the same `backups --api` call that feeds the
-        # count label, keyed (title, root). The restore flow reuses these
-        # instead of issuing an identical query seconds later. Cleared wherever
-        # _bk_counts is cleared, so they never outlive their validity.
-        self._bk_versions: dict = {}
-        self._bk_count_workers: dict = {}
-
         # Manual / on-exit backup state as two stat tiles. Deliberately the same
         # two QLabel objects as before (_bk_manual_lbl / _bk_auto_lbl) so
         # _bk_flash, _bk_show_status and _refresh_backup_card keep writing to
@@ -4117,7 +4101,6 @@ class GameDialog(_NAGODialog):
         self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
         v.addWidget(self._bk_state_stack)
 
-        # Title-match picker (hidden until needed)
         gt = (self.game.get("game_type") or "").strip()
         if gt in ("proton", "gog"):
             _bk_tip = tips.BK_FILES_ONLY
@@ -4259,26 +4242,6 @@ class GameDialog(_NAGODialog):
         btn_row.addWidget(self._bk_auto_cb, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(btn_row)
 
-        # Title-match picker (hidden until needed)
-        self._bk_match_row = QWidget()
-        mr = QHBoxLayout(self._bk_match_row)
-        mr.setContentsMargins(0, 0, 0, 0)
-        mr.setSpacing(8)
-        _ml = QLabel("Match:")
-        _ml.setObjectName("fieldHintSm")
-        mr.addWidget(_ml)
-        self._bk_match_combo = NAGOComboBox()
-        self._bk_match_combo.setMinimumWidth(220)
-        mr.addWidget(self._bk_match_combo, 1)
-        self._bk_match_use = QPushButton("  Use")
-        self._bk_match_use.setIcon(ph_icon("check", 18))
-        self._bk_match_use.setIconSize(QSize(18, 18))
-        self._bk_match_use.setObjectName("secondary")
-        self._bk_match_use.clicked.connect(self._on_match_chosen)
-        mr.addWidget(self._bk_match_use)
-        v.addWidget(self._bk_match_row)
-        self._bk_match_row.hide()
-
         # ── Save locations ────────────────────────────────────────────────
         # Fills the rest of the card. Built empty; the first scan runs when
         # the tab is first shown (_bk_list_ensure), not when the dialog opens.
@@ -4317,7 +4280,6 @@ class GameDialog(_NAGODialog):
         if self._entity == "tool":
             frame.setVisible(False)
 
-        self._bk_worker = None
         self._refresh_backup_card()
         # A QStackedWidget sizes to its TALLEST page, so one long word-wrapped
         # status message would permanently inflate the slot (measured 59 -> 80)
@@ -4744,38 +4706,6 @@ class GameDialog(_NAGODialog):
             return f"{mb / 1024:.1f} GB"
         return f"{mb:.1f} MB"
 
-    def _bk_kick_count(self, title: str, root):
-        """Fetch the version count for one backup root (async, cached).
-
-        Queries `backups --api` once per root and stores the count in
-        self._bk_counts, then re-renders the card. Skips if the count is already
-        known or a query for that root is in flight, so refreshes don't spawn a
-        subprocess each time. Invalidated (key deleted) after a backup."""
-        if not title or not find_ludusavi():
-            return
-        key = str(root)
-        if key in self._bk_counts:
-            return
-        if self._bk_count_workers.get(key) is not None:
-            return
-        w = LudusaviBackupsListWorker(title, key)
-        self._bk_count_workers[key] = w
-
-        def _done(versions, key=key, title=title):
-            self._bk_counts[key] = len(versions)
-            self._bk_versions[(title, key)] = list(versions)
-            self._bk_count_workers[key] = None
-            self._refresh_backup_card()
-
-        def _fail(_m, key=key):
-            # Leave uncached so a later refresh retries; don't render a count.
-            self._bk_count_workers[key] = None
-
-        w.listed.connect(_done)
-        w.failed.connect(_fail)
-        w.finished.connect(w.deleteLater)
-        w.start()
-
     def _bk_show_status(self, msg: str):
         """Show busy/prompt status in the tiles' slot. Hiding the whole tiles
         row (rather than the two labels inside it) is what keeps the card from
@@ -4901,200 +4831,6 @@ class GameDialog(_NAGODialog):
         else:
             self._bk_flash(f"Backed up — {summary}", ok=True)
 
-    def _on_find_resolved_for_backup(self, titles: list):
-        # The find worker hands us a LIST of verified-backable titles. Usually
-        # one; occasionally several (same game, multiple manifest entries that
-        # each resolve real saves — e.g. base + a special edition with distinct
-        # save folders). Back them all up sequentially via a queue.
-        if not titles:
-            self._on_find_candidates([])
-            return
-        # Capture whether this was an unambiguous single-title resolution, so
-        # _finish_backup_batch knows it may cache the title after a clean backup.
-        # Read it now — the worker is deleteLater'd once it finishes.
-        self._bk_autocache = bool(getattr(self._bk_find, "autocacheable", False))
-        self._bk_queue = list(titles)
-        self._bk_results = []   # accumulates per-title summaries
-        self._backup_next_in_queue()
-
-    def _backup_next_in_queue(self):
-        if not self._bk_queue:
-            self._finish_backup_batch()
-            return
-        title = self._bk_queue.pop(0)
-        self._bk_current_title = title
-        n_done = len(self._bk_results) + 1
-        self._bk_set_busy(True, f"Backing up ({n_done})...")
-        self._bk_worker = LudusaviBackupWorker(self.game, title)
-        self._bk_worker.progress.connect(lambda m: self._bk_show_status(m))
-        self._bk_worker.done.connect(self._on_backup_one_done)
-        self._bk_worker.failed.connect(self._on_backup_failed)
-        self._bk_worker.finished.connect(self._bk_worker.deleteLater)
-        self._bk_worker.start()
-
-    def _on_backup_one_done(self, summary: dict):
-        # Record this title's result and move to the next in the queue.
-        summary = dict(summary)
-        summary.setdefault("resolvedTitle", self._bk_current_title)
-        self._bk_results.append(summary)
-        self._backup_next_in_queue()
-
-    def _finish_backup_batch(self):
-        import datetime as _dt
-        results = getattr(self, "_bk_results", [])
-        # Keep only titles that actually backed up files.
-        good = [r for r in results
-                if r.get("processedGames", 0) >= 1 and r.get("fileCount", 0) >= 1]
-        if not good:
-            _NAGOLog.session(
-                f"[ludusavi][backup] no saves found for '{self.game.get('name', '')}'  "
-                f"titles tried: {[r.get('resolvedTitle', '') for r in results]}"
-            )
-            if self._bk_no_saves_ok():
-                self._trigger_manual_backup()
-            return
-        stamp = _fmt_stamp_short(_dt.datetime.now())
-        # Persist the primary (first/largest) title as the diagnostic record.
-        primary = max(good, key=lambda r: r.get("totalBytes", 0))
-        resolved = primary.get("resolvedTitle", "")
-        # Auto-cache the resolved title so future backups can use the stored-title
-        # shortcut (skip find+verify entirely). Only when BOTH:
-        #   • the find step resolved a single title unambiguously (autocacheable), and
-        #   • exactly one title actually backed up files (no sibling ambiguity).
-        # The manual picker path sets ludusavi_title itself, so we never overwrite
-        # a user-confirmed title here. The shortcut self-heals on the next backup
-        # if this cached title ever stops resolving saves.
-        _cache_title = None
-        if getattr(self, "_bk_autocache", False) and len(good) == 1 and resolved:
-            _cache_title = resolved
-        total_files = sum(r.get("fileCount", 0) for r in good)
-        total_mb = sum(r.get("totalBytes", 0) for r in good) / (1024 * 1024)
-        if len(good) == 1:
-            _summary = f"{total_files} file(s) ({total_mb:.1f} MB)"
-        else:
-            _summary = f"{len(good)} titles, {total_files} file(s) ({total_mb:.1f} MB)"
-        self._bk_db_write(last_backup=stamp, backup_location="",
-                          title=_cache_title, backup_summary=_summary)
-        _bk_root = getattr(self._bk_worker, "_backup_root", "") if self._bk_worker else ""
-        _NAGOLog.session(
-            f"[ludusavi][backup] success  game='{self.game.get('name', '')}'  "
-            f"title='{primary.get('resolvedTitle', '')}'  "
-            f"files={total_files}  size={total_mb:.2f} MB  "
-            f"path='{_bk_root or '(default)'}'"
-        )
-        if _cache_title:
-            _NAGOLog.session(f"[ludusavi][backup] cached title for shortcut: '{_cache_title}'")
-        # A new backup changes the version count — drop the cache so the refresh
-        # below re-queries it.
-        self._bk_counts.clear()
-        self._bk_versions.clear()
-        self._refresh_backup_card()
-        if any(r.get("anyFailed") for r in good):
-            # ludusavi copied what it could but reported failures (unreadable
-            # file, permissions). That used to be shown as a clean success.
-            _NAGOLog.session(
-                f"[ludusavi][backup] '{self.game.get('name', '')}': ludusavi "
-                f"reported some files failed"
-            )
-            self._bk_flash(f"Backed up, some files failed — {_summary}", ok=False)
-        else:
-            self._bk_flash(f"Backed up — {_summary}", ok=True)
-
-    def _on_find_candidates(self, titles: list):
-        if not titles:
-            # Found in the ludusavi database (a miss goes to _on_find_failed),
-            # but none of its titles resolved a save on disk.
-            _NAGOLog.session(
-                f"[backup] '{self.game.get('name','')}' is in the ludusavi DB "
-                f"but no saves were found on disk"
-            )
-            self._bk_set_busy(False)
-            if self._bk_no_saves_ok():
-                self._trigger_manual_backup()
-            return
-        self._bk_match_combo.clear()
-        for t in titles:
-            self._bk_match_combo.addItem(t, userData=t)
-        self._bk_show_status("Pick the matching title:")
-        self._bk_match_row.show()
-        self._bk_backup_btn.setEnabled(True)
-        self._bk_restore_btn.setEnabled(False)
-
-    def _show_renpy_dir_picker(self, candidates: list) -> None:
-        """Show the match combo pre-loaded with ~/.renpy/ folder candidates."""
-        self._renpy_pick_mode = True
-        self._bk_match_combo.clear()
-        self._bk_match_combo.setEditable(False)
-        for c in candidates:
-            self._bk_match_combo.addItem(c, userData=c)
-        self._bk_show_status("Multiple save folders found — pick the right one:")
-        self._bk_match_row.show()
-        self._bk_set_busy(False)
-
-    def _on_match_chosen(self):
-        # ── RenPy folder picker ───────────────────────────────────────────
-        if getattr(self, "_renpy_pick_mode", False):
-            self._renpy_pick_mode = False
-            folder = (self._bk_match_combo.currentData()
-                      or self._bk_match_combo.currentText() or "").strip()
-            if not folder:
-                return
-            self._bk_match_row.hide()
-            gid = self.game.get("id")
-            if gid:
-                _renpy_store_save_dir(gid, folder)
-            self.game = dict(self.game, renpy_save_dir=folder)
-            # Re-trigger the original action with the resolved dir.
-            action = getattr(self, "_bk_pending_action", "backup")
-            if action == "restore":
-                self._on_restore()
-            else:
-                self._on_backup_now()
-            return
-        # ── Ludusavi title picker (existing behaviour) ────────────────────
-        title = (self._bk_match_combo.currentData()
-                 or self._bk_match_combo.currentText() or "").strip()
-        if not title or title.startswith("(no match"):
-            return
-        self._bk_match_row.hide()
-        # Persist the confirmed title so future backups skip find entirely.
-        # This is the fix for trilogy false-positives: once the user confirms
-        # "The Shell Part II: Purgatorio", NAGO never fuzzy-matches siblings again.
-        self._bk_db_write(title=title)
-        action = getattr(self, "_bk_pending_action", "backup")
-        if action == "restore":
-            self._start_restore(title)
-        else:
-            # Manual pick → single-title backup via the queue path.
-            self._bk_queue = [title]
-            self._bk_results = []
-            self._backup_next_in_queue()
-
-    def _on_find_failed(self, msg: str):
-        _NAGOLog.session(
-            f"[ludusavi][find] failed for '{self.game.get('name', '')}'  reason: {msg}"
-            f" — falling back to manual backup"
-        )
-        # Genuine manifest-miss (case #1): ludusavi has no entry for this game,
-        # so it can never resolve saves no matter how many times we run. Auto-
-        # disable the per-game "Use Ludusavi" toggle once — visible checkbox
-        # flip + immediate DB write — so future manual clicks AND auto-exit
-        # backups skip the wasted find and go straight to manual. NOT done for
-        # exception/timeout failures: find_miss stays False on those, so a
-        # transient ludusavi error never flips the toggle.
-        if (getattr(self._bk_find, "find_miss", False)
-                and hasattr(self, "_bk_use_ludusavi_cb")
-                and self._bk_use_ludusavi_cb.isChecked()):
-            self._bk_use_ludusavi_cb.setChecked(False)
-            self.game = dict(self.game, use_ludusavi=0)
-            self._bk_db_write(use_ludusavi=0)
-            _NAGOLog.session(
-                f"[backup] '{self.game.get('name','')}' has no ludusavi manifest "
-                f"entry — auto-disabled Use Ludusavi (switched to manual)"
-            )
-        self._bk_set_busy(False)
-        self._trigger_manual_backup()
-
     # ── Manual raw-copy backup ────────────────────────────────────────────────
 
     def _load_custom_paths(self) -> list:
@@ -5136,29 +4872,6 @@ class GameDialog(_NAGODialog):
             except Exception as e:
                 _NAGOLog.session(f"[manual-backup] failed to save custom paths: {e}")
         self.game = dict(self.game, custom_save_paths=payload)
-
-    def _bk_no_saves_ok(self) -> bool:
-        """The game is in the ludusavi database but none of its saves are on
-        disk — say so before falling back to the manual paths, instead of
-        quietly copying whatever they hold (an emptied folder, after saves
-        were deleted). True = go on with the manual backup."""
-        _s = max(0.0, time.monotonic() - getattr(self, "_bk_t0", time.monotonic()))
-        _took = (f"{_s:.1f} s" if _s < 10 else f"{int(_s)} s" if _s < 60
-                 else f"{int(_s // 60)} min {int(_s % 60)} s")
-        _name = (self.game.get("name") or "").strip() or "This game"
-        _NAGOLog.session(f"[backup] '{_name}': in the ludusavi DB ({_took}), "
-                         "no saves on disk — asking before a manual backup")
-        dlg = NAGOMessageBox(
-            "warning", "No saves found",
-            f"{_name} was found in the Ludusavi database in {_took}, "
-            "but no saves were found on disk.",
-            self, buttons=("Back up manually", "Cancel"), default_button="Cancel")
-        dlg.exec()
-        if dlg.result_label() == "Back up manually":
-            return True
-        self._bk_set_busy(False)
-        self._refresh_backup_card()
-        return False
 
     def _trigger_manual_backup(self):
         """Entry point for manual raw-copy fallback.
@@ -5385,7 +5098,8 @@ class GameDialog(_NAGODialog):
             base = "Manual" if v["kind"] == "manual" else "On exit"
             labels[v["root"]] = f"{base} (old)" if v["legacy"] else base
         dlg = RestoreVersionPickerDialog(self, self.game.get("name", ""), title, vs,
-                                         overwrite_count=overwrite, root_labels=labels)
+                                         overwrite_count=overwrite, root_labels=labels,
+                                         game=self.game)
         ok = dlg.exec() == QDialog.DialogCode.Accepted
         if dlg.deleted_any:
             self._bk_forget_versions()
@@ -5413,216 +5127,6 @@ class GameDialog(_NAGODialog):
             self._bk_flash(f"Restored {n} file(s), some failed", ok=False)
         else:
             self._bk_flash(f"Restored {n} file(s) ({mb:.1f} MB)", ok=True)
-
-    def _on_find_resolved_for_restore(self, titles: list):
-        # Restore every verified title (mirrors backup). Sequential queue.
-        if not titles:
-            self._on_find_candidates([])
-            return
-        self._rs_queue = list(titles)
-        self._rs_results = []
-        self._restore_next_in_queue()
-
-    def _restore_next_in_queue(self):
-        if not self._rs_queue:
-            self._finish_restore_batch()
-            return
-        title = self._rs_queue.pop(0)
-        self._rs_current_title = title
-        # Query this title's versioned backups in the chosen root FIRST. With 2+
-        # versions we show the picker; with 0/1 we restore latest as before.
-        # The list call may fail (e.g. `backups --path` unsupported) → degrade
-        # to the prior latest-restore behavior, never a broken picker.
-        # Every backup folder that has this title (manual and/or auto), one
-        # after the other, into one list tagged with its folder.
-        self._rs_list_roots = list(getattr(self, "_bk_restore_roots", None)
-                                   or [getattr(self, "_bk_restore_root", "")])
-        self._rs_list_acc = []
-        self._rs_list_next()
-
-    def _rs_list_next(self):
-        title = getattr(self, "_rs_current_title", "")
-        if not self._rs_list_roots:
-            vs = sorted(self._rs_list_acc,
-                        key=lambda v: v["when"].timestamp() if v.get("when") else 0.0,
-                        reverse=True)
-            self._on_restore_versions_listed(vs)
-            return
-        root = self._rs_list_roots.pop(0)
-
-        def _got(versions, root=root):
-            self._rs_list_acc += [dict(v, root=root) for v in versions]
-            self._rs_list_next()
-        # The backup card already ran this exact query to render its count
-        # label. Reuse that result rather than spawning an identical ~600ms
-        # subprocess. Cache is cleared on every backup or delete, so a stale
-        # list can't survive a change to the backup set.
-        _cached = getattr(self, "_bk_versions", {}).get((title, root))
-        if _cached is not None:
-            _got(list(_cached))
-            return
-        self._bk_set_busy(True)   # quiet: opening the backups window isn't news
-        self._rs_list_worker = LudusaviBackupsListWorker(title, root)
-        self._rs_list_worker.listed.connect(_got)
-        self._rs_list_worker.failed.connect(lambda _m: _got([]))
-        self._rs_list_worker.finished.connect(self._rs_list_worker.deleteLater)
-        self._rs_list_worker.start()
-
-    def _on_restore_versions_listed(self, versions: list):
-        # Probe what this restore would actually overwrite before deciding
-        # whether to ask anything. The confirm used to fire unconditionally,
-        # which is simply false in the common post-reinstall case (fresh prefix,
-        # no save files, nothing to clobber). Async — it shells out to ludusavi.
-        # Probes with the default backup: whether a target file EXISTS is
-        # version-independent, which is what the warning is about.
-        self._rs_versions = list(versions)
-        title = getattr(self, "_rs_current_title", "")
-        if not title:
-            self._restore_next_in_queue()
-            return
-        self._bk_set_busy(True)
-        self._rs_probe_worker = LudusaviRestorePreviewWorker(
-            self.game, title, restore_root=getattr(self, "_bk_restore_root", "")
-        )
-        self._rs_probe_worker.probed.connect(self._on_restore_probed)
-        self._rs_probe_worker.finished.connect(self._rs_probe_worker.deleteLater)
-        self._rs_probe_worker.start()
-
-    def _on_restore_probed(self, n_overwrite: int, n_total: int, ctx: dict = None):
-        """Gate the restore confirm on the overwrite probe.
-
-        n_overwrite < 0 → inconclusive (no preview / ludusavi error): ask
-        exactly as before. 0 with files resolved → nothing gets clobbered, so
-        no dialog at all. > 0 → ask, with the real count instead of a blanket
-        warning."""
-        # Stash the probe's plan so _rs_proceed can hand it to the restore
-        # worker instead of paying for an identical preview a second time.
-        self._rs_probe_ctx = dict(ctx) if ctx else {}
-        versions = getattr(self, "_rs_versions", [])
-        title    = getattr(self, "_rs_current_title", "")
-        if versions:
-            # Always the backups window, one backup or many: restoring from
-            # it is the confirm, and it can be opened just to look or delete.
-            _probe_root = getattr(self, "_bk_restore_root", "")
-            dlg = RestoreVersionPickerDialog(
-                self, self.game.get("name", ""), title, versions,
-                overwrite_count=n_overwrite,
-                root_labels={str(LUDUSAVI_MANUAL_BACKUPS): "Manual",
-                             str(LUDUSAVI_AUTO_BACKUPS): "Auto"},
-            )
-            _ok = dlg.exec() == QDialog.DialogCode.Accepted
-            if dlg.deleted_any:
-                self._bk_versions = {}
-                self._bk_list_key = None
-                self._refresh_backup_card()
-            if not _ok:
-                # Closed — skip this title and continue the batch.
-                self._restore_next_in_queue()
-                return
-            root, backup_id = dlg.chosen()
-            self._bk_restore_root = root
-            # The probe's plan and "latest" only hold for its own folder.
-            self._rs_versions = [v for v in versions if v.get("root") == root]
-            if root != _probe_root:
-                self._rs_probe_ctx = {}
-            self._rs_proceed(backup_id)
-            return
-        # The list couldn't be read → no window. This is the ONLY place the
-        # overwrite is confirmed for that case. Restores the latest.
-        if n_overwrite == 0:
-            # Probe resolved files and none of them exist at the target — there
-            # is nothing to warn about, so don't interrupt.
-            self._rs_proceed("")
-            return
-        if not getattr(self, "_rs_source_confirmed", False):
-            if n_overwrite > 0:
-                _msg = (f"Restore \"{self.game.get('name', '')}\" saves?\n\n"
-                        f"This replaces {n_overwrite} existing save file(s).")
-            else:
-                _msg = (f"Restore \"{self.game.get('name', '')}\" saves?\n\n"
-                        f"This overwrites current save files.")
-            if NAGOMessageBox.question(
-                self, "Restore Saves", _msg
-            ) != QMessageBox.StandardButton.Yes:
-                self._restore_next_in_queue()   # declined — skip this title
-                return
-            # Don't re-ask for later titles in the same batch.
-            self._rs_source_confirmed = True
-        self._rs_proceed("")
-
-    def _rs_proceed(self, backup_id: str):
-        title = getattr(self, "_rs_current_title", "")
-        if not title:
-            self._restore_next_in_queue()
-            return
-        if self._restore_blocked_by_running():
-            self._rs_queue = []
-            self._finish_restore_batch()
-            return
-        n_done = len(self._rs_results) + 1
-        self._bk_set_busy(True, f"Restoring ({n_done})...")
-        # Only hand the cached plan over for the version the probe actually
-        # looked at (it probes the default/latest). Picking a different version
-        # invalidates it, so the worker re-probes.
-        _ctx = getattr(self, "_rs_probe_ctx", {}) or {}
-        if backup_id and _ctx.get("backup_id", "") != backup_id:
-            # The probe ran with no --backup, i.e. against the latest. When the
-            # version picked IS the latest, that plan describes this exact
-            # restore, so relabel it rather than paying for an identical probe.
-            # Versions arrive newest-first from LudusaviBackupsListWorker.
-            _versions = getattr(self, "_rs_versions", []) or []
-            _latest = ""
-            if _versions and isinstance(_versions[0], dict):
-                _latest = str(_versions[0].get("name") or "")
-            if _latest and backup_id == _latest:
-                _ctx = dict(_ctx, backup_id=backup_id)
-            else:
-                _ctx = {}
-        self._bk_worker = LudusaviRestoreWorker(
-            self.game, title,
-            restore_root=getattr(self, "_bk_restore_root", ""),
-            backup_id=backup_id,
-            probe_ctx=_ctx,
-        )
-        self._bk_worker.progress.connect(lambda m: self._bk_show_status(m))
-        self._bk_worker.done.connect(self._on_restore_one_done)
-        self._bk_worker.failed.connect(self._on_restore_failed)
-        self._bk_worker.finished.connect(self._bk_worker.deleteLater)
-        self._bk_worker.start()
-
-    def _on_restore_one_done(self, summary: dict):
-        self._rs_results.append(dict(summary))
-        self._restore_next_in_queue()
-
-    def _start_restore(self, title: str):
-        # Manual-pick path → single-title restore via the queue.
-        self._rs_queue = [title]
-        self._rs_results = []
-        self._restore_next_in_queue()
-
-    def _finish_restore_batch(self):
-        results = getattr(self, "_rs_results", [])
-        _SAVE_LIST_CACHE.pop(self.game.get("id"), None)   # files changed, key didn't
-        self._bk_list_key = None
-        self._refresh_backup_card()
-        if not results:
-            # No restore actually ran — every resolved title was cancelled at the
-            # picker or the confirm. Cancelling isn't a failure, so no red flash.
-            return
-        good = [r for r in results if r.get("processedGames", 0) >= 1]
-        if not good:
-            self._bk_flash("Nothing restored — no backup data found", ok=False)
-            return
-        total_mb = sum(r.get("totalBytes", 0) for r in good) / (1024 * 1024)
-        total_files = sum(r.get("fileCount", 0) for r in good)
-        if any(r.get("anyFailed") for r in good):
-            _NAGOLog.session(
-                f"[ludusavi][restore] '{self.game.get('name', '')}': ludusavi "
-                f"reported some files failed"
-            )
-            self._bk_flash(f"Restored {total_files} file(s), some failed", ok=False)
-        else:
-            self._bk_flash(f"Restored {total_files} file(s) ({total_mb:.1f} MB)", ok=True)
 
     def _on_restore_failed(self, msg: str):
         _NAGOLog.session(

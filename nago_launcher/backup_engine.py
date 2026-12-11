@@ -108,6 +108,15 @@ def _ensure_manifest() -> None:
                               "Check your internet connection and try again.")
 
 
+def manifest_checked_now() -> None:
+    """Settings refreshed the game database: restart the weekly clock."""
+    try:
+        LUDUSAVI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        _MANIFEST_MARK.touch()
+    except OSError:
+        pass
+
+
 def _bin() -> str:
     return find_ludusavi() or str(LUDUSAVI_BIN)
 
@@ -212,6 +221,9 @@ class _Session:
 
     def __enter__(self):
         _ensure_manifest()
+        # The old code's planted .ludusavi.yaml would add its own entries to
+        # every scan of this game; gone before the first one.
+        remove_planted_manifest(self.game)
         _SESSIONS.mkdir(parents=True, exist_ok=True)
         _sweep_sessions()
         self.dir = Path(tempfile.mkdtemp(prefix="op-", dir=str(_SESSIONS)))
@@ -534,6 +546,30 @@ def _plan_from(game: dict, data: dict) -> dict:
     overwrite = sum(1 for p, t in zip(baked, targets)
                     if os.path.exists(t) and change.get(p, "").lower() != "same")
     return {"files": targets, "overwrite": overwrite, "redirects": redirects}
+
+
+def backup_names(game: dict, title: str, root) -> set:
+    """Names of the backups Ludusavi sees in one folder (after an index
+    edit, to check it still reads it)."""
+    with _Session(game, [title], backup_path=Path(root)) as s:
+        data = s.run(["backups", "--api", "--path", str(root), title],
+                     timeout=60, ok_empty=True)
+    g = _games(data)
+    entry = g.get(title) or (next(iter(g.values())) if len(g) == 1 else None)
+    return {str(b.get("name")) for b in ((entry or {}).get("backups") or [])
+            if isinstance(b, dict)}
+
+
+def version_size(game: dict, title: str, root: str, name: str) -> tuple:
+    """(file count, total bytes) of one backup version, read through
+    ludusavi (a restore preview) rather than by walking its folder."""
+    args = ["restore", "--preview", "--api", "--path", str(root)]
+    if name and name != ".":
+        args += ["--backup", name]
+    with _Session(game, [title], backup_path=Path(root)) as s:
+        data = s.run(args + [title], timeout=120, ok_empty=True)
+    count = sum(len((e or {}).get("files") or {}) for e in _games(data).values())
+    return count, int((data.get("overall") or {}).get("totalBytes", 0) or 0)
 
 
 def restore(game: dict, title: str, version: dict | None = None) -> dict:

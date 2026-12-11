@@ -39,7 +39,7 @@ from .tools import (
     LudusaviManifestUpdateWorker, UmuInstallWorker, UmuLatestVersionWorker,
     UmuVersionSubprocessWorker, winetricks_install_kind, WinetricksInstallWorker,
 )
-from .saves_ui import _ludusavi_manifest_mark_now
+from .backup_engine import manifest_checked_now
 from .optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, OptiScalerLatestVersionWorker,
     optiscaler_update_text, get_asi_loader_version, ASILoaderInstallWorker,
@@ -1482,7 +1482,7 @@ class SettingsPage(QWidget):
                               self._wt_ver_pill, self._wt_install_btn))
         v.addWidget(_sep())
         # No "Update database" button: Check refreshes the database too, and
-        # backups refresh it themselves once a week (_ludusavi_manifest_due).
+        # backups refresh it themselves once a week (backup_engine._ensure_manifest).
         v.addWidget(_tool_row("L", "Ludusavi", "Save backups",
                               self._lud_ver_pill, self._lud_install_btn))
         v.addWidget(_sep())
@@ -3097,7 +3097,7 @@ class SettingsPage(QWidget):
         self._lud_db_quiet = w
 
         def _ok(_status):
-            _ludusavi_manifest_mark_now()
+            manifest_checked_now()
 
         def _done():
             self._lud_db_quiet = None
