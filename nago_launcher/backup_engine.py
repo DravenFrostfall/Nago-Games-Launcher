@@ -1,0 +1,577 @@
+"""Save-backup engine: every Ludusavi operation Nago performs, with no UI.
+
+The Save backups tab, auto-backup on game exit and History backup all call
+these functions (from a worker thread; each one blocks while Ludusavi runs)
+and only display the result.
+
+Design (see the rewrite design note):
+  * A game is matched to a Ludusavi title ONCE (`match`), confirmed by the
+    user, and stored (ludusavi_title + ludusavi_confirmed). Backups never
+    search again.
+  * Every operation runs in its own throwaway Ludusavi config folder, with
+    the downloaded game database (manifest.yaml) linked in. No shared config
+    file, so no global lock.
+  * Nothing is ever written into a game's own folder. A renamed install
+    folder is handled with a `customGames` entry (integration: extend,
+    installDir: [<real folder>]) in that private config.
+  * New backups live per game: <NAGO_SAVE_BACKUPS>/games/<id>/{manual,auto}.
+    Backups made before the rewrite stay where they were and are still
+    listed (read-only) and restorable.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .common import (
+    LUDUSAVI_AUTO_BACKUPS, LUDUSAVI_BIN, LUDUSAVI_CONFIG_DIR, LUDUSAVI_HOME,
+    LUDUSAVI_MANUAL_BACKUPS, NAGO_SAVE_BACKUPS,
+)
+from .logs import _NAGOLog
+from .prefix import _current_prefix_base
+from .saves import (
+    _detect_renpy, _find_install_dir, _renpy_save_globs, ludusavi_roots_for_game,
+    resolve_steam_prefix,
+)
+from .tools import find_ludusavi
+
+
+# ── Where things live ─────────────────────────────────────────────────────────
+GAME_BACKUPS = NAGO_SAVE_BACKUPS / "games"          # new: one folder per game id
+_SESSIONS = LUDUSAVI_HOME / "sessions"               # throwaway per-operation configs
+_MANIFEST = LUDUSAVI_CONFIG_DIR / "manifest.yaml"    # the downloaded game database
+_MANIFEST_MARK = LUDUSAVI_CONFIG_DIR / ".nago-manifest-checked"
+_MANIFEST_MAX_AGE = 7 * 86400                        # refresh at most weekly
+_FULL_LIMIT = "100"                                  # versions kept per game
+
+KINDS = ("manual", "auto")
+
+
+def backup_root(game: dict, kind: str = "manual") -> Path:
+    """This game's backup folder for one kind (manual / auto)."""
+    return GAME_BACKUPS / str(game.get("id") or "0") / ("auto" if kind == "auto" else "manual")
+
+
+def legacy_roots() -> list:
+    """(kind, folder) of the shared pre-rewrite backup folders."""
+    return [("manual", LUDUSAVI_MANUAL_BACKUPS), ("auto", LUDUSAVI_AUTO_BACKUPS)]
+
+
+def available() -> bool:
+    """A Ludusavi binary exists (Nago's copy or a system one)."""
+    return bool(find_ludusavi()) or LUDUSAVI_BIN.exists()
+
+
+# ── Errors ────────────────────────────────────────────────────────────────────
+class EngineError(Exception):
+    """A Ludusavi call failed; the message is fit to show the user."""
+
+
+# ── The game database (manifest) ──────────────────────────────────────────────
+_manifest_lock = threading.Lock()
+
+
+def _ensure_manifest() -> None:
+    """Make sure the game database is on disk, refreshing it at most weekly.
+    Done once per operation in Nago's main Ludusavi config folder, so the
+    per-operation sessions can all run with --no-manifest-update. A failed
+    refresh is fine as long as an older copy exists."""
+    with _manifest_lock:
+        have = _MANIFEST.is_file()
+        try:
+            last = _MANIFEST_MARK.stat().st_mtime
+        except OSError:
+            last = _MANIFEST.stat().st_mtime if have else 0.0
+        if have and time.time() - last < _MANIFEST_MAX_AGE:
+            return
+        LUDUSAVI_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.run([_bin(), "--config", str(LUDUSAVI_CONFIG_DIR), "manifest", "update"],
+                           capture_output=True, text=True, timeout=180)
+        except Exception as e:
+            _NAGOLog.session(f"[backup] game database refresh failed: {e}")
+        try:
+            _MANIFEST_MARK.touch()
+        except OSError:
+            pass
+        if not _MANIFEST.is_file():
+            raise EngineError("Couldn't download Ludusavi's game database. "
+                              "Check your internet connection and try again.")
+
+
+def _bin() -> str:
+    return find_ludusavi() or str(LUDUSAVI_BIN)
+
+
+# ── Per-operation config ──────────────────────────────────────────────────────
+def _q(s) -> str:
+    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _install_dir(game: dict) -> str:
+    """The game's install folder ('' if unknown). Steam games are handled by
+    their Steam root, so they never need one."""
+    if (game.get("game_type") or "").strip() == "steam":
+        return ""
+    d = (game.get("install_dir") or "").strip()
+    if d and Path(d).is_dir():
+        return d
+    exe = (game.get("exe_path") or "").strip()
+    return _find_install_dir(exe) if exe else ""
+
+
+def _custom_games(game: dict, titles) -> list:
+    """customGames entries for the titles an operation names:
+      * installDir: the real install folder, for titles whose database entry
+        expects a different folder name (renamed copy). `extend` adds it next
+        to the entry's own folder names; it never replaces the save rules.
+      * files: Ren'Py save globs (Ren'Py games often aren't in the database),
+        ONLY under the game's own Nago name. Attached to every candidate
+        title, any random title "found" the Ren'Py saves during matching.
+    """
+    inst = _install_dir(game)
+    folder = Path(inst).name if inst else ""
+    globs = []
+    exe = (game.get("exe_path") or "").strip()
+    if exe and _detect_renpy(exe):
+        globs = list(_renpy_save_globs(game) or [])
+    out = []
+    for t in titles:
+        if not t:
+            continue
+        entry = {"name": t, "installDir": [], "files": []}
+        if folder and folder != t:
+            entry["installDir"].append(folder)
+        if t == (game.get("name") or "").strip():
+            entry["files"] = globs
+        if entry["installDir"] or entry["files"]:
+            out.append(entry)
+    return out
+
+
+def _config_yaml(game: dict, titles, backup_path: Path | None = None,
+                 redirects: list | None = None) -> str:
+    roots = ludusavi_roots_for_game(game)
+    bp = str(backup_path or GAME_BACKUPS)
+    lines = ["roots:"]
+    if roots:
+        for r in roots:
+            lines += [f"  - path: {_q(r['path'])}", f"    store: {r['store']}"]
+    else:
+        lines.append("  []")
+    lines += ["backup:", f"  path: {_q(bp)}", "restore:", f"  path: {_q(bp)}"]
+    if redirects:
+        lines.append("redirects:")
+        for rd in redirects:
+            lines += ["  - kind: restore", f"    source: {_q(rd['source'])}",
+                      f"    target: {_q(rd['target'])}"]
+    cgs = _custom_games(game, titles)
+    if cgs:
+        lines.append("customGames:")
+        for cg in cgs:
+            lines += [f"  - name: {_q(cg['name'])}", "    integration: extend"]
+            if cg["installDir"]:
+                lines.append("    installDir:")
+                lines += [f"      - {_q(d)}" for d in cg["installDir"]]
+            if cg["files"]:
+                lines.append("    files:")
+                lines += [f"      - {_q(g)}" for g in cg["files"]]
+    return "\n".join(lines) + "\n"
+
+
+def _sweep_sessions() -> None:
+    """Remove session folders left by a crash (older than an hour)."""
+    try:
+        for d in _SESSIONS.iterdir():
+            try:
+                if time.time() - d.stat().st_mtime > 3600:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+class _Session:
+    """One throwaway Ludusavi config folder for one operation."""
+
+    def __init__(self, game: dict, titles=(), backup_path: Path | None = None,
+                 redirects: list | None = None):
+        self.game, self.titles = game, [t for t in titles if t]
+        self.backup_path, self.redirects = backup_path, redirects
+        self.dir: Path | None = None
+
+    def __enter__(self):
+        _ensure_manifest()
+        _SESSIONS.mkdir(parents=True, exist_ok=True)
+        _sweep_sessions()
+        self.dir = Path(tempfile.mkdtemp(prefix="op-", dir=str(_SESSIONS)))
+        os.symlink(_MANIFEST, self.dir / "manifest.yaml")
+        self.rewrite()
+        return self
+
+    def rewrite(self, redirects: list | None = None, titles=None):
+        if redirects is not None:
+            self.redirects = redirects
+        if titles is not None:
+            self.titles = [t for t in titles if t]
+        (self.dir / "config.yaml").write_text(
+            _config_yaml(self.game, self.titles, self.backup_path, self.redirects),
+            encoding="utf-8")
+
+    def __exit__(self, *_exc):
+        if self.dir:
+            shutil.rmtree(self.dir, ignore_errors=True)
+
+    def run(self, args: list, timeout: int = 300, ok_empty: bool = False) -> dict:
+        """Run one Ludusavi --api command; returns its JSON. Raises EngineError
+        when there is no JSON at all (ok_empty: return {} instead)."""
+        cmd = [_bin(), "--config", str(self.dir), "--no-manifest-update"] + list(args)
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise EngineError("Ludusavi took too long and was stopped.")
+        except OSError as e:
+            raise EngineError(f"Couldn't run Ludusavi: {e}")
+        out = (p.stdout or "").strip()
+        if out:
+            try:
+                return json.loads(out)
+            except ValueError:
+                pass
+        if ok_empty:
+            return {}
+        err = (p.stderr or "").strip().splitlines()
+        raise EngineError(err[-1] if err else f"Ludusavi exited with code {p.returncode}.")
+
+
+def _games(data: dict) -> dict:
+    g = data.get("games") if isinstance(data, dict) else None
+    return g if isinstance(g, dict) else {}
+
+
+def _file_count(entry) -> int:
+    if not isinstance(entry, dict):
+        return 0
+    return sum(1 for i in (entry.get("files") or {}).values()
+               if not (isinstance(i, dict) and i.get("ignored")))
+
+
+# ── Matching ──────────────────────────────────────────────────────────────────
+@dataclass
+class Match:
+    title: str = ""            # best guess ('' = nothing usable)
+    files: int = 0             # save files that guess finds right now
+    strong: bool = False       # came from an ID / exact / normalized name step
+    step: str = ""             # which step found it (for the log / hover text)
+    suggestions: list = field(default_factory=list)   # [(title, files)], best first
+
+
+def _save_counts(s: _Session, titles: list) -> dict:
+    """{title: save files found} for many titles in ONE Ludusavi call."""
+    if not titles:
+        return {}
+    s.rewrite(titles=titles)
+    data = s.run(["backup", "--preview", "--api"] + titles, timeout=300, ok_empty=True)
+    found = {t: _file_count(e) for t, e in _games(data).items()}
+    return {t: found.get(t, 0) for t in titles}
+
+
+def _find(s: _Session, args: list) -> list:
+    """Titles from one `find` call, best score first."""
+    data = s.run(["find", "--api"] + args, timeout=60, ok_empty=True)
+    items = []
+    for t, e in _games(data).items():
+        sc = e.get("score") if isinstance(e, dict) else None
+        items.append((t, float(sc) if isinstance(sc, (int, float)) else 1.0))
+    items.sort(key=lambda x: -x[1])
+    return [t for t, _ in items]
+
+
+_FUZZY_MIN = 0.8      # fuzzy hits below this are noise ("Hellboy" for "Hold Me Tight")
+_FUZZY_MAX = 8
+
+
+def _fuzzy(s: _Session, query: str) -> list:
+    data = s.run(["find", "--api", "--multiple", "--fuzzy", query], timeout=60, ok_empty=True)
+    items = [(t, float((e or {}).get("score") or 0)) for t, e in _games(data).items()]
+    items = [x for x in items if x[1] >= _FUZZY_MIN]
+    items.sort(key=lambda x: -x[1])
+    return [t for t, _ in items[:_FUZZY_MAX]]
+
+
+def match(game: dict) -> Match:
+    """Find this game's Ludusavi title. Steps, stopping at the first whose
+    candidates actually have save files on disk:
+        1 Steam / GOG ID   2 exact name   3 normalized name
+        4 folder name      5 normalized folder name   6 fuzzy name
+    1-3 are strong; 4-6 weak (shown, never trusted without the user's OK).
+    If no step finds saves, the strongest hit is still returned (with 0 files:
+    a real game that simply hasn't been played yet)."""
+    from .stores import resolve_gog_id   # late: stores imports the old saves module
+    name = (game.get("name") or "").strip()
+    gt = (game.get("game_type") or "").strip()
+    inst = _install_dir(game)
+    folder = Path(inst).name if inst else ""
+
+    steps = []
+    if gt == "steam" and (game.get("exe_path") or "").strip():
+        steps.append(("Steam ID", True, ["--steam-id", game["exe_path"].strip()]))
+    gog_id = resolve_gog_id(game)
+    if gog_id:
+        steps.append(("GOG ID", True, ["--multiple", "--gog-id", gog_id]))
+    if name:
+        steps.append(("exact name", True, [name]))
+        steps.append(("name", True, ["--multiple", "--normalized", name]))
+    if folder and folder != name:
+        steps.append(("folder name", False, [folder]))
+        steps.append(("folder name", False, ["--multiple", "--normalized", folder]))
+
+    result = Match()
+    seen: dict = {}          # title -> files, in the order found
+    first_hit = None         # (title, strong, step) of the first title found at all
+    with _Session(game) as s:
+        def _try(label, strong, titles):
+            nonlocal first_hit
+            new = [t for t in titles if t not in seen]
+            seen.update(_save_counts(s, new))
+            if titles and first_hit is None:
+                first_hit = (titles[0], strong, label)
+            best = max(titles, key=lambda t: seen.get(t, 0), default="")
+            if best and seen.get(best, 0) > 0:
+                result.title, result.files = best, seen[best]
+                result.strong, result.step = strong, label
+                return True
+            return False
+
+        done = False
+        for label, strong, args in steps:
+            if _try(label, strong, _find(s, args)):
+                done = True
+                break
+        if not done and name and exe_is_renpy(game):
+            # Ren'Py game the database doesn't know: its own name, with the
+            # save globs as a custom entry. Before fuzzy: a known save folder
+            # beats a guessed title.
+            seen.pop(name, None)
+            done = _try("Ren'Py saves", True, [name])
+        if not done and name:
+            done = _try("fuzzy name", False, _fuzzy(s, name))
+        if not done and first_hit and first_hit[1]:
+            result.title, result.files = first_hit[0], 0
+            result.strong, result.step = True, first_hit[2]
+
+    result.suggestions = sorted(seen.items(), key=lambda x: -x[1])[:_FUZZY_MAX]
+    _NAGOLog.session(f"[backup][match] {name!r}: {result.title!r} ({result.step}, "
+                     f"{result.files} files) suggestions={result.suggestions}")
+    return result
+
+
+def exe_is_renpy(game: dict) -> bool:
+    exe = (game.get("exe_path") or "").strip()
+    return bool(exe) and _detect_renpy(exe)
+
+
+def search(game: dict, query: str) -> list:
+    """The picker's search box: [(title, save files)], those with saves first."""
+    query = (query or "").strip()
+    if not query:
+        return []
+    with _Session(game) as s:
+        titles = []
+        for t in _find(s, [query]) + _find(s, ["--multiple", "--normalized", query]) + _fuzzy(s, query):
+            if t not in titles:
+                titles.append(t)
+        titles = titles[:12]
+        counts = _save_counts(s, titles)
+    return sorted(((t, counts.get(t, 0)) for t in titles), key=lambda x: -x[1])
+
+
+# ── Preview / backup ──────────────────────────────────────────────────────────
+def preview(game: dict, title: str) -> dict:
+    """What a backup would take: {path: bytes}."""
+    if not title:
+        return {}
+    with _Session(game, [title]) as s:
+        data = s.run(["backup", "--preview", "--api", title], timeout=300, ok_empty=True)
+    files = {}
+    for e in _games(data).values():
+        for p, info in ((e or {}).get("files") or {}).items():
+            info = info if isinstance(info, dict) else {}
+            if not info.get("ignored"):
+                files[p] = int(info.get("bytes", 0) or 0)
+    return files
+
+
+_game_locks: dict = {}
+_game_locks_guard = threading.Lock()
+
+
+def _lock_for(game: dict) -> threading.Lock:
+    with _game_locks_guard:
+        return _game_locks.setdefault(game.get("id"), threading.Lock())
+
+
+def backup(game: dict, title: str, kind: str = "manual") -> dict:
+    """Back up one game. Returns {fileCount, totalBytes, anyFailed, title,
+    root}. fileCount 0 means the match found nothing to back up."""
+    if not title:
+        raise EngineError("This game has no Ludusavi match yet.")
+    root = backup_root(game, kind)
+    root.mkdir(parents=True, exist_ok=True)
+    with _lock_for(game), _Session(game, [title], backup_path=root) as s:
+        data = s.run(["backup", "--api", "--force", "--full-limit", _FULL_LIMIT,
+                      "--path", str(root), title], timeout=900)
+    overall = data.get("overall") or {}
+    n = sum(_file_count(e) for e in _games(data).values())
+    out = {"fileCount": n, "totalBytes": int(overall.get("totalBytes", 0) or 0),
+           "anyFailed": bool((data.get("errors") or {}).get("someGamesFailed")),
+           "title": title, "root": str(root), "kind": kind}
+    _NAGOLog.session(f"[backup] {game.get('name')!r} as {title!r} ({kind}): "
+                     f"{n} files, {out['totalBytes']} bytes")
+    return out
+
+
+# ── Versions ──────────────────────────────────────────────────────────────────
+def _roots_to_list(game: dict) -> list:
+    """(kind, folder, legacy) for every place this game's backups may be."""
+    out = [(k, backup_root(game, k), False) for k in KINDS]
+    out += [(k, p, True) for k, p in legacy_roots()]
+    return out
+
+
+def versions(game: dict, title: str) -> list:
+    """Every backup of this game, newest first. Each: {name, when (aware
+    datetime or None), locked, kind, root, legacy}. `name` + `root` go to
+    restore()."""
+    from datetime import datetime
+    if not title:
+        return []
+    out = []
+    with _Session(game, [title]) as s:
+        for kind, root, legacy in _roots_to_list(game):
+            if not root.is_dir():
+                continue
+            data = s.run(["backups", "--api", "--path", str(root), title],
+                         timeout=120, ok_empty=True)
+            g = _games(data)
+            entry = g.get(title) or (next(iter(g.values())) if len(g) == 1 else None)
+            for b in ((entry or {}).get("backups") or []):
+                if not isinstance(b, dict) or not str(b.get("name") or "").strip():
+                    continue
+                when = None
+                try:
+                    when = datetime.fromisoformat(str(b.get("when") or "")).astimezone()
+                except ValueError:
+                    pass
+                out.append({"name": str(b["name"]).strip(), "when": when,
+                            "locked": bool(b.get("locked")), "kind": kind,
+                            "root": str(root), "legacy": legacy})
+    out.sort(key=lambda v: v["when"].timestamp() if v["when"] else 0.0, reverse=True)
+    return out
+
+
+# ── Restore ───────────────────────────────────────────────────────────────────
+def _prefix_now(game: dict) -> str:
+    """Folder holding drive_c for this game right now ('' = no prefix)."""
+    gt = (game.get("game_type") or "").strip()
+    if gt in ("proton", "gog"):
+        base = _current_prefix_base(game)
+        if not base:
+            return ""
+        nested = Path(base) / "pfx"
+        return str(nested) if nested.is_dir() and not nested.is_symlink() else base
+    if gt == "steam":
+        p = resolve_steam_prefix((game.get("exe_path") or "").strip())
+        return str(p) if p else ""
+    return ""
+
+
+def _retarget(path: str, redirects: list) -> str:
+    for rd in redirects:
+        src, tgt = rd["source"].rstrip("/"), rd["target"].rstrip("/")
+        if path == src or path.startswith(src + "/"):
+            return tgt + path[len(src):]
+    return path
+
+
+def restore_plan(game: dict, title: str, version: dict | None = None) -> dict:
+    """What restoring would do, without doing it: {files: [target paths],
+    overwrite: n files that exist and differ, redirects: [...]}. A backup made
+    in an older prefix (game re-added) is retargeted to the current one."""
+    root = Path(version["root"]) if version else backup_root(game)
+    args = ["restore", "--preview", "--api", "--path", str(root)]
+    if version and version.get("name") and version["name"] != ".":
+        args += ["--backup", version["name"]]
+    with _Session(game, [title], backup_path=root) as s:
+        data = s.run(args + [title], timeout=300, ok_empty=True)
+    return _plan_from(game, data)
+
+
+def _plan_from(game: dict, data: dict) -> dict:
+    baked, change = [], {}
+    for e in _games(data).values():
+        for p, info in ((e or {}).get("files") or {}).items():
+            baked.append(p)
+            change[p] = str((info or {}).get("change") or "") if isinstance(info, dict) else ""
+    redirects = []
+    cur = _prefix_now(game)
+    if cur:
+        cur_real = os.path.realpath(cur)
+        for src in sorted({p[:p.find("/drive_c/")] for p in baked if "/drive_c/" in p}):
+            if os.path.realpath(src) != cur_real:
+                redirects.append({"source": src, "target": cur})
+    targets = [_retarget(p, redirects) for p in baked]
+    overwrite = sum(1 for p, t in zip(baked, targets)
+                    if os.path.exists(t) and change.get(p, "").lower() != "same")
+    return {"files": targets, "overwrite": overwrite, "redirects": redirects}
+
+
+def restore(game: dict, title: str, version: dict | None = None) -> dict:
+    """Restore one version (None = newest manual). Returns {fileCount,
+    totalBytes, anyFailed, redirected}."""
+    if not title:
+        raise EngineError("This game has no Ludusavi match yet.")
+    root = Path(version["root"]) if version else backup_root(game)
+    sel = ["--backup", version["name"]] if version and version.get("name") not in (None, "", ".") else []
+    with _lock_for(game), _Session(game, [title], backup_path=root) as s:
+        plan = _plan_from(game, s.run(["restore", "--preview", "--api", "--path", str(root)]
+                                      + sel + [title], timeout=300, ok_empty=True))
+        if not plan["files"]:
+            raise EngineError("That backup has no files to restore.")
+        if plan["redirects"]:
+            s.rewrite(redirects=plan["redirects"])
+            for rd in plan["redirects"]:
+                _NAGOLog.session(f"[backup][restore] redirect {rd['source']} -> {rd['target']}")
+        data = s.run(["restore", "--api", "--force", "--path", str(root)] + sel + [title],
+                     timeout=900)
+    overall = data.get("overall") or {}
+    return {"fileCount": sum(_file_count(e) for e in _games(data).values()),
+            "totalBytes": int(overall.get("totalBytes", 0) or 0),
+            "anyFailed": bool((data.get("errors") or {}).get("someGamesFailed")),
+            "redirected": bool(plan["redirects"])}
+
+
+# ── Cleanup of the old approach ───────────────────────────────────────────────
+_OLD_MARKER = "# nago-launcher-managed"     # saves_ui._NAGO_MANIFEST_MARKER
+
+
+def remove_planted_manifest(game: dict) -> None:
+    """Delete a .ludusavi.yaml the old code left in the game's folder, but only
+    one carrying Nago's marker; a developer's own file is never touched."""
+    inst = _install_dir(game)
+    if not inst:
+        return
+    f = Path(inst) / ".ludusavi.yaml"
+    try:
+        if f.is_file() and _OLD_MARKER in f.read_text(encoding="utf-8", errors="replace")[:256]:
+            f.unlink()
+            _NAGOLog.session(f"[backup] removed old Nago manifest: {f}")
+    except OSError:
+        pass
