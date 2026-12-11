@@ -560,6 +560,25 @@ ENV_VARS = ("Environment variables for this game, like `DXVK_HUD=fps`.\n\n"
             "quotes around values with spaces.")
 PRE_LAUNCH = "A command that runs once before the game starts."
 POST_EXIT = "A command that runs once after the game closes."
+def dll_hint_found(dlls: list) -> str:
+    """The Launch tab's DLL line: mod-loader DLLs Wine would skip."""
+    names = ", ".join(f"`{d}.dll`" for d in dlls)
+    return ("Mod-loader DLLs in the game folder\n\n"
+            f"{names}\n\n"
+            "Not overridden: Wine loads its own copy of these, so the mod they "
+            "belong to won't start.\n\n"
+            "Add overrides: lists them in `WINEDLLOVERRIDES` as `n,b`, the game "
+            "folder's copy first, Wine's own if that fails.")
+
+
+def dll_hint_bad(group: str) -> str:
+    """The Launch tab's DLL line: a WINEDLLOVERRIDES group Wine ignores."""
+    return ("Wine ignores part of WINEDLLOVERRIDES\n\n"
+            f"`{group}`\n\n"
+            "Modes: `n` (the game's copy), `b` (Wine's own), `n,b`, `b,n`, or "
+            "empty to turn the DLL off.")
+
+
 ADD_OVERRIDES = ("Adds them to `WINEDLLOVERRIDES` as `n,b`: the game folder's copy "
                  "first, Wine's own if that fails.")
 GAME_USES = "Seen while the game ran. In colour: from the last run."

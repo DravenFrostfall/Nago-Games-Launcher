@@ -2631,20 +2631,22 @@ class GameDialog(_NAGODialog):
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(12)
-        # Sits in the field's label row (right of "Environment variables"):
-        # one line, ending in … with the full text on hover if it's long.
-        lbl = _ElideLabel("")
-        lbl.setObjectName("fieldHint")
-        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # Sits in the field's label row and takes the place of the
+        # "Environment variables" label while it shows: one line, ending in …
+        # with the full text on hover if it's still too long.
+        lbl = _ElideLabel("", tooltip=False)    # its own colour-coded tip, set in _sync
+        lbl.setObjectName("fieldHintSm")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         h.addWidget(lbl, 1)
         btn = QPushButton("Add overrides")
-        btn.setObjectName("secondary")
-        _tight_btn(btn, 24)
+        btn.setObjectName("primary")
+        btn.setIcon(ph_icon("plus", 14, "#ffffff"))
+        _tight_btn(btn, 26)
         btn.setToolTip(tips.ADD_OVERRIDES)
         h.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
         st = {"found": find_proxy_dlls(folders()), "missing": []}
         _warn = _t("#fbbf24", "#b45309")
-        _hint = _t("#71717a", "#a1a1aa")
+        _hint = _t("#e4e4e7", "#27272a")
 
         def _sync(*_a):
             from .library_page import LibraryPage  # late import: library_page imports this module
@@ -2658,23 +2660,30 @@ class GameDialog(_NAGODialog):
             _op = (_op or "").lower()
             clash = _op if (_blocked and _op in st["found"]) else ""
             st["missing"] = [d for d in st["found"] if d not in covered and d != _op]
-            _has = ("Game folder has " + ", ".join(f"{d}.dll" for d in st["missing"])
+            _has = ("DLLs in the game folder: " + ", ".join(st["missing"])
                     if st["missing"] else "")
             if problems:
                 lbl.setStyleSheet(f"color: {_warn};")
                 lbl.setText(f"WINEDLLOVERRIDES: Wine ignores “{problems[0]}” — "
                             "a mode is n, b, n,b, b,n or empty")
+                lbl.setToolTip(tips.dll_hint_bad(problems[0]))
             elif clash:
                 lbl.setStyleSheet(f"color: {_warn};")
                 lbl.setText(f"{clash}.dll is already in the game folder, so OptiScaler is skipped"
                             + (" (see Display)" if isinstance(_o, tuple) else "")
                             + (" · also has " + ", ".join(f"{d}.dll" for d in st["missing"])
                                if st["missing"] else ""))
+                lbl.setToolTip(lbl._full)
             elif _has:
                 lbl.setStyleSheet(f"color: {_hint};")
                 lbl.setText(_has)
-            row.setVisible(bool(problems or clash or st["missing"]))
+                lbl.setToolTip(tips.dll_hint_found(st["missing"]))
+            show = bool(problems or clash or st["missing"])
+            row.setVisible(show)
             btn.setVisible(bool(st["missing"]))
+            fl = getattr(row, "_field_label", None)
+            if fl is not None:
+                fl.setVisible(not show)     # the hint replaces "Environment variables"
 
         def _add():
             if st["missing"]:
@@ -2703,8 +2712,13 @@ class GameDialog(_NAGODialog):
         lbl.setObjectName("fieldHintSm")
         head.addWidget(lbl)
         if right is not None and getattr(right, "_fill", False):
-            head.addSpacing(16)
+            # A filling widget (the DLL hint) takes the label's place while
+            # it shows: it hides the label itself (see _v2_dll_hint).
             head.addWidget(right, 1)
+            right._field_label = lbl
+            lbl.setMinimumHeight(26)    # the row keeps its height when they swap
+            if hasattr(right, "_sync"):
+                right._sync()
         else:
             head.addStretch(1)
             if right is not None:
