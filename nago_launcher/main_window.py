@@ -121,8 +121,12 @@ class MainWindow(QMainWindow):
         # Recent games are inserted at the top on demand via aboutToShow.
         tray_menu = QMenu()
         show_act = tray_menu.addAction("Show NAGO")
+        if LOGO_PATH.exists():
+            show_act.setIcon(QIcon(str(LOGO_PATH)))
         show_act.triggered.connect(self._tray_restore)
         quit_act = tray_menu.addAction("Quit")
+        # Neutral grey: the desktop draws this menu, light or dark.
+        quit_act.setIcon(ph_icon("sign-out", 16, "#a1a1aa"))
         quit_act.triggered.connect(self._tray_quit)
 
         self._tray_menu = tray_menu
@@ -173,6 +177,17 @@ class MainWindow(QMainWindow):
                       QSystemTrayIcon.ActivationReason.DoubleClick):
             self._tray_restore()
 
+    @staticmethod
+    def _tray_game_icon(game: dict) -> QIcon:
+        """The game's own icon (Artwork), or a plain controller so the
+        list lines up when it has none."""
+        p = (game.get("icon_path") or "").strip()
+        if p and Path(p).is_file():
+            ic = QIcon(p)
+            if not ic.isNull():
+                return ic
+        return ph_icon("game-controller", 16, "#a1a1aa")
+
     def _populate_tray_recent(self):
         """Rebuild the 5 most-recently-played game entries in the tray menu.
         Separator is added dynamically so it only appears when there are games."""
@@ -208,6 +223,7 @@ class MainWindow(QMainWindow):
         for row in rows:
             game = dict(zip(cols_desc, row))
             act = QAction(game["name"], self._tray_menu)
+            act.setIcon(self._tray_game_icon(game))
             act.triggered.connect(lambda checked, g=game: self._tray_launch(g))
             self._tray_menu.insertAction(sep, act)
             self._tray_recent_actions.insert(0, act)
