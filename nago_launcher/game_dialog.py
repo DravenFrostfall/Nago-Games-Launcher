@@ -4681,13 +4681,21 @@ class GameDialog(_NAGODialog):
         # A pick is queued before the close, so it runs first and sees the flag.
         QTimer.singleShot(0, lambda: setattr(self, "_bk_backup_after_pick", False))
 
-    def _bk_pick_title(self, title: str):
-        """A game picked from the dropdown or the search window. Picking is
-        a confirmation."""
+    def _bk_pick_title(self, title: str, files: int = -1):
+        """A game picked from the dropdown. A pick with saves found is a
+        confirmation (✓). One with no saves found stays a guess (?): most
+        likely a mis-click, and confirming it would let Back up on exit run
+        a backup that takes nothing. Clicking the ? still confirms it (a game
+        not played yet). Unknown count (-1): your choice, so confirmed."""
         if not title or not self.game.get("id"):
             return
-        self._bk_db_write(title=title, confirmed=1)
-        _NAGOLog.session(f"[backup] match picked: {self.game.get('name')!r} -> {title!r}")
+        cur, was = self._bk_match_state()
+        confirmed = 0 if files == 0 else 1
+        if title == cur and was:
+            return              # already the confirmed match: nothing changes
+        self._bk_db_write(title=title, confirmed=confirmed)
+        _NAGOLog.session(f"[backup] match picked: {self.game.get('name')!r} -> {title!r} "
+                         f"({files} files, {'confirmed' if confirmed else 'not confirmed'})")
         self._bk_forget_versions()
         self._bk_list_key = None
         self._refresh_backup_card()

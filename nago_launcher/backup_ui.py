@@ -170,10 +170,11 @@ class MatchBox(NAGOComboBox):
     """The Ludusavi match as a real dropdown: the best guesses with how many
     save files each found, a search field to find any other game, and "Use
     my own folders". Picking a game emits title_chosen."""
-    title_chosen = pyqtSignal(str)
+    title_chosen = pyqtSignal(str, int)     # title, save files (-1 = unknown)
     own_folders_requested = pyqtSignal()
     closed = pyqtSignal()
     _OWN = "\x00own"
+    _FILES_ROLE = Qt.ItemDataRole.UserRole + 7
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -219,6 +220,7 @@ class MatchBox(NAGOComboBox):
         self.clear()
         for t, n in items:
             self.addItem(t, t)
+            self.setItemData(self.count() - 1, -1 if n is None else int(n), self._FILES_ROLE)
             if n is not None:
                 self.setItemData(self.count() - 1, _files_text(n), _COMBO_DETAIL_ROLE)
         if items:
@@ -251,8 +253,11 @@ class MatchBox(NAGOComboBox):
         # a dialog opened by the choice never sits under the dropdown.
         if d == self._OWN:
             QTimer.singleShot(0, self.own_folders_requested.emit)
-        elif d != self._base[0]:
-            QTimer.singleShot(0, lambda t=d: self.title_chosen.emit(t))
+        else:
+            # The current item too: picking the guess is how you confirm it.
+            n = self.itemData(row, self._FILES_ROLE)
+            n = -1 if n is None else int(n)
+            QTimer.singleShot(0, lambda t=d, n=n: self.title_chosen.emit(t, n))
 
 
 class ConfirmButton(QPushButton):

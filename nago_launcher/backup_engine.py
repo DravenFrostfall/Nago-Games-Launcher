@@ -381,19 +381,57 @@ def match(game: dict) -> Match:
         if not done and first_hit and first_hit[1]:
             result.title, result.files = first_hit[0], 0
             result.strong, result.step = True, first_hit[2]
-        # A clear hit stops the ladder early, leaving a one-item dropdown;
-        # top it up with close names so there are real alternatives.
-        if len(seen) < 4 and name:
+        # Fill the dropdown with the same series first (the usual mix-up:
+        # RDR vs RDR 2); loosely similar names only when there's no series.
+        series = []
+        for base in dict.fromkeys(_series_base(t) for t in (name, result.title) if t):
+            if base:
+                series += [t for t in _title_hits(base, 10) if t not in series]
+        series = [t for t in series if t != result.title][:6]
+        seen.update(_save_counts(s, [t for t in series if t not in seen]))
+        if not series and len(seen) < 4 and name:
             extra = [t for t in _fuzzy(s, name) if t not in seen][:4]
             seen.update(_save_counts(s, extra))
 
-    # The match first, then the rest by save files found.
-    rest = sorted(((t, n) for t, n in seen.items() if t != result.title), key=lambda x: -x[1])
-    result.suggestions = ([(result.title, result.files)] if result.title else []) + rest
+    # The match first, then anything with saves, then the series, then the rest.
+    order = {t: i for i, t in enumerate(seen)}
+    in_series = set(series)
+    rest = sorted((t for t in seen if t != result.title),
+                  key=lambda t: (-seen[t], t not in in_series, order[t]))
+    result.suggestions = ([(result.title, result.files)] if result.title else []) + \
+        [(t, seen[t]) for t in rest]
     result.suggestions = result.suggestions[:_FUZZY_MAX]
     _NAGOLog.session(f"[backup][match] {name!r}: {result.title!r} ({result.step}, "
                      f"{result.files} files) suggestions={result.suggestions}")
     return result
+
+
+_ROMAN = {"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii",
+          "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx"}
+_EDITION_WORDS = {"remastered", "remaster", "definitive", "edition", "enhanced", "complete",
+                  "goty", "game", "of", "the", "year", "directors", "director's", "cut",
+                  "deluxe", "gold", "ultimate", "anniversary", "hd", "redux", "special",
+                  "legendary", "remake", "collection", "trilogy"}
+
+
+def _series_base(title: str) -> str:
+    """A title without its subtitle, sequel number and edition words:
+    "The Witcher 3: Wild Hunt" -> "The Witcher", "Red Dead Redemption 2" ->
+    "Red Dead Redemption", "Skyrim Special Edition" -> "Skyrim". '' when
+    too little is left to search on."""
+    t = title
+    for sep in (":", " - ", " – ", " — "):
+        if sep in t:
+            t = t.split(sep, 1)[0]
+    words = t.split()
+    while len(words) > 1:
+        w = words[-1].lower().strip(".,!?()[]")
+        if w.isdigit() or w in _ROMAN or w in _EDITION_WORDS:
+            words.pop()
+        else:
+            break
+    base = " ".join(words).strip()
+    return base if len(_norm(base)) >= 3 else ""
 
 
 def exe_is_renpy(game: dict) -> bool:
