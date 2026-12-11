@@ -14,8 +14,8 @@ Plain text only: < and > are shown as typed.
 import html
 import re
 
-from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, Qt
-from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
+from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QHeaderView, QLabel, QTabBar, QVBoxLayout,
     QWidget,
@@ -84,10 +84,19 @@ class NAGOToolTip(QWidget):
     # 14 → 16 (May) → 14 → 15 (Nov).
     _FONT_PX = 15
     _H_PAD = 15   # horizontal layout margin; content budget = _MAX_W - 2*_H_PAD
+    # Soft shadow, drawn by paintEvent in a transparent margin this wide around
+    # the box — the same rings as the dropdown menus (combos.py). The window is
+    # this much bigger on every side; show_for() offsets it so the BOX sits
+    # where it always did.
+    _SHADOW = 8
+    # No compositor shadow on top of ours, and never catch the mouse — the
+    # margin is invisible, and a tip under the cursor would steal its hover.
+    _FLAGS = (Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
+              | Qt.WindowType.NoDropShadowWindowHint
+              | Qt.WindowType.WindowTransparentForInput)
 
     def __init__(self):
-        super().__init__(None, Qt.WindowType.ToolTip
-                         | Qt.WindowType.FramelessWindowHint)
+        super().__init__(None, self._FLAGS)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._lbl = QLabel(self)
@@ -102,7 +111,8 @@ class NAGOToolTip(QWidget):
         _f.setPixelSize(self._FONT_PX)
         self._lbl.setFont(_f)
         _lay = QVBoxLayout(self)
-        _lay.setContentsMargins(self._H_PAD, 11, self._H_PAD, 11)
+        _s = self._SHADOW
+        _lay.setContentsMargins(self._H_PAD + _s, 11 + _s, self._H_PAD + _s, 11 + _s)
         _lay.addWidget(self._lbl)
 
     def _tokens(self) -> dict:
@@ -113,9 +123,16 @@ class NAGOToolTip(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         _light = _tk is LIGHT_TOKENS
+        s = self._SHADOW
+        box = QRectF(self.rect()).adjusted(s, s, -s, -s)
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(s, 0, -1):
+            sp = QPainterPath()
+            sp.addRoundedRect(box.adjusted(-i, -i, i, i), 9 + i * 0.5, 9 + i * 0.5)
+            p.fillPath(sp, QColor(0, 0, 0, int((35 if _light else 55) * (1 - i / s) ** 2)))
         p.setPen(QPen(QColor("#d4d4dc" if _light else "#3d3d48"), 1))
         p.setBrush(QBrush(QColor("#ffffff" if _light else "#1f1f24")))
-        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 9, 9)
+        p.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
 
     def show_for(self, widget: QWidget, text: str, global_pos: QPoint):
         # Re-parent to the hovered widget's top-level window so Wayland
@@ -123,8 +140,7 @@ class NAGOToolTip(QWidget):
         # attributes — re-apply them.
         _win = widget.window()
         if self.parent() is not _win:
-            self.setParent(_win, Qt.WindowType.ToolTip
-                           | Qt.WindowType.FramelessWindowHint)
+            self.setParent(_win, self._FLAGS)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         _tk = self._tokens()
@@ -166,13 +182,16 @@ class NAGOToolTip(QWidget):
         self._lbl.setFixedWidth(_best)
         self.adjustSize()
         # Native-style offset: below-right of the cursor, clamped on-screen.
+        # Worked out for the visible box; the window starts _SHADOW earlier.
+        s = self._SHADOW
+        bw, bh = self.width() - 2 * s, self.height() - 2 * s
         _pos = global_pos + QPoint(2, 18)
         _scr = (widget.screen() or QApplication.primaryScreen()).availableGeometry()
-        if _pos.x() + self.width() > _scr.right():
-            _pos.setX(_scr.right() - self.width())
-        if _pos.y() + self.height() > _scr.bottom():
-            _pos.setY(global_pos.y() - self.height() - 2)
-        self.move(_pos)
+        if _pos.x() + bw > _scr.right():
+            _pos.setX(_scr.right() - bw)
+        if _pos.y() + bh > _scr.bottom():
+            _pos.setY(global_pos.y() - bh - 2)
+        self.move(_pos - QPoint(s, s))
         self.show()
 
 
@@ -302,8 +321,7 @@ class NAGOToolTipFilter(QObject):
         # the tip is visible. setParent() resets flags/attributes — re-apply
         # (show_for() does the same on its side).
         if tip.parent() is not None:
-            tip.setParent(None, Qt.WindowType.ToolTip
-                          | Qt.WindowType.FramelessWindowHint)
+            tip.setParent(None, NAGOToolTip._FLAGS)
             tip.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             tip.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
