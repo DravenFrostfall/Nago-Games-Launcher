@@ -731,10 +731,11 @@ def db_set_game_categories(game_id: int, category_ids: list[int]):
 _ICON_PX = 64      # stored size: crisp at the History list's 28 px up to 2x
 
 
-def _save_icon_bytes(data: bytes, local_game_id: int, name: str) -> str:
+def _save_icon_bytes(data: bytes, local_game_id: int, name: str, out=None) -> str:
     """Store an icon (PNG, ICO, JPEG…) as a 64 px square PNG under
-    ART_PATH/icons. ICO files carry several sizes; PIL opens the largest.
-    Transparency is kept; a non-square icon is centred, not stretched."""
+    ART_PATH/icons, or at `out` (History keeps its own). ICO files carry
+    several sizes; PIL opens the largest. Transparency is kept; a non-square
+    icon is centred, not stretched."""
     from .prefix import slugify  # late import: prefix imports this module
     _Img = _pil_image()
     img = _Img.open(io.BytesIO(data))
@@ -750,8 +751,8 @@ def _save_icon_bytes(data: bytes, local_game_id: int, name: str) -> str:
                   getattr(getattr(_Img, "Resampling", _Img), "LANCZOS"))
     canvas = _Img.new("RGBA", (_ICON_PX, _ICON_PX), (0, 0, 0, 0))
     canvas.paste(img, ((_ICON_PX - img.width) // 2, (_ICON_PX - img.height) // 2), img)
-    out_dir = ART_PATH / "icons"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{slugify(name or 'game', fallback='game')}_{local_game_id}.png"
+    if out is None:
+        out = ART_PATH / "icons" / f"{slugify(name or 'game', fallback='game')}_{local_game_id}.png"
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
     canvas.save(str(out), "PNG", optimize=True)
     return str(out)

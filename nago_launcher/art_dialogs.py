@@ -1030,12 +1030,17 @@ class ArtPickerDialog(_NAGODialog):
                   "pkgside", "pkgmed")
 
     def __init__(self, api_key: str, game_name: str, current: dict, parent=None,
-                 current_src: "dict | None" = None, icons: bool = True):
+                 current_src: "dict | None" = None, icons: bool = True,
+                 only: "tuple | None" = None):
         super().__init__(parent)
         self.api_key = api_key
         # icons=False (Utilities): no Icons row, no icon fetch, no icon items
         # in More. Icons only show in History, which Utilities never reach.
         self._icons = bool(icons)
+        # only=("icon",): just those rows (History's Change icon). The rest are
+        # neither shown, fetched nor auto-picked.
+        self._shown = tuple(k for k in self.KINDS
+                            if (only is None or k in only) and (k != "icon" or self._icons))
         self.game_name = game_name
         self._current = {k: (current or {}).get(k) or "" for k in self.KINDS}
         # Source URL of each current picture (only for art that still exists).
@@ -1044,8 +1049,9 @@ class ArtPickerDialog(_NAGODialog):
         self._sel = {k: None for k in self.KINDS}
         self._sel_auto = {k: False for k in self.KINDS}
         self._declined = {k: False for k in self.KINDS}   # "No change" chosen: no auto-pick
-        if not self._icons:
-            self._declined["icon"] = True               # never auto-picked either
+        for k in self.KINDS:
+            if k not in self._shown:
+                self._declined[k] = True                # never auto-picked either
         self._sel_meta = {k: None for k in self.KINDS}    # picked tile's item + source
         self._source = self.SOURCE_SGDB
         self._has_api_key = bool(api_key.strip())
@@ -1054,7 +1060,7 @@ class ArtPickerDialog(_NAGODialog):
         self._vndb_covers = []
         self._workers = set()
         self._started = False
-        self.setWindowTitle("Game Art")
+        self.setWindowTitle(self._title())
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._build()
@@ -1071,7 +1077,7 @@ class ArtPickerDialog(_NAGODialog):
         lay = QVBoxLayout(root)
         lay.setContentsMargins(24, 22, 24, 22)
         lay.setSpacing(12)
-        title = QLabel("Game Art")
+        title = QLabel(self._title())
         title.setObjectName("dlgTitle")
         lay.addWidget(title)
         # One row: source, the name box (also the list of matches), Search.
@@ -1107,8 +1113,9 @@ class ArtPickerDialog(_NAGODialog):
         for k in self._kinds_shown():
             lay.addSpacing(4)
             lay.addWidget(self.col[k])
-        if not self._icons:
-            self.col["icon"].hide()
+        for k in self.KINDS:
+            if k not in self._shown:
+                self.col[k].hide()
         lay.addStretch(1)
         lay.addSpacing(6)
         foot = QHBoxLayout()
@@ -1232,7 +1239,10 @@ class ArtPickerDialog(_NAGODialog):
             self._choose(kind, None)
 
     def _kinds_shown(self) -> tuple:
-        return self.KINDS if self._icons else tuple(k for k in self.KINDS if k != "icon")
+        return self._shown
+
+    def _title(self) -> str:
+        return self._NOUN[self._shown[0]] if len(self._shown) == 1 else "Game Art"
 
     def _art_menu(self, anchor: QWidget):
         """The window's one menu: browse for a file per kind, and remove the

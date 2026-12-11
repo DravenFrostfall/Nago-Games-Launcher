@@ -71,7 +71,9 @@ class SGDBWorker(_NAGOThread):
         self._game_id = sgdb_game_id
         self.start()
 
-    def download_icon(self, icon_url: str, local_game_id: int, game_name: str = ""):
+    def download_icon(self, icon_url: str, local_game_id: int, game_name: str = "",
+                      out=None):
+        self._icon_out      = out           # None: ART_PATH/icons/<slug>_<id>.png
         self._mode          = "download_icon"
         self._cover_url     = icon_url
         self._local_game_id = local_game_id
@@ -224,7 +226,8 @@ class SGDBWorker(_NAGOThread):
                 r.raise_for_status()
                 if not r.content:
                     raise RuntimeError("Icon download failed — server returned an empty file.")
-                path = _save_icon_bytes(r.content, self._local_game_id, self._game_name)
+                path = _save_icon_bytes(r.content, self._local_game_id, self._game_name,
+                                        out=getattr(self, "_icon_out", None))
                 self.icon_downloaded.emit(self._local_game_id, path)
 
             elif self._mode == "download_hero":

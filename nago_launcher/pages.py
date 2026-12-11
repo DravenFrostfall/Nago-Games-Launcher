@@ -6,7 +6,7 @@ from pathlib import Path
 from PyQt6.QtCore import pyqtSignal, QEvent, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QPainterPath
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea,
     QSizePolicy, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -336,12 +336,16 @@ class _HistRow(QWidget):
         _MenuHoverSync(menu)
         ra, _ = _make_menu_row(menu, "arrows-counter-clockwise", "Restore")
         menu.addAction(ra)
+        ia, _ = _make_menu_row(menu, "image", "Change icon\u2026")
+        menu.addAction(ia)
         menu.addSeparator()
         xa, _ = _make_menu_row(menu, "trash", "Remove from History")
         menu.addAction(xa)
         a = menu.exec(e.globalPos())
         if a == ra:
             self._page.restore_requested.emit(int(self.row["id"]))
+        elif a == ia:
+            self._page._change_icon(self.row)
         elif a == xa:
             self._page._remove(int(self.row["id"]))
 
@@ -547,6 +551,60 @@ class HistoryPage(QWidget):
     def v2_restyle(self):
         self._restyle_heads()
         self._rebuild()
+
+    def _change_icon(self, row: dict):
+        """Right-click › Change icon…: the art window with only its Icons row
+        (SteamGridDB search, a file of your own, or Remove). Saved straight
+        to History's own icon (HISTORY_ICONS/<id>.png), never into the
+        Library's icon folder, where a game could share the file name."""
+        from .art_dialogs import ArtPickerDialog
+        from .art_workers import SGDBWorker
+        from .common import HISTORY_ICONS
+        from .db import _save_icon_bytes, load_config
+        hid, name = int(row["id"]), row.get("name") or ""
+        cur = (row.get("icon_path") or "").strip()
+        key = (load_config().get("sgdb_key", "") or "").strip().strip('"').strip("'")
+        dlg = ArtPickerDialog(key, name, {"icon": cur if cur and Path(cur).is_file() else ""},
+                              self.window(), only=("icon",))
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        sel = dlg.choice().get("icon")
+        if not sel:
+            return
+        dest = HISTORY_ICONS / f"{hid}.png"
+
+        def _store(path: str):
+            try:
+                con = db_con()
+                con.execute("UPDATE history SET icon_path=? WHERE id=?", (path, hid))
+                con.commit()
+                con.close()
+                if cur and cur != path:
+                    Path(cur).unlink(missing_ok=True)     # an older file name
+            except Exception as e:
+                _NAGOLog.session(f"[history] icon for {hid}: {e}")
+            self.refresh()
+
+        if sel[0] == "clear":
+            if dest.is_file():
+                dest.unlink(missing_ok=True)
+            _store("")
+        elif sel[0] == "local":
+            try:
+                _store(_save_icon_bytes(Path(sel[1]).read_bytes(), hid, name, out=dest))
+            except Exception as e:
+                NAGOMessageBox.warning(self, "Icon", f"Couldn't use that file:\n{e}")
+        else:
+            w = SGDBWorker(key)
+            if not hasattr(self, "_icon_workers"):
+                self._icon_workers = set()
+            self._icon_workers.add(w)
+            w.finished.connect(lambda w=w: self._icon_workers.discard(w))
+            w.finished.connect(w.deleteLater)
+            w.icon_downloaded.connect(lambda _i, p: _store(p))
+            w.error.connect(lambda e: NAGOMessageBox.warning(
+                self, "Icon", f"Couldn't download the icon:\n{e}"))
+            w.download_icon(sel[1], hid, name, out=dest)
 
     def _remove(self, hid: int):
         import html
