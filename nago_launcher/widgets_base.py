@@ -711,7 +711,8 @@ class NAGOCheckBox(QWidget):
         on = self._checked != self._inverted
         en = self.isEnabled()
         lt = _current_theme() == "light"
-        p.translate(0, max(0, (self.height() - self._switch_content_h()) // 2))
+        if getattr(self, "sw_centred", True):
+            p.translate(0, max(0, (self.height() - self._switch_content_h()) // 2))
         tr = QRectF(0.5, 1.5, self._SW_W - 1, self._SW_H - 1)
         if on:
             track = QColor(accent2 if (self._hovered and en) else accent)

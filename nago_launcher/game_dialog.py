@@ -1494,7 +1494,10 @@ class GameDialog(_NAGODialog):
 
         self._st_opti_combo = NAGOComboBox()
         self._st_opti_combo.setObjectName("dlgCombo")
-        self._st_opti_combo.addItem("Off", userData="")
+        # On/off is the switch (_st_opti_sw); the dropdown only says how, and
+        # keeps its pick, greyed, while the switch is off.
+        self._st_opti_sw = NAGOCheckBox("OptiScaler")
+        self._st_opti_sw.toggled.connect(self._st_opti_combo.setEnabled)
         # "Auto" emits PROTON_USE_OPTISCALER=1 and NO name, leaving protonfixes
         # on its own default — upscalers.py reads
         # env.get('PROTON_OPTISCALER_NAME', 'dxgi.dll'), so omitting the name is
@@ -1551,7 +1554,8 @@ class GameDialog(_NAGODialog):
                    self._st_hdr, self._st_mangohud, self._st_fps_combo,
                    self._st_ntsync_combo, self._st_no_esync, self._st_no_fsync,
                    self._st_wow64, self._st_jp_locale, self._st_legacy_dx,
-                   self._st_fsr4_combo, self._st_opti_combo, self._st_env_input,
+                   self._st_fsr4_combo, self._st_opti_combo, self._st_opti_sw,
+                   self._st_env_input,
                    self._st_args_input, self._st_output, self._st_copy_btn):
             self._park_lay.addWidget(_w)
 
@@ -1560,7 +1564,8 @@ class GameDialog(_NAGODialog):
             (self.game or {}).get("steam_opts", "") if self.game else "")
         for _w in (self._st_no_esync, self._st_no_fsync,
                    self._st_wow64, self._st_jp_locale, self._st_legacy_dx,
-                   self._st_mangohud, self._st_gamescope, self._st_hdr):
+                   self._st_mangohud, self._st_gamescope, self._st_hdr,
+                   self._st_opti_sw):
             _w.toggled.connect(self._rebuild_steam_opts)
         for _c in (self._st_fps_combo, self._st_ntsync_combo,
                    self._st_fsr4_combo, self._st_opti_combo):
@@ -3008,7 +3013,24 @@ class GameDialog(_NAGODialog):
                     self._hdr_cb.setChecked(True)
                 self._st_hdr.setChecked(self._hdr_cb.isChecked())
                 self._hdr_cb.toggled.connect(self._st_hdr.setChecked)
-                v.addWidget(self._v2_take(self._hdr_cb))
+                # HDR and MangoHud (+ its FPS cap on the right) share the
+                # first row; Gamescope with its size fields has the second.
+                self._st_mangohud.setSwitch(self._MH_DESC_OFF, label="MangoHud")
+                self._st_fps_combo.setItemText(0, "No FPS cap")
+                self._sync_mh_desc()
+                _hm = QWidget()
+                _hmh = QHBoxLayout(_hm)
+                _hmh.setContentsMargins(0, 0, 0, 0)
+                _hmh.setSpacing(28)
+                # Top-aligned and not centred in its box, so its toggle lines
+                # up with MangoHud's (whose label has a second line under it).
+                self._hdr_cb.sw_centred = False
+                _hmh.addWidget(self._v2_take(self._hdr_cb), 0, Qt.AlignmentFlag.AlignTop)
+                _hmh.addWidget(self._v2_row(self._st_mangohud, self._st_fps_combo), 1)
+                # Narrower than the page's dropdown column: the caps are short
+                # ("No FPS cap", "144"), and MangoHud's line needs the room.
+                self._st_fps_combo.setFixedWidth(150)
+                v.addWidget(_hm)
                 self._st_gamescope.setSwitch("", label="Gamescope")
                 # Size fields on the switch's own row (right-aligned, like the
                 # value combos beside MangoHud / FSR4) — one row instead of two.
@@ -3017,8 +3039,8 @@ class GameDialog(_NAGODialog):
                 _gsh.setContentsMargins(0, 0, 0, 0)
                 _gsh.setSpacing(8)
                 _gsh.addWidget(self._v2_take(self._st_gamescope), 1)
-                for _e, _wd, _sep in ((self._st_gs_w, 72, "×"), (self._st_gs_h, 72, "@"),
-                                      (self._st_gs_r, 60, None)):
+                for _e, _wd, _sep in ((self._st_gs_w, 100, "×"), (self._st_gs_h, 100, "@"),
+                                      (self._st_gs_r, 80, None)):
                     self._v2_take(_e)
                     _e.setFixedSize(_wd, 32)
                     _e.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -3032,10 +3054,6 @@ class GameDialog(_NAGODialog):
                     _e.setEnabled(self._st_gamescope.isChecked())
                     self._st_gamescope.toggled.connect(_e.setEnabled)
                 v.addWidget(_gs)
-                self._st_mangohud.setSwitch(self._MH_DESC_OFF, label="MangoHud")
-                self._st_fps_combo.setItemText(0, "No FPS cap")
-                self._sync_mh_desc()
-                v.addWidget(self._v2_row(self._st_mangohud, self._st_fps_combo))
             else:
                 self._hdr_cb.setSwitch("")
                 self._gamescope_cb.setSwitch("")
@@ -3072,12 +3090,10 @@ class GameDialog(_NAGODialog):
             if is_steam:
                 self._st_fsr4_sw = NAGOCheckBox()
                 self._st_fsr4_sw.setSwitch("Swaps FSR 3.1 for FSR 4", label="FSR4 upgrade")
-                self._st_opti_sw = NAGOCheckBox()
                 self._st_opti_sw.setSwitch("", label="OptiScaler")
                 self._st_fsr4_sw.setToolTip(
                     tips.FSR4)
                 self._v2_bind_steam_combo(self._st_fsr4_sw, self._st_fsr4_combo, "1")
-                self._v2_bind_steam_combo(self._st_opti_sw, self._st_opti_combo, "auto")
                 # OptiScaler (switch + dropdown) above FSR4 (switch only), so
                 # the row without a dropdown is the last one, not a hole in
                 # the dropdown column between two that have one.
@@ -3271,11 +3287,12 @@ class GameDialog(_NAGODialog):
 
             def _st_opti():
                 # "auto" leaves protonfixes on its own default, dxgi.dll.
-                _d = self._st_opti_combo.currentData() or ""
+                _d = self._st_opti_value()
                 return "dxgi" if _d == "auto" else _d[:-4] if _d.endswith(".dll") else _d
             _dh = self._v2_dll_hint(
                 self._st_env_input, lambda: game_bin_folders(_idir), _st_opti)
             self._st_opti_combo.currentIndexChanged.connect(_dh._sync)
+            self._st_opti_sw.toggled.connect(_dh._sync)
             v.addWidget(_dh)
             v.addWidget(self._v2_field("Game arguments", self._st_args_input))
         else:
@@ -3387,12 +3404,12 @@ class GameDialog(_NAGODialog):
             _sh.addWidget(_sl, 0, Qt.AlignmentFlag.AlignVCenter)
             self._v2_take(self._st_output)
             self._st_output.setMinimumHeight(0)
-            # Exactly three whole lines of its real font; anything longer
+            # Exactly five whole lines of its real font; anything longer
             # scrolls a line at a time, so a half-cut line never shows
             # (fit_whole_lines measures after the box is shown and styled —
             # measuring here, before the dialog's stylesheet reached it, came
             # out a few px off on some fonts and a 4th line peeked in).
-            fit_whole_lines(self._st_output, 3)
+            fit_whole_lines(self._st_output, 5)
             self._st_output.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
             self._st_output.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             _sh.addWidget(self._st_output, 1)
@@ -3416,7 +3433,7 @@ class GameDialog(_NAGODialog):
             "_hdr_cb", "_gamescope_cb", "_mangohud_cb", "_fsr4_cb", "_opti_cb",
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
-            "_st_legacy_dx", "_legacy_dx_cb",
+            "_st_legacy_dx", "_legacy_dx_cb", "_st_opti_sw",
             "_st_no_esync", "_st_no_fsync", "_use_nwjs_cb", "use_comet_chk")]
         for _w in _watch_toggles:
             if _w is not None:
@@ -3438,6 +3455,13 @@ class GameDialog(_NAGODialog):
         self._v2_go("display" if "display" in self._v2_pages else "game")
         self._v2_refresh_status()
         QTimer.singleShot(0, self._v2_auto_hero)
+
+    def _st_opti_value(self) -> str:
+        """Steam OptiScaler as saved / emitted: "" while the switch is off,
+        else the dropdown's pick ("auto" or a DLL name)."""
+        if not self._st_opti_sw.isChecked():
+            return ""
+        return self._st_opti_combo.currentData() or "auto"
 
     def _v2_bind_steam_combo(self, sw, combo, default_on):
         """Steam FSR4 / OptiScaler: a switch in front of the existing combo.
@@ -3538,7 +3562,7 @@ class GameDialog(_NAGODialog):
                     parts.append(f"{_sfps} FPS")
                 if self._st_fsr4_combo.currentData():
                     parts.append("FSR4")
-                if self._st_opti_combo.currentData():
+                if self._st_opti_value():
                     parts.append("OptiScaler")
             else:
                 if on("_gamescope_cb"):
@@ -5863,6 +5887,8 @@ class GameDialog(_NAGODialog):
                 if _c.itemData(_i) == d.get(_k):
                     _c.setCurrentIndex(_i)
                     break
+        self._st_opti_sw.setChecked(bool(d.get("opti_dll")))
+        self._st_opti_combo.setEnabled(self._st_opti_sw.isChecked())
 
         for _i in range(self._st_fps_combo.count()):
             if self._st_fps_combo.itemData(_i) == d.get("fps_limit"):
@@ -5937,7 +5963,7 @@ class GameDialog(_NAGODialog):
             "gs_probed": self._st_gs_probed,
             "hdr":       int(self._st_hdr.isChecked()),
             "fsr4_ver":  self._st_fsr4_combo.currentData() or "",
-            "opti_dll":  self._st_opti_combo.currentData() or "",
+            "opti_dll":  self._st_opti_value(),
             "env":       self._st_env_input.text().strip(),
             "args":      self._st_args_input.text().strip(),
         }
@@ -6136,7 +6162,7 @@ class GameDialog(_NAGODialog):
         # Wineland's name for the same request (see the launch path).
         if _ver and not re.search(r"(?:^|\s)PROTON_UPSCALER_UPGRADE=", _extra):
             env.append("PROTON_UPSCALER_UPGRADE=1")
-        _dll = self._st_opti_combo.currentData() or ""
+        _dll = self._st_opti_value()
         if _dll:
             env.append("PROTON_USE_OPTISCALER=1")
             # "auto" is a UI sentinel, never a value: omitting the name is the
