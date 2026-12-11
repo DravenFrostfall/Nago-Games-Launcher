@@ -24,6 +24,7 @@ from .proton import (
     find_proton_installations, find_system_wine,
 )
 from . import tooltips as tips
+from .optiscaler import asi_loader_file
 
 
 # ── Combo separator delegate ───────────────────────────────────────────────────
@@ -562,6 +563,7 @@ class _PPRow(QWidget):
         self.text, self.count, self.pills, self.date = text, count, list(pills), date
         self.current, self.marker, self.icon, self.disabled = current, marker, icon, disabled
         self.hot = False        # hover / keyboard
+        self.ok = False         # green check at the right end (e.g. "installed")
         self.active = False     # the family whose builds are showing
         self.setFixedHeight(self.H)
         self.setMouseTracking(True)
@@ -631,6 +633,16 @@ class _PPRow(QWidget):
             col = QColor(_t("#e4e4e7", "#27272a") if (self.hot or self.active) else _t("#c8c8d0", "#3f3f46"))
         p.setPen(col)
         right = r.right() - 10
+        if self.ok:
+            pen = QPen(QColor(_t("#4ade80", "#16a34a")), 2.2, Qt.PenStyle.SolidLine,
+                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            cy = r.center().y()
+            path = QPainterPath()
+            path.moveTo(right - 12, cy); path.lineTo(right - 8, cy + 4); path.lineTo(right - 1, cy - 4)
+            p.drawPath(path)
+            right -= 22
+            p.setPen(col)
         # Right side: date / count, then pills leftwards.
         if self.date or self.count:
             p.setFont(sm)
@@ -1010,6 +1022,60 @@ class ProtonPanesCombo(NAGOComboBox):
             old.hide()
             old.deleteLater()
         self._popup = _ProtonPanesPopup(self)
+        self._popup.item_selected.connect(self._on_item_selected)
+        self._set_open(True)
+        self._popup.showUnder(self)
+
+
+class _OptiPanesPopup(_ProtonPanesPopup):
+    """OptiScaler's load method: DLL names on one pane, ASI loader names on
+    the other — the same two-pane picker as Proton's."""
+    FAMILIES = (
+        ("dll", "As a DLL", tips.OPTI_AS_DLL),
+        ("asi", "ASI loader", tips.OPTI_AS_ASI),
+    )
+    STRIP = {"asi": ("ASI loader:", "ASI:")}
+    HAS_CUSTOM = False
+    SHOW_COUNTS = False
+    NOTES_AS_TIPS = True
+    _LEFT_W = 150
+    MIN_RIGHT_W = 220
+
+    def _family_of(self, data, fam, detail):
+        return "asi" if str(data).startswith("asi:") else "dll"
+
+    # Ultimate ASI Loader is a separate download (Settings -> Tools): the
+    # ASI loader family gets a green check when it's installed, and is
+    # greyed out, names and all, when it isn't. A saved ASI pick still
+    # shows as the current one.
+    def _group(self):
+        self._asi_ok = asi_loader_file() is not None
+        super()._group()
+        if not self._asi_ok:
+            for it in self._fams.get("asi", []):
+                it["enabled"] = False
+
+    def _build_left(self):
+        super()._build_left()
+        row = self._fam_rows.get("asi")
+        if row is not None:
+            row.ok = self._asi_ok
+            row.disabled = not self._asi_ok
+            row.setCursor(Qt.CursorShape.PointingHandCursor if self._asi_ok
+                          else Qt.CursorShape.ArrowCursor)
+            row.setToolTip(tips.OPTI_AS_ASI if self._asi_ok else
+                           "Ultimate ASI Loader isn't installed — Settings → Tools → "
+                           "Ultimate ASI Loader.")
+
+
+class OptiPanesCombo(NAGOComboBox):
+    """NAGOComboBox whose popup is the two-pane DLL / ASI picker."""
+    def showPopup(self):
+        old = self._live_popup()
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        self._popup = _OptiPanesPopup(self)
         self._popup.item_selected.connect(self._on_item_selected)
         self._set_open(True)
         self._popup.showUnder(self)
