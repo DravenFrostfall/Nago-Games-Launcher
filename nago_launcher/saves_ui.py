@@ -31,7 +31,7 @@ from .threads import _NAGOThread
 from .tools import find_ludusavi
 from .saves import (
     _detect_renpy, _find_install_dir, _find_renpy_save_dir_candidates,
-    _renpy_save_globs, ludusavi_roots_for_game,
+    _renpy_save_globs, ludusavi_roots_for_game, resolve_steam_prefix,
 )
 from . import tooltips as tips
 
@@ -1057,6 +1057,33 @@ def _map_restore_target(path: str, redirects: list[dict]) -> str:
     return path
 
 
+def _restore_prefix_base(game: dict) -> str:
+    """Where this game's Wine saves live NOW: the folder holding drive_c, used
+    as the redirect target when a backup's baked paths point elsewhere.
+
+      • proton / gog : NAGO's prefix for the game (its prefix_path override,
+                       else the derived one). A real nested pfx/ (a Steam-style
+                       folder picked as the prefix) is the drive_c holder; umu's
+                       pfx -> . symlink is not.
+      • steam        : Steam's own compatdata/<appid>/pfx, if it exists. Never
+                       a NAGO prefix — this used to fall through to one, so a
+                       Steam restore "succeeded" into a folder nothing reads.
+      • anything else: '' (no prefix → no redirect)."""
+    gt = (game.get("game_type") or "").strip()
+    if gt in ("proton", "gog"):
+        base = _current_prefix_base(game)
+        if not base:
+            return ""
+        nested = Path(base) / "pfx"
+        if nested.is_dir() and not nested.is_symlink():
+            return str(nested)
+        return base
+    if gt == "steam":
+        pfx = resolve_steam_prefix((game.get("exe_path") or "").strip())
+        return str(pfx) if pfx else ""
+    return ""
+
+
 def _probe_restore_plan(game: dict, title: str, restore_root: str = "",
                         backup_id: str = "", tag: str = "plan") -> dict:
     """Ask ludusavi what a restore of this title WOULD do, and derive the whole
@@ -1108,20 +1135,22 @@ def _probe_restore_plan(game: dict, title: str, restore_root: str = "",
     plan["baked"]   = baked
     plan["n_files"] = len(baked)
 
-    current = _current_prefix_base(game)
+    current = _restore_prefix_base(game)
     plan["prefix_base"] = current or ""
 
     # Redirects only apply to prefix-relative paths. No current prefix (native,
     # or an unresolvable one) means nothing to retarget — leave paths alone.
     if current:
-        cur_norm = str(Path(current))
+        # Compared resolved, so umu's pfx -> . symlink (".../X/pfx" vs
+        # ".../X") isn't mistaken for a moved prefix while it exists.
+        cur_norm = os.path.realpath(current)
         sources: set[str] = set()
         for path in baked:
             i = path.find("/drive_c/")
             if i != -1:
                 sources.add(path[:i])
         for src in sorted(sources):
-            if str(Path(src)) != cur_norm:
+            if os.path.realpath(src) != cur_norm:
                 plan["redirects"].append({"source": src, "target": current})
 
     plan["targets"] = [_map_restore_target(pth, plan["redirects"]) for pth in baked]
@@ -1266,7 +1295,7 @@ class LudusaviRestoreWorker(_NAGOThread):
                 ctx.get("title")        == self._title and
                 ctx.get("restore_root") == self._restore_root and
                 ctx.get("backup_id")    == self._backup_id and
-                ctx.get("prefix_base")  == (_current_prefix_base(self._game) or "")
+                ctx.get("prefix_base")  == (_restore_prefix_base(self._game) or "")
             )
             if same:
                 return ctx

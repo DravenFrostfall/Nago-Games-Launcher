@@ -2488,6 +2488,19 @@ class GameDialog(_NAGODialog):
         self._measure_shader_cache()
         return w
 
+    def _restore_blocked_by_running(self) -> bool:
+        """A running game rewrites its saves on its next autosave or on quit,
+        so restoring under it is lost work at best. The backups window still
+        opens (to look or delete); only the restore itself is refused."""
+        if not self._game_running_here():
+            return False
+        NAGOMessageBox.warning(
+            self, "Game Running",
+            f"Close \"{self.game.get('name', '')}\" before restoring saves.\n\n"
+            "A running game writes its own saves on its next autosave or when "
+            "it quits, replacing the ones you restored.")
+        return True
+
     def _game_running_here(self) -> bool:
         lib = getattr(self.parent(), "library_page", None)
         gid = self.game.get("id")
@@ -5210,6 +5223,8 @@ class GameDialog(_NAGODialog):
         # No conflicts: nothing would be overwritten, so restore silently
         # without prompting.
 
+        if self._restore_blocked_by_running():
+            return
         self._bk_set_busy(True, "Restoring (manual)...")
         self._manual_restore_worker = ManualRestoreWorker(self.game, paths)
         self._manual_restore_worker.done.connect(self._on_manual_restore_done)
@@ -5263,10 +5278,21 @@ class GameDialog(_NAGODialog):
             (self.game.get("name") or "").strip()
         )
         _manual_backup_exists = _manual_root.is_dir() and any(_manual_root.iterdir())
-        if _manual_backup_exists and (_bk_location == "manual" or
-                                      not (LUDUSAVI_BIN.exists() or shutil.which("ludusavi"))):
-            self._restore_manual()
-            return
+        if _manual_backup_exists:
+            # Ludusavi backup for this game on disk at all? A game re-added
+            # from History comes back with backup_location unset, so "manual"
+            # alone missed its raw-copy backup and said "No Backup Found".
+            try:
+                _st = (self._bk_db_read()[0] or "").strip()
+            except Exception:
+                _st = ""
+            _ludu_has = bool(_st) and any(
+                (r / _ludusavi_sanitize_title(_st) / "mapping.yaml").exists()
+                for r in (LUDUSAVI_MANUAL_BACKUPS, LUDUSAVI_AUTO_BACKUPS))
+            if (_bk_location == "manual" or not _ludu_has
+                    or not (LUDUSAVI_BIN.exists() or shutil.which("ludusavi"))):
+                self._restore_manual()
+                return
 
         if not LUDUSAVI_BIN.exists() and not shutil.which("ludusavi"):
             NAGOMessageBox.warning(self, "Ludusavi Not Installed",
@@ -5461,6 +5487,10 @@ class GameDialog(_NAGODialog):
         title = getattr(self, "_rs_current_title", "")
         if not title:
             self._restore_next_in_queue()
+            return
+        if self._restore_blocked_by_running():
+            self._rs_queue = []
+            self._finish_restore_batch()
             return
         n_done = len(self._rs_results) + 1
         self._bk_set_busy(True, f"Restoring ({n_done})...")
