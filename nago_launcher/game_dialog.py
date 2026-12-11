@@ -5344,7 +5344,7 @@ class GameDialog(_NAGODialog):
         # is for (fresh prefix, reinstall, wiped saves): it then cleared the
         # stored title and dropped into the manual *backup* fallback, opening
         # the "Back up now" path picker from a Restore click.
-        self._bk_set_busy(True, "Reading versions...")
+        self._bk_set_busy(True)   # quiet: opening the backups window isn't news
         self._on_find_resolved_for_restore([stored_title])
 
     def _on_find_resolved_for_restore(self, titles: list):
@@ -5394,7 +5394,7 @@ class GameDialog(_NAGODialog):
         if _cached is not None:
             _got(list(_cached))
             return
-        self._bk_set_busy(True, "Reading versions...")
+        self._bk_set_busy(True)   # quiet: opening the backups window isn't news
         self._rs_list_worker = LudusaviBackupsListWorker(title, root)
         self._rs_list_worker.listed.connect(_got)
         self._rs_list_worker.failed.connect(lambda _m: _got([]))
@@ -5413,7 +5413,7 @@ class GameDialog(_NAGODialog):
         if not title:
             self._restore_next_in_queue()
             return
-        self._bk_set_busy(True, "Checking saves...")
+        self._bk_set_busy(True)
         self._rs_probe_worker = LudusaviRestorePreviewWorker(
             self.game, title, restore_root=getattr(self, "_bk_restore_root", "")
         )
