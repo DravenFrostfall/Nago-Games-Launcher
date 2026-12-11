@@ -37,7 +37,8 @@ from .gog import (
 )
 from .theme import _current_theme, _t, _tint
 from .icons import _ButtonSpinner, ph_icon, store_icon, WINDOWS_EXE_EXTS
-from .widgets_base import (_HairLine, _NAGODialog, FixedSlotLabel, NAGOCheckBox, NAGOMessageBox,
+from .widgets_base import (_ElideLabel, _HairLine, _NAGODialog, FixedSlotLabel, NAGOCheckBox,
+    NAGOMessageBox,
     fit_whole_lines)
 from .prefix import (
     _norm_prefix_path, _path_within, _tidy_folder_title,
@@ -2630,13 +2631,15 @@ class GameDialog(_NAGODialog):
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(12)
-        lbl = QLabel("")
+        # Sits in the field's label row (right of "Environment variables"):
+        # one line, ending in … with the full text on hover if it's long.
+        lbl = _ElideLabel("")
         lbl.setObjectName("fieldHint")
-        lbl.setWordWrap(True)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         h.addWidget(lbl, 1)
         btn = QPushButton("Add overrides")
         btn.setObjectName("secondary")
-        _tight_btn(btn, 32)
+        _tight_btn(btn, 24)
         btn.setToolTip(tips.ADD_OVERRIDES)
         h.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
         st = {"found": find_proxy_dlls(folders()), "missing": []}
@@ -2683,6 +2686,7 @@ class GameDialog(_NAGODialog):
 
         btn.clicked.connect(_add)
         env_input.textChanged.connect(lambda _t: _sync())
+        row._fill = True        # _v2_field: give it the label row's free width
         row._rescan = _rescan
         row._sync = _sync
         _sync()
@@ -2698,9 +2702,13 @@ class GameDialog(_NAGODialog):
         lbl = QLabel(label)
         lbl.setObjectName("fieldHintSm")
         head.addWidget(lbl)
-        head.addStretch(1)
-        if right is not None:
-            head.addWidget(right)
+        if right is not None and getattr(right, "_fill", False):
+            head.addSpacing(16)
+            head.addWidget(right, 1)
+        else:
+            head.addStretch(1)
+            if right is not None:
+                head.addWidget(right)
         v.addLayout(head)
         v.addWidget(self._v2_take(widget))
         return box
@@ -3013,47 +3021,50 @@ class GameDialog(_NAGODialog):
                     self._hdr_cb.setChecked(True)
                 self._st_hdr.setChecked(self._hdr_cb.isChecked())
                 self._hdr_cb.toggled.connect(self._st_hdr.setChecked)
-                # HDR and MangoHud (+ its FPS cap on the right) share the
-                # first row; Gamescope with its size fields has the second.
+                # Two rows on one grid: HDR | MangoHud + FPS cap, then
+                # Gamescope | its size fields. The fields start where
+                # MangoHud's switch does and the refresh-rate box sits under
+                # the FPS cap (both 150 px), so the right side reads as one
+                # column.
                 self._st_mangohud.setSwitch(self._MH_DESC_OFF, label="MangoHud")
                 self._st_fps_combo.setItemText(0, "No FPS cap")
                 self._sync_mh_desc()
-                _hm = QWidget()
-                _hmh = QHBoxLayout(_hm)
-                _hmh.setContentsMargins(0, 0, 0, 0)
-                _hmh.setSpacing(28)
+                self._st_gamescope.setSwitch("", label="Gamescope")
+                _grid = QGridLayout()
+                _grid.setContentsMargins(0, 0, 0, 0)
+                _grid.setHorizontalSpacing(28)
+                _grid.setVerticalSpacing(12)
+                _grid.setColumnStretch(1, 1)
                 # Top-aligned and not centred in its box, so its toggle lines
                 # up with MangoHud's (whose label has a second line under it).
                 self._hdr_cb.sw_centred = False
-                _hmh.addWidget(self._v2_take(self._hdr_cb), 0, Qt.AlignmentFlag.AlignTop)
-                _hmh.addWidget(self._v2_row(self._st_mangohud, self._st_fps_combo), 1)
+                _grid.addWidget(self._v2_take(self._hdr_cb), 0, 0, Qt.AlignmentFlag.AlignTop)
+                _grid.addWidget(self._v2_row(self._st_mangohud, self._st_fps_combo), 0, 1)
                 # Narrower than the page's dropdown column: the caps are short
                 # ("No FPS cap", "144"), and MangoHud's line needs the room.
                 self._st_fps_combo.setFixedWidth(150)
-                v.addWidget(_hm)
-                self._st_gamescope.setSwitch("", label="Gamescope")
-                # Size fields on the switch's own row (right-aligned, like the
-                # value combos beside MangoHud / FSR4) — one row instead of two.
+                _grid.addWidget(self._v2_take(self._st_gamescope), 1, 0, Qt.AlignmentFlag.AlignVCenter)
                 _gs = QWidget()
                 _gsh = QHBoxLayout(_gs)
                 _gsh.setContentsMargins(0, 0, 0, 0)
                 _gsh.setSpacing(8)
-                _gsh.addWidget(self._v2_take(self._st_gamescope), 1)
-                for _e, _wd, _sep in ((self._st_gs_w, 100, "×"), (self._st_gs_h, 100, "@"),
-                                      (self._st_gs_r, 80, None)):
+                for _e, _sep in ((self._st_gs_w, "×"), (self._st_gs_h, "@"), (self._st_gs_r, None)):
                     self._v2_take(_e)
-                    _e.setFixedSize(_wd, 32)
+                    _e.setFixedHeight(32)
+                    _e.setMinimumWidth(56)
                     _e.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                    _gsh.addWidget(_e)
+                    _gsh.addWidget(_e, 1)
                     if _sep:
                         _sl = QLabel(_sep)
                         _sl.setObjectName("fieldHint")
                         _gsh.addWidget(_sl)
+                self._st_gs_r.setFixedWidth(150)
                 self._st_gs_r.setPlaceholderText("Hz")
                 for _e in (self._st_gs_w, self._st_gs_h, self._st_gs_r):
                     _e.setEnabled(self._st_gamescope.isChecked())
                     self._st_gamescope.toggled.connect(_e.setEnabled)
-                v.addWidget(_gs)
+                _grid.addWidget(_gs, 1, 1)
+                v.addLayout(_grid)
             else:
                 self._hdr_cb.setSwitch("")
                 self._gamescope_cb.setSwitch("")
@@ -3094,11 +3105,19 @@ class GameDialog(_NAGODialog):
                 self._st_fsr4_sw.setToolTip(
                     tips.FSR4)
                 self._v2_bind_steam_combo(self._st_fsr4_sw, self._st_fsr4_combo, "1")
-                # OptiScaler (switch + dropdown) above FSR4 (switch only), so
-                # the row without a dropdown is the last one, not a hole in
-                # the dropdown column between two that have one.
-                v.addWidget(self._v2_row(self._st_opti_sw, self._st_opti_combo))
-                v.addWidget(self._v2_solo(self._st_fsr4_sw))
+                # FSR4, then OptiScaler + its dropdown, on one row — laid out
+                # like HDR + MangoHud above. Toggles line up at the top (FSR4
+                # has a second line under its label); the dropdown is 150 px
+                # here so both fit.
+                self._st_opti_sw.sw_centred = False
+                _uo = QWidget()
+                _uoh = QHBoxLayout(_uo)
+                _uoh.setContentsMargins(0, 0, 0, 0)
+                _uoh.setSpacing(28)
+                _uoh.addWidget(self._v2_take(self._st_fsr4_sw), 0, Qt.AlignmentFlag.AlignTop)
+                _uoh.addWidget(self._v2_row(self._st_opti_sw, self._st_opti_combo), 1)
+                self._st_opti_combo.setFixedWidth(150)
+                v.addWidget(_uo)
             else:
                 if is_pg:
                     # OptiScaler section: OptiScaler + its load method on one
@@ -3280,7 +3299,7 @@ class GameDialog(_NAGODialog):
                 grid.addWidget(self._v2_take(_cb), _r, _cl, Qt.AlignmentFlag.AlignTop)
             v.addLayout(grid)
             v.addWidget(self._v2_sep())
-            v.addWidget(self._v2_field("Environment variables", self._st_env_input))
+            _st_env_at = v.count()
             # Steam: NAGO knows only the install folder — look where an .exe is
             # (game_bin_folders).
             _idir = (self.game.get("install_dir") or "").strip()
@@ -3293,7 +3312,8 @@ class GameDialog(_NAGODialog):
                 self._st_env_input, lambda: game_bin_folders(_idir), _st_opti)
             self._st_opti_combo.currentIndexChanged.connect(_dh._sync)
             self._st_opti_sw.toggled.connect(_dh._sync)
-            v.addWidget(_dh)
+            v.insertWidget(_st_env_at, self._v2_field("Environment variables",
+                                                      self._st_env_input, _dh))
             v.addWidget(self._v2_field("Game arguments", self._st_args_input))
         else:
             v.addWidget(self._v2_field("Arguments", self.launch_args_input))
@@ -3307,7 +3327,8 @@ class GameDialog(_NAGODialog):
             _hk.addWidget(self._v2_field("Before launch", self.pre_launch_input), 1)
             _hk.addWidget(self._v2_field("After exit", self.post_exit_input), 1)
             v.addLayout(_hk)
-            v.addWidget(self._v2_field("Environment variables", self.env_vars_input))
+            _env_at = v.count()
+            _dh = None
             # Wine entries: mod-loader DLLs beside the exe, and override typos.
             if cur in ("proton", "gog"):
                 def _exe_dir():
@@ -3348,7 +3369,8 @@ class GameDialog(_NAGODialog):
                 if cur == "gog":
                     self.gog_exe_input.textChanged.connect(_ore)
                     self.gog_combo.currentIndexChanged.connect(_ore)
-                v.addWidget(_dh)
+            v.insertWidget(_env_at, self._v2_field("Environment variables",
+                                                   self.env_vars_input, _dh))
             # Footer, pinned to the card's bottom (the stretch goes above it):
             # GOG online, then the shader cache — each behind a separator, so
             # the text fields stay together at the top.
@@ -3404,12 +3426,12 @@ class GameDialog(_NAGODialog):
             _sh.addWidget(_sl, 0, Qt.AlignmentFlag.AlignVCenter)
             self._v2_take(self._st_output)
             self._st_output.setMinimumHeight(0)
-            # Exactly five whole lines of its real font; anything longer
+            # Exactly six whole lines of its real font; anything longer
             # scrolls a line at a time, so a half-cut line never shows
             # (fit_whole_lines measures after the box is shown and styled —
             # measuring here, before the dialog's stylesheet reached it, came
             # out a few px off on some fonts and a 4th line peeked in).
-            fit_whole_lines(self._st_output, 5)
+            fit_whole_lines(self._st_output, 6)
             self._st_output.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
             self._st_output.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             _sh.addWidget(self._st_output, 1)
