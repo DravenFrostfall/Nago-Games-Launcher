@@ -444,20 +444,19 @@ QPushButton#envDelBtn:hover {
     border-color: #f87171;
     background: transparent;
 }
-/* The env list's + (Add variable): same box as the trash buttons, green
-   on hover instead of red. */
+/* The env list's + (Add variable): filled box with the same hover and
+   pressed colours as the other Nago buttons (compatBtn: Winecfg, Install...). */
 QPushButton#envAddBtn {
-    background: transparent;
-    color: __T_TEXT4__;
+    background: __T_SURFACE__;
+    color: __T_TEXT2__;
     border: 1px solid __T_BORDER2__;
     border-radius: 6px;
     font-size: 14px;
     padding: 0px;
 }
 QPushButton#envAddBtn:hover {
-    color: #22c55e;
-    border-color: #22c55e;
-    background: transparent;
+    background: __T_HOVER__;
+    border-color: __T_TEXT6__;
 }
 /* Env list: no box, no row lines, no header band — fields sit straight on
    the section card like every other field in Settings. */
@@ -993,7 +992,7 @@ QPushButton#envDelBtn:pressed {
 }
 QPushButton#envAddBtn:pressed {
     background: __T_PRESS__;
-    border-color: #22c55e;
+    border-color: __T_BORDER_H__;
 }
 QPushButton#winBtn:pressed {
     background: __T_WINBTN_PRESS__;
