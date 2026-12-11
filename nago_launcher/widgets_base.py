@@ -916,6 +916,101 @@ class _ElideLabel(QLabel):
             self.setToolTip(self._full if shown != self._full else "")
 
 
+class _WholeLines(QObject):
+    """Keeps a QTextEdit showing only whole lines: its height is exactly
+    `lines` lines of its real font (measured after it's shown and styled, not
+    guessed up front), and scrolling — wheel, scrollbar, selection — always
+    comes to rest on a line boundary, so no half-cut line ever peeks in at
+    the top or bottom. Use fit_whole_lines(edit, n)."""
+    _WHEEL_PER_LINE = 40        # a mouse notch (120) = 3 lines
+
+    def __init__(self, edit, lines: int):
+        super().__init__(edit)
+        self._e, self._n = edit, max(1, int(lines))
+        self._acc = 0
+        self._busy = False
+        edit.document().setDocumentMargin(0)   # line k starts at k * line height
+        edit.setSizePolicy(edit.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Fixed)
+        edit.installEventFilter(self)
+        edit.viewport().installEventFilter(self)
+        sb = edit.verticalScrollBar()
+        sb.valueChanged.connect(lambda _v: self._snap())
+        sb.sliderReleased.connect(self._snap)
+        QTimer.singleShot(0, self._fit)
+
+    def line_h(self) -> float:
+        doc = self._e.document().clone(self)
+        doc.setDocumentMargin(0)
+        doc.setTextWidth(1000)
+        doc.setPlainText("M")
+        h1 = doc.size().height()
+        doc.setPlainText("M\nM")
+        h2 = doc.size().height()
+        doc.deleteLater()
+        return max(1.0, h2 - h1 if h2 > h1 else h1)
+
+    def _fit(self):
+        e = self._e
+        if self._busy:
+            return
+        self._busy = True
+        try:
+            e.ensurePolished()
+            chrome = e.height() - e.viewport().height()
+            if chrome < 0 or e.viewport().height() <= 0:
+                chrome = 2 * e.frameWidth()
+            want = chrome + round(self._n * self.line_h())
+            if e.height() != want or e.minimumHeight() != want:
+                e.setFixedHeight(want)
+        finally:
+            self._busy = False
+        QTimer.singleShot(0, self._snap)
+
+    def _snap(self):
+        sb = self._e.verticalScrollBar()
+        if sb.isSliderDown() or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        lh = self.line_h()
+        v = sb.value()
+        r = min(sb.maximum(), round(round(v / lh) * lh))
+        if r != v:
+            sb.setValue(r)
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if obj is self._e:
+            if t in (QEvent.Type.Show, QEvent.Type.FontChange, QEvent.Type.StyleChange,
+                     QEvent.Type.Resize):
+                QTimer.singleShot(0, self._fit)
+        elif t == QEvent.Type.Wheel:
+            sb = self._e.verticalScrollBar()
+            if sb.maximum() <= 0:
+                return False
+            self._acc += ev.angleDelta().y()
+            n = int(self._acc / self._WHEEL_PER_LINE)
+            if n:
+                self._acc -= n * self._WHEEL_PER_LINE
+                lh = self.line_h()
+                k = round(sb.value() / lh) - n
+                sb.setValue(max(0, min(sb.maximum(), round(k * lh))))
+            ev.accept()
+            return True
+        elif t == QEvent.Type.MouseButtonRelease:
+            QTimer.singleShot(0, self._snap)
+        return False
+
+
+def fit_whole_lines(edit, lines: int) -> "_WholeLines":
+    """Size a QTextEdit to exactly `lines` lines and keep it scrolled to whole lines."""
+    old = getattr(edit, "_whole_lines", None)
+    if old is not None:
+        old._n = max(1, int(lines))
+        QTimer.singleShot(0, old._fit)
+        return old
+    edit._whole_lines = _WholeLines(edit, lines)
+    return edit._whole_lines
+
+
 class FixedSlotLabel(QLabel):
     """A word-wrapped label that takes the height its layout gives it and
     never asks for its own. A wrapping QLabel reports height-for-width, and

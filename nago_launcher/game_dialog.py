@@ -37,7 +37,8 @@ from .gog import (
 )
 from .theme import _current_theme, _t, _tint
 from .icons import _ButtonSpinner, ph_icon, store_icon, WINDOWS_EXE_EXTS
-from .widgets_base import _HairLine, _NAGODialog, FixedSlotLabel, NAGOCheckBox, NAGOMessageBox
+from .widgets_base import (_HairLine, _NAGODialog, FixedSlotLabel, NAGOCheckBox, NAGOMessageBox,
+    fit_whole_lines)
 from .prefix import (
     _norm_prefix_path, _path_within, _tidy_folder_title,
     _trash_or_delete_path, add_dll_overrides, apply_user_env, clean_game_name,
@@ -3386,26 +3387,14 @@ class GameDialog(_NAGODialog):
             _sh.addWidget(_sl, 0, Qt.AlignmentFlag.AlignVCenter)
             self._v2_take(self._st_output)
             self._st_output.setMinimumHeight(0)
-            # Exactly three lines tall (measured from the polished mono font),
-            # so no half-cut line peeks in — anything longer scrolls. Was four;
-            # three gives the Display card room for the "Game supports" line
-            # without growing the dialog past 784.
-            self._st_output.ensurePolished()
-            self._st_output.document().setDocumentMargin(3)
-            # Measured from a real 3-line layout of the same document (font,
-            # margin), not from integer lineSpacing — fractional scaling and
-            # font leading make that come up a pixel short, which shows a
-            # scrollbar on exactly three lines. +12 QSS padding, +2 border,
-            # +2 slack.
-            _probe = self._st_output.document().clone(self._st_output)
-            _probe.setTextWidth(1000)
-            _probe.setPlainText("M\nM\nM")
-            _probe_h = int(_probe.size().height() + 0.999)
-            _probe.deleteLater()
-            self._st_output.setFixedHeight(_probe_h + 12 + 2 + 2)
+            # Exactly three whole lines of its real font; anything longer
+            # scrolls a line at a time, so a half-cut line never shows
+            # (fit_whole_lines measures after the box is shown and styled —
+            # measuring here, before the dialog's stylesheet reached it, came
+            # out a few px off on some fonts and a 4th line peeked in).
+            fit_whole_lines(self._st_output, 3)
             self._st_output.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
             self._st_output.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            self._st_output.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             _sh.addWidget(self._st_output, 1)
             self._v2_take(self._st_copy_btn)
             self._st_copy_btn.setIcon(QIcon())
@@ -3418,6 +3407,9 @@ class GameDialog(_NAGODialog):
             self._st_copy_btn.style().polish(self._st_copy_btn)
             _sh.addWidget(self._st_copy_btn, 0, Qt.AlignmentFlag.AlignVCenter)
             layout.addWidget(_sw)
+            # Hidden on the Save backups tab (_v2_go): backups don't touch the
+            # launch line, and that tab needs the height for its save list.
+            self._st_bar = _sw
 
         # ── Live status lines in the nav ────────────────────────────────────
         _watch_toggles = [getattr(self, n, None) for n in (
@@ -3478,6 +3470,8 @@ class GameDialog(_NAGODialog):
         self._v2_stack.setCurrentWidget(self._v2_pages[key])
         for k, it in self._v2_nav.items():
             it.setActive(k == key)
+        if getattr(self, "_st_bar", None) is not None:
+            self._st_bar.setVisible(key != "backup")
         if key == "backup" and hasattr(self, "_bk_list"):
             self._bk_list_seen = True
             self._bk_list_load()
