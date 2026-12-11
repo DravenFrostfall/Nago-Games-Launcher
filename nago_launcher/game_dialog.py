@@ -1766,7 +1766,7 @@ class GameDialog(_NAGODialog):
         )
 
         # How OptiScaler gets loaded, in one two-pane picker (the same kind
-        # as Proton's): "As a DLL" — under one of its DLL names — or "As ASI"
+        # as Proton's): "As a DLL" — under one of its DLL names — or "ASI loader"
         # — OptiScaler.asi through an ASI loader under the picked name.
         # Item data is the stored setting minus OptiPatcher: "winmm.dll",
         # "asi:auto", "asi:dinput8.dll".
@@ -1779,7 +1779,7 @@ class GameDialog(_NAGODialog):
         if _opti_opt["loader"] and _opti_opt["loader"] not in _asi_menu:
             _asi_menu.append(_opti_opt["loader"])     # an older pick stays visible
         for _dll in _asi_menu:
-            self._opti_dll_combo.addItem("ASI: " + ("Auto" if _dll == "auto" else _dll),
+            self._opti_dll_combo.addItem("ASI loader: " + ("Auto" if _dll == "auto" else _dll),
                                          userData="asi:" + _dll)
         self._opti_dll_combo.setToolTip(
             tips.OPTI_METHOD)
@@ -7339,10 +7339,16 @@ class GameDialog(_NAGODialog):
         elif on:
             plan = self._opti_plan_from_ui()
             if plan:
-                if asi and plan.get("loader") and not plan.get("blocker"):
-                    info = (f"Via the game's {plan['loader']}"
+                # Say what actually loads it: OptiScaler itself under a DLL
+                # name, or an ASI loader (the game's or NAGO's) that then
+                # loads OptiScaler.asi. "Via NAGO's winmm.dll" read as if
+                # OptiScaler were that file.
+                if not asi and not plan.get("blocker"):
+                    info = f"Loaded as {combo.currentData()}"
+                elif asi and plan.get("loader") and not plan.get("blocker"):
+                    info = (f"Loaded by the game's ASI loader ({plan['loader']})"
                             if plan.get("own_loader")
-                            else f"Via NAGO's {plan['loader']}")
+                            else f"Loaded by NAGO's ASI loader ({plan['loader']})")
                 if plan.get("blocker"):
                     msg = (f"{plan['blocker']}, so OptiScaler would be skipped. "
                            f"Pick a different name, or remove that file.")
@@ -7356,7 +7362,7 @@ class GameDialog(_NAGODialog):
         lbl.setVisible(bool(msg))
         # What the ASI choice resolves to, in OptiScaler's own subtitle line.
         if cb._switch:
-            cb.setDescription(info if (on and asi and info)
+            cb.setDescription(info if (on and info)
                               else "Replaces the game's upscaler")
 
     def _on_opti_ini_edit(self) -> None:

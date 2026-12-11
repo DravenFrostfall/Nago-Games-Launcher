@@ -582,7 +582,7 @@ def _optiscaler_proton(plan: LaunchPlan, dll: str, why: str) -> None:
         "needs GE-Proton 11+ or Proton-CachyOS, and loads prefix-wide "
         "(launchers too).")
     skipped = [n for n, on in (
-        ("As ASI", po["method"] == "asi"),
+        ("loading through an ASI loader", po["method"] == "asi"),
         (f"{po['dll']} (not in Proton's package)",
          po["method"] == "dll" and po["dll"] not in PROTON_OPTISCALER_NAMES),
         ("OptiPatcher", po["patcher"])) if on]

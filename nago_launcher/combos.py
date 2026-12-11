@@ -1020,9 +1020,9 @@ class _OptiPanesPopup(_ProtonPanesPopup):
     the other — the same two-pane picker as Proton's."""
     FAMILIES = (
         ("dll", "As a DLL", tips.OPTI_AS_DLL),
-        ("asi", "As ASI",   tips.OPTI_AS_ASI),
+        ("asi", "ASI loader", tips.OPTI_AS_ASI),
     )
-    STRIP = {"asi": ("ASI:",)}
+    STRIP = {"asi": ("ASI loader:", "ASI:")}
     HAS_CUSTOM = False
     SHOW_COUNTS = False
     NOTES_AS_TIPS = True

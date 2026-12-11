@@ -511,7 +511,8 @@ OPTISCALER = ("Replaces the game's upscaler (DLSS, XeSS, FSR) with OptiScaler's.
               "get FSR 4 through OptiScaler.")
 OPTI_METHOD = ("How OptiScaler gets loaded.\n\n"
                "As a DLL: under one of its DLL names.\n\n"
-               "As ASI: as OptiScaler.asi, through an ASI loader.\n\n"
+               "ASI loader: an ASI loader under that name loads "
+               "OptiScaler.asi.\n\n"
                "Each game only works with some names. The game's page on the OptiScaler "
                "wiki lists which.")
 OPTI_AS_DLL = ("OptiScaler goes next to the game's exe under this name.\n\n"

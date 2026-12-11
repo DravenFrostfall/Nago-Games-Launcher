@@ -654,7 +654,7 @@ def optiscaler_plan(game: dict, setting: str) -> dict:
                                 + (f" ({', '.join(busy)} taken by other mods)." if busy else "."))
                 return plan
         plan["blocker"] = ("Every ASI loader name is taken by other mods — "
-                           "use a DLL name instead of As ASI")
+                           "pick a DLL name instead of an ASI loader")
         return plan
     if want not in ASI_LOADER_NAMES:
         plan["blocker"] = f"Unknown ASI loader name {want!r}"
