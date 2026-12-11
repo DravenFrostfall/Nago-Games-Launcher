@@ -10,7 +10,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
-    QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider,
+    QLineEdit, QMessageBox, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSlider,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -381,6 +381,8 @@ class SettingsPage(QWidget):
         self._show_play_btn_chk.setChecked(bool(self.config.get("show_play_button", True)))
         self._show_rating_chk = NAGOCheckBox("Show rating")
         self._show_rating_chk.setChecked(bool(self.config.get("show_rating", True)))
+        self._show_play_btn_chk.setToolTip(tips.PLAY_BUTTON)
+        self._show_rating_chk.setToolTip(tips.RATING)
         self._light_theme_chk = NAGOCheckBox("Light theme")
         self._light_theme_chk.setChecked(self.config.get("theme", "dark") == "light")
         chk_row = QHBoxLayout()
@@ -504,6 +506,8 @@ class SettingsPage(QWidget):
         tr.addWidget(self._tray_on_game_run)
         self._tray_on_close = NAGOCheckBox("Send to tray on close")
         self._tray_on_close.setChecked(bool(self.config.get("tray_on_close", False)))
+        self._tray_on_game_run.setToolTip(tips.TRAY_ON_LAUNCH)
+        self._tray_on_close.setToolTip(tips.TRAY_ON_CLOSE)
         tr.addWidget(self._tray_on_close)
         tv.addWidget(tray_inner)
         # Shown only on the v2 Wine & Proton page.
@@ -741,7 +745,7 @@ class SettingsPage(QWidget):
         _ah.addStretch(1)
         self._env_add_btn = QPushButton()
         self._env_add_btn.setIcon(ph_icon("plus", 22))
-        self._env_add_btn.setObjectName("envDelBtn")
+        self._env_add_btn.setObjectName("envAddBtn")
         self._env_add_btn.setFixedSize(28, 28)
         self._env_add_btn.setToolTip(tips.ADD_VAR)
         self._env_add_btn.clicked.connect(self._on_env_add)
@@ -1355,6 +1359,21 @@ class SettingsPage(QWidget):
                     f"QWidget#envRows {{ background: {bg}; }}")
             _st_env()
             self._v2_restylers.append(_st_env)
+            # The list's scrollbar lives in the section's right padding, not
+            # inside the list: there it took 6 px off every row and sat
+            # tight against the trash buttons. The real scrollbar stays off;
+            # this one mirrors it and is placed by hand (_place_env_sb).
+            _src = self._v2_env_scroll.verticalScrollBar()
+            self._v2_env_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            _ext = QScrollBar(Qt.Orientation.Vertical, pane)
+            _ext.hide()
+            self._env_ext_sb = _ext
+            _src.rangeChanged.connect(lambda lo, hi: (_ext.setRange(lo, hi), self._place_env_sb()))
+            _src.valueChanged.connect(_ext.setValue)
+            _ext.valueChanged.connect(_src.setValue)
+            self._env_sb_pane = pane
+            for _w in (self._v2_env_scroll, pane):
+                _w.installEventFilter(self)
         v.addStretch(1)
         _add("wine", *self._V2_TABS[1][1:], pg)
 
@@ -1801,6 +1820,35 @@ class SettingsPage(QWidget):
             self._env_rows_layout.insertWidget(_at, row_widget)
         else:
             self._env_rows_layout.addWidget(row_widget)
+
+    def _place_env_sb(self):
+        """Put the env list's scrollbar in the section's right padding, level
+        with the list; shown only while the list scrolls and is on screen."""
+        sb = getattr(self, "_env_ext_sb", None)
+        sc = getattr(self, "_v2_env_scroll", None)
+        pane = getattr(self, "_env_sb_pane", None)
+        if sb is None or sc is None or pane is None:
+            return
+        src = sc.verticalScrollBar()
+        sb.setPageStep(src.pageStep())
+        sb.setSingleStep(src.singleStep())
+        on = src.maximum() > 0 and sc.isVisible()
+        if on:
+            w = 6                           # the stylesheet's scrollbar width
+            tl = sc.mapTo(pane, QPoint(0, 0))
+            right = tl.x() + sc.width()
+            x = right + max(0, (pane.width() - right - w) // 2)
+            top, bot = getattr(self, "_env_vp_pad", (0, 0))
+            sb.setGeometry(x, tl.y() + top, w, max(0, sc.height() - top - bot))
+            sb.raise_()
+        sb.setVisible(on)
+
+    def eventFilter(self, obj, ev):
+        if obj is getattr(self, "_v2_env_scroll", None) or obj is getattr(self, "_env_sb_pane", None):
+            if ev.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show,
+                             QEvent.Type.Hide):
+                QTimer.singleShot(0, self._place_env_sb)
+        return super().eventFilter(obj, ev)
 
     def _on_env_add(self):
         """+ : a new empty row, scrolled into view with the + under it, and

@@ -661,6 +661,20 @@ CHECK_UPDATES = "Check for updates"          # the button labels come from these
 INSTALL_UPDATE = "Install update"            # first words: keep them first
 PROTON_RESCAN = "Look for newly installed Proton versions."
 CARD_SIZE = "Default: 180 px"
+PLAY_BUTTON = ("Shows a play button on a game's cover when you hover it. Click it to "
+               "start the game.\n\n"
+               "Off: no button. Double-click the cover to play.")
+RATING = ("Shows a row of stars on a game's cover when you hover it, so you can rate "
+          "it.\n\n"
+          "Off: no stars, and the name stays put instead of sliding up to make room.")
+TRAY_ON_LAUNCH = ("When a game starts, NAGO hides itself in the system tray, out of "
+                  "your way.\n\n"
+                  "It stays there after the game closes. Click the tray icon to bring "
+                  "it back.")
+TRAY_ON_CLOSE = ("Closing NAGO's window hides it in the system tray instead of "
+                 "quitting, so it keeps tracking playtime and backing up saves of "
+                 "running games.\n\n"
+                 "To really quit, use Quit in the tray icon's menu.")
 HOVER_DETAILS = ("Show the name, playtime and the dark name fade only on the card under "
                  "your mouse.")
 SMOOTH_SCROLL = ("Smooth out mouse-wheel scrolling in the library.\n\n"

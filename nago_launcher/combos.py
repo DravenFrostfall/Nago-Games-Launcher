@@ -1016,7 +1016,11 @@ class _ProtonPanesPopup(QFrame):
 
 class ProtonPanesCombo(NAGOComboBox):
     """NAGOComboBox whose popup is the two-pane Proton picker."""
+    before_popup = None     # ProtonComboBox: re-read the installed builds first
+
     def showPopup(self):
+        if callable(self.before_popup):
+            self.before_popup()
         old = self._live_popup()
         if old is not None:
             old.hide()
@@ -1137,22 +1141,11 @@ class ProtonComboBox(QWidget):
         self.combo.setObjectName("dlgCombo")
         self._fill_combo(self._installs)
 
-        # ── Shared: rescan button (icon + text in horizontal mode) ────────────
-        rescan_btn = QPushButton()
-        rescan_btn.setObjectName("secondary")
-        rescan_btn.setToolTip(tips.PROTON_RESCAN)
-        rescan_btn.clicked.connect(self._rescan)
-        if self._horizontal:
-            rescan_btn.setIcon(ph_icon("atom", 22))
-            rescan_btn.setText("  Rescan")
-            rescan_btn.setFixedHeight(36)
-        elif self._compact_rescan:
-            # Add flow: plain text button, no icon, auto-sized like Browse
-            # (same #secondary padding, no setFixedSize).
-            rescan_btn.setText("Rescan")
-        else:
-            rescan_btn.setIcon(ph_icon("atom", 22))
-            rescan_btn.setFixedSize(36, 36)
+        # No Rescan button: the list re-reads the installed builds every time
+        # it opens (_refresh_installs; the scan is cached against the Proton
+        # folders' state on disk, so an unchanged list costs nothing). A build
+        # installed while NAGO is open shows up the next time you open it.
+        self.combo.before_popup = self._refresh_installs
 
         # Custom build: picked from the list itself (see _pick_custom).
         self._custom_path = ""   # the custom entry's value, "" when none
@@ -1165,12 +1158,11 @@ class ProtonComboBox(QWidget):
             main_row.setContentsMargins(0, 0, 0, 0)
             main_row.setSpacing(8)
 
-            # Left half: combo + rescan
+            # Left half: combo + extra buttons
             left = QHBoxLayout()
             left.setContentsMargins(0, 0, 0, 0)
             left.setSpacing(6)
             left.addWidget(self.combo)
-            left.addWidget(rescan_btn)
             for btn in self._extra_buttons:
                 left.addWidget(btn)
 
@@ -1189,15 +1181,12 @@ class ProtonComboBox(QWidget):
                 for btn in self._extra_buttons:
                     _btn_row.addWidget(btn, 1)
                 layout.addLayout(_btn_row)
-            rescan_btn.setParent(self)
-            rescan_btn.hide()
         else:
             # ── Vertical layout (original, game dialog) ───────────────────────
             combo_row = QHBoxLayout()
             combo_row.setContentsMargins(0, 0, 0, 0)
             combo_row.setSpacing(6)
             combo_row.addWidget(self.combo, 1)
-            combo_row.addWidget(rescan_btn)
             for btn in self._extra_buttons:
                 combo_row.addWidget(btn)
             layout.addLayout(combo_row)
@@ -1465,9 +1454,18 @@ class ProtonComboBox(QWidget):
             self._config["last_proton_browse_dir"] = cfg["last_proton_browse_dir"]
         return path
 
+    def _refresh_installs(self):
+        """Re-read the installed builds; rebuild the list only if they changed."""
+        new = find_proton_installations()
+        if [e.get("path") for e in new] != [e.get("path") for e in self._installs]:
+            self._rebuild_list(new)
+
     def _rescan(self):
         _invalidate_proton_cache()
-        self._installs = find_proton_installations()
+        self._rebuild_list(find_proton_installations())
+
+    def _rebuild_list(self, installs):
+        self._installs = installs
         current = self.selected_path()
         # Rebuild combo items (keep Custom at end). The custom entry goes with
         # the clear; _set_current below adds it back if it isn't now listed.
