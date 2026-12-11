@@ -140,10 +140,25 @@ class MainWindow(QMainWindow):
             self.raise_()
 
     def _tray_restore(self):
+        self._hidden_for_game = False
         self._tray.hide()
         self.showNormal()
         self.activateWindow()
         self.raise_()
+
+    def _maybe_show_after_game(self):
+        """Settings → System tray → Show on game exit: NAGO hid itself when a
+        game started (Hide on launch); bring it back once no game is left
+        running. Never pops up a window the user hid some other way."""
+        if not getattr(self, "_hidden_for_game", False) or self.isVisible():
+            return
+        if not (self.config.get("tray_on_game_run", False)
+                and self.config.get("tray_show_on_exit", True)):
+            return
+        for _pg in (self.library_page, self.tools_page):
+            if getattr(_pg, "_running_games", None) or getattr(_pg, "_steam_watched", None):
+                return
+        self._tray_restore()
 
     def _tray_quit(self):
         # _force_quit bypasses the tray-intercept in closeEvent but NOT the
@@ -203,6 +218,8 @@ class MainWindow(QMainWindow):
         if _ka is not None:
             _ka.wake()
         if self.config.get("tray_on_game_run", False):
+            if self.isVisible():
+                self._hidden_for_game = True     # Show on game exit brings it back
             self.hide()
             self._tray.show()
 
@@ -2380,6 +2397,7 @@ class MainWindow(QMainWindow):
 
     def _on_game_exited(self, gid: int):
         """Re-measure just the prefix this game used, once it's closed."""
+        QTimer.singleShot(0, self._maybe_show_after_game)
         # The logs drawer's Game tab rebuilds once, so the comet section
         # above the output picks up what comet logged during the session.
         _lp = getattr(self, "logs_page", None)

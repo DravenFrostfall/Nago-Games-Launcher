@@ -1963,6 +1963,9 @@ class LibraryPage(QWidget):
                 if was_running:
                     self._steam_watched.pop(appid, None)
                     self._steam_seen.discard(appid)
+                    # Same signal as a NAGO-started game's exit (the main
+                    # window's Show on game exit listens for it).
+                    self.game_exited.emit(gid)
                     self._dx_finish(gid)
                     # Released here, run with the post-exit cmd below. "" when
                     # this entry has no HDR tick, switched nothing, or another

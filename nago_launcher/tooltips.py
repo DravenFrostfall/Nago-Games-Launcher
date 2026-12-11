@@ -669,8 +669,11 @@ RATING = ("Shows a row of stars on a game's cover when you hover it, so you can 
           "Off: no stars, and the name stays put instead of sliding up to make room.")
 TRAY_ON_LAUNCH = ("When a game starts, NAGO hides itself in the system tray, out of "
                   "your way.\n\n"
-                  "It stays there after the game closes. Click the tray icon to bring "
-                  "it back.")
+                  "Click the tray icon to bring it back, or turn on Restore on exit.")
+TRAY_SHOW_ON_EXIT = ("Brings NAGO back from the tray when you close the game it hid "
+                     "for (with several games running, when the last one closes).\n\n"
+                     "Only does something with Hide on launch on. Off: NAGO stays in the "
+                     "tray until you click its icon.")
 TRAY_ON_CLOSE = ("Closing NAGO's window hides it in the system tray instead of "
                  "quitting, so it keeps tracking playtime and backing up saves of "
                  "running games.\n\n"

@@ -507,6 +507,11 @@ class SettingsPage(QWidget):
         self._tray_on_close = NAGOCheckBox("Send to tray on close")
         self._tray_on_close.setChecked(bool(self.config.get("tray_on_close", False)))
         self._tray_on_game_run.setToolTip(tips.TRAY_ON_LAUNCH)
+        self._tray_show_on_exit = NAGOCheckBox("Restore on exit")
+        self._tray_show_on_exit.setChecked(bool(self.config.get("tray_show_on_exit", True)))
+        self._tray_show_on_exit.setToolTip(tips.TRAY_SHOW_ON_EXIT)
+        self._tray_show_on_exit.setEnabled(self._tray_on_game_run.isChecked())
+        self._tray_on_game_run.toggled.connect(self._tray_show_on_exit.setEnabled)
         self._tray_on_close.setToolTip(tips.TRAY_ON_CLOSE)
         tr.addWidget(self._tray_on_close)
         tv.addWidget(tray_inner)
@@ -1273,7 +1278,7 @@ class SettingsPage(QWidget):
         self._smooth_scroll_chk.setSwitch("", label="Smooth scroll")
         _g1 = QHBoxLayout()
         _g1.setSpacing(12)
-        for _c in (self._show_play_btn_chk, self._show_rating_chk, self._smooth_scroll_chk):
+        for _c in (self._show_play_btn_chk, self._show_rating_chk, self._hover_details_chk):
             _g1.addWidget(_take(_c), 1)
         v.addLayout(_g1)
         # Second row on the same three columns (empty slots keep it aligned
@@ -1281,7 +1286,7 @@ class SettingsPage(QWidget):
         self._hover_details_chk.setSwitch("", label="Card details")
         _g1b = QHBoxLayout()
         _g1b.setSpacing(12)
-        _g1b.addWidget(_take(self._hover_details_chk), 1)
+        _g1b.addWidget(_take(self._smooth_scroll_chk), 1)
         _g1b.addWidget(QWidget(), 1)
         _g1b.addWidget(QWidget(), 1)
         v.addLayout(_g1b)
@@ -1290,11 +1295,12 @@ class SettingsPage(QWidget):
         v.addWidget(_sub("System tray"))
         self._tray_on_game_run.setSwitch("", label="Hide on launch")
         self._tray_on_close.setSwitch("", label="Close to tray")
+        self._tray_show_on_exit.setSwitch("", label="Restore on exit")
         _g2 = QHBoxLayout()
         _g2.setSpacing(12)
         _g2.addWidget(_take(self._tray_on_game_run), 1)
         _g2.addWidget(_take(self._tray_on_close), 1)
-        _g2.addWidget(QWidget(), 1)     # third column, so it lines up with Library
+        _g2.addWidget(_take(self._tray_show_on_exit), 1)
         v.addLayout(_g2)
         v.addWidget(_sep())
 
@@ -1957,6 +1963,7 @@ class SettingsPage(QWidget):
         # Tray / appearance checkboxes
         self._tray_on_game_run.setChecked(bool(cfg.get("tray_on_game_run", False)))
         self._tray_on_close.setChecked(bool(cfg.get("tray_on_close", False)))
+        self._tray_show_on_exit.setChecked(bool(cfg.get("tray_show_on_exit", True)))
         self._show_play_btn_chk.setChecked(bool(cfg.get("show_play_button", True)))
         self._show_rating_chk.setChecked(bool(cfg.get("show_rating", True)))
         self._smooth_scroll_chk.setChecked(bool(cfg.get("smooth_scroll", True)))
@@ -2089,6 +2096,7 @@ class SettingsPage(QWidget):
             "theme":            "light" if self._light_theme_chk.isChecked() else "dark",
             "tray_on_game_run": self._tray_on_game_run.isChecked(),
             "tray_on_close":    self._tray_on_close.isChecked(),
+            "tray_show_on_exit": self._tray_show_on_exit.isChecked(),
             "per_game_shader_cache": self._pg_shader_cache_chk.isChecked(),
             "comet_username":   self.comet_username_input.text().strip(),
             "nwjs_path":        self._nwjs_path_for_save(),
