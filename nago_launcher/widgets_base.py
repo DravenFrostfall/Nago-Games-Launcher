@@ -655,6 +655,16 @@ class NAGOCheckBox(QWidget):
 
     # Switch geometry (px) — matches the approved Edit-dialog design.
     _SW_W, _SW_H, _SW_KNOB, _SW_GAP = 38, 22, 16, 12
+    # Every switch row is at least this tall — the height of a dropdown — so
+    # rows of switches have the same rhythm on every page, with or without a
+    # description line. The switch is painted centred in the extra room.
+    _SW_ROW_H = 34
+
+    def _switch_content_h(self) -> int:
+        th = 20
+        if self._desc:
+            th += 1 + QFontMetrics(self._switch_fonts()[1]).height()
+        return max(self._SW_H + 2, th)
 
     def _switch_fonts(self):
         f1 = QFont(self.font())
@@ -669,11 +679,10 @@ class NAGOCheckBox(QWidget):
             f1, f2 = self._switch_fonts()
             m1, m2 = QFontMetrics(f1), QFontMetrics(f2)
             tw = m1.horizontalAdvance(self._label)
-            th = 20
             if self._desc:
                 tw = max(tw, m2.horizontalAdvance(self._desc))
-                th += 1 + m2.height()
-            return QSize(self._SW_W + self._SW_GAP + tw + 4, max(self._SW_H + 2, th))
+            return QSize(self._SW_W + self._SW_GAP + tw + 4,
+                         max(self._SW_ROW_H, self._switch_content_h()))
         fm = self.fontMetrics()
         w = self._box + self._spacing + fm.horizontalAdvance(self._label) + 4
         h = max(self._box, fm.height()) + 8
@@ -702,6 +711,7 @@ class NAGOCheckBox(QWidget):
         on = self._checked != self._inverted
         en = self.isEnabled()
         lt = _current_theme() == "light"
+        p.translate(0, max(0, (self.height() - self._switch_content_h()) // 2))
         tr = QRectF(0.5, 1.5, self._SW_W - 1, self._SW_H - 1)
         if on:
             track = QColor(accent2 if (self._hovered and en) else accent)

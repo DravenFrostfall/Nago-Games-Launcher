@@ -807,7 +807,7 @@ class GameDialog(_NAGODialog):
             self._inst_jp_locale_cb.setToolTip(
                 tips.INSTALLER_JP
             )
-            self._inst_scale_cb.setSwitch("Matches your DPI", label="Scale to display")
+            self._inst_scale_cb.setSwitch("", label="Scale to display")
             self._inst_jp_locale_cb.setSwitch("")
             _ior.addWidget(self._inst_scale_cb, 1)
             _ior.addWidget(self._inst_jp_locale_cb, 1)
@@ -2998,7 +2998,7 @@ class GameDialog(_NAGODialog):
         if not is_tool:
             pg, v = self._v2_page()
             if is_steam:
-                self._hdr_cb.setSwitch("Turns on HDR for the monitor and the game")
+                self._hdr_cb.setSwitch("")
                 self._hdr_tooltip_base = tips.HDR_STEAM
                 self._hdr_cb.setToolTip(self._hdr_tooltip_base)
                 # One switch for both halves: the monitor (hdr_enabled) and the
@@ -3072,7 +3072,7 @@ class GameDialog(_NAGODialog):
                 self._st_fsr4_sw = NAGOCheckBox()
                 self._st_fsr4_sw.setSwitch("Swaps FSR 3.1 for FSR 4", label="FSR4 upgrade")
                 self._st_opti_sw = NAGOCheckBox()
-                self._st_opti_sw.setSwitch("Replaces the game's upscaler", label="OptiScaler")
+                self._st_opti_sw.setSwitch("", label="OptiScaler")
                 self._st_fsr4_sw.setToolTip(
                     tips.FSR4)
                 self._v2_bind_steam_combo(self._st_fsr4_sw, self._st_fsr4_combo, "1")
@@ -4229,7 +4229,11 @@ class GameDialog(_NAGODialog):
         self._bk_list_stack.addWidget(_WholeRowsBox(self._bk_list, _SaveListDelegate.ROW_H))
         self._bk_list_stack.addWidget(self._bk_list_msg)
         self._bk_list_stack.setCurrentWidget(self._bk_list_msg)
-        self._bk_list_stack.setMinimumHeight(120)
+        # At least two whole rows. It used to be 120 px, which on a Steam
+        # game (the launch-options box below eats the dialog's height) made
+        # the page taller than its room, so the whole tab scrolled. The list
+        # still takes all the room there is; past that it scrolls itself.
+        self._bk_list_stack.setMinimumHeight(2 * _SaveListDelegate.ROW_H + 2)
         v.addWidget(self._bk_list_stack, 1)
         self._bk_list_key = None        # key of what the list shows now
         self._bk_list_seen = False      # tab shown at least once

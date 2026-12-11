@@ -1249,9 +1249,9 @@ class SettingsPage(QWidget):
         v.addWidget(_sep())
 
         v.addWidget(_sub("Library"))
-        self._show_play_btn_chk.setSwitch("On hover", label="Play button")
-        self._show_rating_chk.setSwitch("Under the cover", label="Rating")
-        self._smooth_scroll_chk.setSwitch("Mouse wheel only", label="Smooth scroll")
+        self._show_play_btn_chk.setSwitch("", label="Play button")
+        self._show_rating_chk.setSwitch("", label="Rating")
+        self._smooth_scroll_chk.setSwitch("", label="Smooth scroll")
         _g1 = QHBoxLayout()
         _g1.setSpacing(12)
         for _c in (self._show_play_btn_chk, self._show_rating_chk, self._smooth_scroll_chk):
@@ -1259,7 +1259,7 @@ class SettingsPage(QWidget):
         v.addLayout(_g1)
         # Second row on the same three columns (empty slots keep it aligned
         # with the row above).
-        self._hover_details_chk.setSwitch("Only on hover", label="Card details")
+        self._hover_details_chk.setSwitch("", label="Card details")
         _g1b = QHBoxLayout()
         _g1b.setSpacing(12)
         _g1b.addWidget(_take(self._hover_details_chk), 1)
@@ -1269,8 +1269,8 @@ class SettingsPage(QWidget):
         v.addWidget(_sep())
 
         v.addWidget(_sub("System tray"))
-        self._tray_on_game_run.setSwitch("Back on game exit", label="Hide on launch")
-        self._tray_on_close.setSwitch("Instead of quitting", label="Close to tray")
+        self._tray_on_game_run.setSwitch("", label="Hide on launch")
+        self._tray_on_close.setSwitch("", label="Close to tray")
         _g2 = QHBoxLayout()
         _g2.setSpacing(12)
         _g2.addWidget(_take(self._tray_on_game_run), 1)
@@ -1309,7 +1309,7 @@ class SettingsPage(QWidget):
                          _btn("Browse…", self._browse_prefix_path)))
         v.addWidget(_sep())
         v.addWidget(_sub("Shader cache"))
-        self._pg_shader_cache_chk.setSwitch("Own folder for each game · size and Clear in Edit → Launch",
+        self._pg_shader_cache_chk.setSwitch("Own folder for each game",
                                             label="Per game")
         v.addWidget(_take(self._pg_shader_cache_chk))
         v.addWidget(_sep())
