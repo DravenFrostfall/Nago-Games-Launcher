@@ -135,6 +135,7 @@ PH = {
     "x":                        0x0E4F6,
     "x-circle":                 0x0E4F8,
     "check":                    0x0E182,
+    "question":                 0x0E3E8,
     "check-circle":             0x0E184,
     "trash":                    0x0E4A6,
     "trash-simple":             0x0E4A8,

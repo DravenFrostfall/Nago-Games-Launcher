@@ -73,7 +73,10 @@ from .saves_ui import (
     LudusaviBackupWorker, LudusaviFindWorker, LudusaviRestorePreviewWorker,
     LudusaviRestoreWorker, ManualBackupWorker, ManualPathsDialog,
     ManualRestoreWorker, RestoreVersionPickerDialog, SaveListView, SaveListWorker,
+    _save_list_group,
 )
+from . import backup_engine as _engine
+from .backup_ui import ConfirmButton, MatchBox, MatchPickerDialog, run_job
 from .proton import (
     _COMBO_DETAIL_ROLE, _COMBO_SEP, _resolve_game_folder, find_system_wine,
     resolve_proton_value,
@@ -4227,8 +4230,28 @@ class GameDialog(_NAGODialog):
         _sp_half.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         _sp_lay = QHBoxLayout(_sp_half)
         _sp_lay.setContentsMargins(0, 0, 0, 0)
-        _sp_lay.addStretch(1)
+        _sp_lay.setSpacing(8)
+        # Ludusavi picked: the match box (+ its ? / ✓). Custom paths picked:
+        # the Save paths button, right-aligned by the spacer. One or the
+        # other shows (_bk_sync_slot).
+        self._bk_match_box = MatchBox()
+        self._bk_match_box.set_text("No match yet, pick game", tips.BK_MATCH_BOX)
+        self._bk_match_box.pick_requested.connect(lambda: self._bk_open_picker())
+        self._bk_confirm_btn = ConfirmButton()
+        self._bk_confirm_btn.confirm_requested.connect(self._bk_confirm_match)
+        self._bk_paths_spacer = QWidget()
+        self._bk_paths_spacer.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                            QSizePolicy.Policy.Preferred)
+        _sp_lay.addWidget(self._bk_match_box, 1, Qt.AlignmentFlag.AlignVCenter)
+        _sp_lay.addWidget(self._bk_confirm_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        _sp_lay.addWidget(self._bk_paths_spacer, 1)
         _sp_lay.addWidget(self._bk_edit_paths_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._bk_match = None           # last engine.match() result (suggestions)
+        self._bk_matching = False       # a match job is running
+        self._bk_match_tried = False    # matched once this dialog (no re-run loop)
+        self._bk_vers = None            # engine.versions() for the current title
+        self._bk_vers_title = None
+        self._bk_vers_job = False
         _cb_row.addWidget(_sp_half, 1)
         btn_row.addWidget(self._bk_backup_btn)
         btn_row.addWidget(self._bk_restore_btn)
@@ -4330,7 +4353,7 @@ class GameDialog(_NAGODialog):
     def _bk_db_write(self, *, title: str = None, last_backup: str = None,
                      backup_location: str = None, backup_summary: str = None,
                      last_auto_backup: str = None, auto_backup_summary: str = None,
-                     use_ludusavi: int = None):
+                     use_ludusavi: int = None, confirmed: int = None):
         gid = self.game.get("id")
         if not gid:
             return
@@ -4350,6 +4373,8 @@ class GameDialog(_NAGODialog):
                 con.execute("UPDATE games SET auto_backup_summary=? WHERE id=?", (auto_backup_summary, gid))
             if use_ludusavi is not None:
                 con.execute("UPDATE games SET use_ludusavi=? WHERE id=?", (use_ludusavi, gid))
+            if confirmed is not None:
+                con.execute("UPDATE games SET ludusavi_confirmed=? WHERE id=?", (confirmed, gid))
             con.commit()
             con.close()
         except Exception as e:
@@ -4471,43 +4496,133 @@ class GameDialog(_NAGODialog):
         if not key[1]:
             self._bk_list_note("Install Ludusavi to see where this game saves.")
             return
-        self._bk_list_wait("Looking for saves…")
         stored = key[3]
         if stored:
-            self._bk_list_start(SaveListWorker(dict(game, ludusavi_title=stored),
-                                               titles=[stored]), job, key)
+            self._bk_list_wait("Looking for saves…")
+            run_job(_engine.preview, game, stored,
+                    on_done=lambda files, j=job, k=key: self._bk_list_done(
+                        j, k, "rows", _save_list_group(files.items())),
+                    on_failed=lambda m, j=job, k=key: self._bk_list_done(j, k, "msg", m))
             return
-        # No confirmed title yet: the same matching Back up uses, minus its
-        # side effects (no picker, no auto-off) — just report what it found.
-        fw = LudusaviFindWorker(dict(game, ludusavi_title=""))
-        keep = self.__dict__.setdefault("_bk_list_workers", set())
-        keep.add(fw)
-        fw.resolved.connect(lambda titles, j=job, k=key, g=game: (
-            self._bk_list_start(SaveListWorker(g, titles=titles), j, k)
-            if j == self._bk_list_job and titles else
-            self._bk_list_done(j, k, "rows", [])))
-        fw.candidates.connect(lambda _c, j=job, k=key: self._bk_list_done(
-            j, k, "msg", "Ludusavi found more than one match for this game. "
-                         "Back up once to pick the right one."))
-        fw.failed.connect(lambda _m, j=job, k=key: self._bk_list_done(
-            j, k, "msg", "Ludusavi doesn't know where this game saves. "
-                         "Turn off Use Ludusavi and set save paths instead."))
-        fw.finished.connect(lambda w=fw: keep.discard(w))
-        fw.start()
+        if self._bk_match_tried:
+            self._bk_list_note("No match yet. Click the box above to pick the game.")
+            return
+        # First visit with no match: find one in the background. Writing the
+        # title changes the list key, so the refresh that follows previews it.
+        self._bk_match_tried = True
+        self._bk_matching = True
+        self._bk_list_note("Finding this game in Ludusavi’s list…")
+        self._bk_sync_slot()
+
+        def _matched(m, g=game):
+            self._bk_matching = False
+            self._bk_match = m
+            if m.title:
+                self._bk_db_write(title=m.title, confirmed=0)
+            try:
+                self._bk_list_key = None
+                self._refresh_backup_card()
+            except RuntimeError:
+                pass
+
+        def _match_failed(msg):
+            self._bk_matching = False
+            try:
+                self._bk_list_note(msg)
+                self._bk_sync_slot()
+            except RuntimeError:
+                pass
+        run_job(_engine.match, game, on_done=_matched, on_failed=_match_failed)
+
+    def _bk_match_state(self) -> tuple:
+        """(ludusavi_title, confirmed) from the DB."""
+        try:
+            con = db_con()
+            r = con.execute("SELECT ludusavi_title, ludusavi_confirmed FROM games WHERE id=?",
+                            (self.game.get("id"),)).fetchone()
+            con.close()
+            if r:
+                return (r[0] or "").strip(), bool(r[1])
+        except Exception as e:
+            _NAGOLog.session(f"[warn] _bk_match_state: {e}")
+        return "", False
+
+    def _bk_lud_mode(self) -> bool:
+        return (self._bk_use_ludusavi_cb.isChecked()
+                if hasattr(self, "_bk_use_ludusavi_cb") else True)
+
+    def _bk_sync_slot(self):
+        """The slot right of Ludusavi / Custom paths, and the Back up on exit
+        gate: on only with a confirmed match (Ludusavi) or with save paths set
+        (Custom paths)."""
+        lud = self._bk_lud_mode()
+        title, confirmed = self._bk_match_state()
+        for w in (self._bk_match_box, self._bk_confirm_btn):
+            w.setVisible(lud)
+        self._bk_paths_spacer.setVisible(not lud)
+        self._bk_edit_paths_btn.setVisible(not lud)
+        if lud:
+            if self._bk_matching:
+                self._bk_match_box.set_text("Finding a match…", tips.BK_MATCH_BOX)
+            elif title:
+                tip = title
+                m = self._bk_match
+                if not confirmed and m is not None and m.title == title and not m.strong:
+                    tip = f"{title}\n\n{tips.BK_MATCH_WEAK}"
+                self._bk_match_box.set_text(title, tip)
+            else:
+                self._bk_match_box.set_text("No match yet, pick game", tips.BK_MATCH_BOX)
+            self._bk_match_box.setEnabled(not self._bk_matching and bool(find_ludusavi()))
+            self._bk_confirm_btn.setVisible(bool(title) and not self._bk_matching)
+            self._bk_confirm_btn.set_confirmed(confirmed)
+            gate = bool(title) and confirmed
+            gate_tip = tips.BK_AUTO if gate else tips.BK_AUTO_NEEDS_MATCH
+        else:
+            has_paths = bool(self._load_custom_paths())
+            self._bk_edit_paths_btn.setEnabled(True)
+            self._bk_edit_paths_btn.setToolTip(tips.BK_PATHS_EDIT if has_paths else tips.BK_PATHS_SET)
+            gate = has_paths
+            gate_tip = tips.BK_AUTO if gate else tips.BK_AUTO_NEEDS_PATHS
+        if hasattr(self, "_bk_auto_cb"):
+            self._bk_auto_cb.setEnabled(gate)
+            self._bk_auto_cb.setToolTip(gate_tip)
+
+    def _bk_kick_versions(self, title: str):
+        """List this title's backups once (cached until a backup / restore /
+        delete clears it), then refresh the tiles."""
+        if self._bk_vers_job or not title:
+            return
+        self._bk_vers_job = True
+
+        def _got(vs, t=title):
+            self._bk_vers_job = False
+            self._bk_vers, self._bk_vers_title = list(vs), t
+            try:
+                self._refresh_backup_card()
+            except RuntimeError:
+                pass
+
+        def _fail(_m, t=title):
+            self._bk_vers_job = False
+            self._bk_vers, self._bk_vers_title = [], t
+        run_job(_engine.versions, dict(self.game), title, on_done=_got, on_failed=_fail)
+
+    def _bk_forget_versions(self):
+        self._bk_vers, self._bk_vers_title = None, None
 
     def _refresh_backup_card(self):
         if getattr(self, "_bk_list_seen", False):
             self._bk_list_load()
         installed = bool(find_ludusavi())
-        _lud_wanted = (self._bk_use_ludusavi_cb.isChecked()
-                       if hasattr(self, "_bk_use_ludusavi_cb") else True)
-        # Only a dead end when this game actually uses ludusavi. With "Use
-        # Ludusavi" off the backup is a plain copy that needs no binary —
-        # _on_backup_now and _on_restore already allow that, but this branch
-        # used to grey their buttons out first.
-        if not installed and _lud_wanted:
-            # State, not an event — say it once in the header pill and let the
-            # status line carry the actionable part.
+        lud = self._bk_lud_mode()
+        self._bk_sync_slot()
+        _raw = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title(
+            (self.game.get("name") or "").strip())
+        try:
+            raw_ok = _raw.is_dir() and any(_raw.iterdir())
+        except OSError:
+            raw_ok = False
+        if not installed and lud:
             self._bk_lud_pill.setText("Not installed")
             self._bk_lud_pill.setProperty("pillState", "warn")
             self._bk_lud_pill.style().unpolish(self._bk_lud_pill)
@@ -4517,159 +4632,52 @@ class GameDialog(_NAGODialog):
             self._bk_status.setText("Install Ludusavi from Settings to back up saves.")
             self._bk_state_stack.setCurrentWidget(self._bk_status)
             self._bk_backup_btn.setEnabled(False)
-            # A raw-copy backup restores without ludusavi (_on_restore routes
-            # it), so keep Restore live when one is on disk.
-            _raw = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title(
-                (self.game.get("name") or "").strip())
-            try:
-                _raw_ok = _raw.is_dir() and any(_raw.iterdir())
-            except OSError:
-                _raw_ok = False
-            self._bk_restore_btn.setEnabled(_raw_ok)
+            self._bk_restore_btn.setEnabled(raw_ok)
             if hasattr(self, "_bk_auto_cb"):
                 self._bk_auto_cb.setEnabled(False)
             return
         self._bk_lud_pill.hide()
         self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
-        self._bk_backup_btn.setEnabled(True)
-        if hasattr(self, "_bk_auto_cb"):
-            self._bk_auto_cb.setEnabled(True)
+        self._bk_backup_btn.setEnabled(not self._bk_matching)
 
-        title, last_manual, _location, manual_summary, last_auto, auto_summary = self._bk_db_read()
+        title, last_manual, _loc, manual_summary, last_auto, auto_summary = self._bk_db_read()
+        vs = None
+        if installed and title:
+            if self._bk_vers_title != title:
+                self._bk_forget_versions()
+            vs = self._bk_vers
+            if vs is None:
+                self._bk_kick_versions(title)
 
-        # Check whether each backup folder actually exists on disk.
-        def _folder_exists(root: "Path") -> bool:
-            if not title:
-                return False
-            p = root / _ludusavi_sanitize_title(title)
-            return p.is_dir() and (p / "mapping.yaml").exists()
-
-        # Disk is the source of truth for "can restore". The DB timestamp
-        # (last_manual/last_auto) is only for the date label — and it isn't
-        # preserved across delete+reinstall, so gating the button on it wrongly
-        # greys out Restore when the backup folder is sitting right there.
-        manual_on_disk = _folder_exists(LUDUSAVI_MANUAL_BACKUPS)
-        auto_on_disk   = _folder_exists(LUDUSAVI_AUTO_BACKUPS)
-        manual_exists = bool(last_manual) and manual_on_disk
-        auto_exists   = bool(last_auto)   and auto_on_disk
-
-        # Idle state: the stack goes back to the tiles page. (.hide() on a
-        # page would leave the stack showing nothing at all.)
-        self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
-
-        # The tile caption already says "Manual", so the value line drops the
-        # prefix it used to carry — that width is what lets count + date share
-        # one line inside a ~188px tile. Per-version file/size still lives in
-        # the Restore picker, so this never grows with the backup count.
-        # Size rides the sub line beside the timestamp: both describe the LAST
-        # backup, so they belong together. The count on the value line spans all
-        # versions — keeping them on separate lines stops the size reading as if
-        # it covered every backup.
-        _m_size = self._bk_size_from_summary(manual_summary)
-        _a_size = self._bk_size_from_summary(auto_summary)
-
-        if manual_exists:
-            _n = self._bk_counts.get(str(LUDUSAVI_MANUAL_BACKUPS))
-            self._bk_manual_lbl.setText(
-                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Backed up")
-            self._bk_manual_sub.setText(
-                f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
-            self._bk_manual_lbl.show()
-            self._bk_manual_sub.show()
-            self._bk_kick_count(title, LUDUSAVI_MANUAL_BACKUPS)
-        elif manual_on_disk:
-            # Folder present but no stored date (e.g. after delete+reinstall):
-            # still restorable, so say so instead of blanking the tile.
-            _n = self._bk_counts.get(str(LUDUSAVI_MANUAL_BACKUPS))
-            self._bk_manual_lbl.setText(
-                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Available")
-            self._bk_manual_sub.setText("on disk")
-            self._bk_manual_lbl.show()
-            self._bk_manual_sub.show()
-            self._bk_kick_count(title, LUDUSAVI_MANUAL_BACKUPS)
-        elif last_manual:
-            self._bk_manual_lbl.setText("No backup")
-            self._bk_manual_sub.setText("not on disk")
-            self._bk_manual_lbl.show()
-            self._bk_manual_sub.show()
-        else:
-            # Tiles are a fixed frame, so the empty state is a word, not a hide.
-            self._bk_manual_lbl.setText("None yet")
-            self._bk_manual_sub.setText("")
-            self._bk_manual_lbl.show()
-            self._bk_manual_sub.show()
-
-        if auto_exists:
-            _n = self._bk_counts.get(str(LUDUSAVI_AUTO_BACKUPS))
-            self._bk_auto_lbl.setText(
-                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Backed up")
-            self._bk_auto_sub.setText(
-                f"{last_auto}  ·  {_a_size}" if _a_size else last_auto)
-            self._bk_auto_lbl.show()
-            self._bk_auto_sub.show()
-            self._bk_kick_count(title, LUDUSAVI_AUTO_BACKUPS)
-        elif auto_on_disk:
-            _n = self._bk_counts.get(str(LUDUSAVI_AUTO_BACKUPS))
-            self._bk_auto_lbl.setText(
-                f"{_n} backup{'s' if _n != 1 else ''}" if _n else "Available")
-            self._bk_auto_sub.setText("on disk")
-            self._bk_auto_lbl.show()
-            self._bk_auto_sub.show()
-            self._bk_kick_count(title, LUDUSAVI_AUTO_BACKUPS)
-        elif last_auto:
-            self._bk_auto_lbl.setText("No backup")
-            self._bk_auto_sub.setText("not on disk")
-            self._bk_auto_lbl.show()
-            self._bk_auto_sub.show()
-        else:
-            self._bk_auto_lbl.setText("None yet")
-            self._bk_auto_sub.setText("")
-            self._bk_auto_lbl.show()
-            self._bk_auto_sub.show()
-
-        # Restore only makes sense when at least one backup exists on disk.
-        _manual_root = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title(
-            (self.game.get("name") or "").strip()
-        )
-        _manual_raw_exists = _manual_root.is_dir() and any(_manual_root.iterdir())
-        self._bk_restore_btn.setEnabled(manual_on_disk or auto_on_disk or _manual_raw_exists)
-
-        # The manual-paths button stays in the row at all times and is disabled
-        # rather than hidden — showing/hiding it made the three-button row
-        # re-split its width underneath the user. It's live when manual paths
-        # are in play: either some are stored, or Use Ludusavi is off (manual
-        # is then the only backup mode and needs paths).
-        if hasattr(self, "_bk_edit_paths_btn"):
-            has_paths = bool(self._load_custom_paths())
-            _lud_on = (self._bk_use_ludusavi_cb.isChecked()
-                       if hasattr(self, "_bk_use_ludusavi_cb") else True)
-            _paths_live = has_paths or not _lud_on
-            self._bk_edit_paths_btn.setEnabled(_paths_live)
-            # The label is width-constrained (equal thirds), so it stays
-            # constant and the contextual wording lives in the tooltip.
-            if _paths_live:
-                self._bk_edit_paths_btn.setToolTip(
-                    tips.BK_PATHS_EDIT if has_paths else tips.BK_PATHS_SET
-                )
+        def _tile(lbl, sub, kind, last, summary):
+            mine = [v for v in (vs or []) if v["kind"] == kind]
+            size = self._bk_size_from_summary(summary)
+            if mine:
+                n = len(mine)
+                newest = mine[0]["when"]
+                stamp = _fmt_stamp_short(newest) if newest else (last or "")
+                lbl.setText(f"{n} backup{'s' if n != 1 else ''}")
+                sub.setText(f"{stamp}  ·  {size}" if (size and stamp == last) else stamp)
+            elif vs is None and title and last:
+                lbl.setText("Backed up")          # still listing
+                sub.setText(last)
             else:
-                self._bk_edit_paths_btn.setToolTip(
-                    tips.BK_PATHS_LUDUSAVI
-                )
+                lbl.setText("None yet")
+                sub.setText("")
+            lbl.show()
+            sub.show()
+        _tile(self._bk_manual_lbl, self._bk_manual_sub, "manual", last_manual, manual_summary)
+        _tile(self._bk_auto_lbl, self._bk_auto_sub, "auto", last_auto, auto_summary)
 
-        # Show manual backup status if last backup was manual
-        if manual_summary and "manual" in (manual_summary or "").lower():
+        # Your own folders, copied (Custom paths backups).
+        if manual_summary and "manual" in manual_summary.lower() and raw_ok and not lud:
+            _m_size = self._bk_size_from_summary(manual_summary)
             self._bk_manual_lbl.setText("Raw copy")
-            self._bk_manual_sub.setText(
-                f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
-            self._bk_manual_lbl.show()
-            self._bk_manual_sub.show()
+            self._bk_manual_sub.setText(f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
 
-        # A flash owns the manual tile until its timer expires, so re-assert it
-        # last — after every branch above has had its say. Without this, any
-        # refresh landing mid-flash reverts the tile to its idle text and the
-        # result message vanishes early no matter how long BK_FLASH_MS is.
-        # Guarded at the end rather than wrapped around each branch so future
-        # refresh paths can't reintroduce the clobber.
+        self._bk_restore_btn.setEnabled(bool(vs) or raw_ok)
+
+        # A flash owns the manual tile until its timer runs out.
         _ft = getattr(self, "_bk_flash_timer", None)
         if _ft is not None and _ft.isActive():
             self._bk_manual_lbl.setText(getattr(self, "_bk_flash_text", ""))
@@ -4677,6 +4685,42 @@ class GameDialog(_NAGODialog):
                 f"color: {getattr(self, '_bk_flash_col', '')}; font-weight: 600;")
             self._bk_manual_lbl.show()
             self._bk_manual_sub.hide()
+
+    # ── Match: confirm / pick ─────────────────────────────────────────────────
+
+    def _bk_confirm_match(self):
+        title, _c = self._bk_match_state()
+        if not title:
+            return
+        self._bk_db_write(confirmed=1)
+        _NAGOLog.session(f"[backup] match confirmed: {self.game.get('name')!r} -> {title!r}")
+        self._refresh_backup_card()
+
+    def _bk_open_picker(self, after=None):
+        """The "Which game is this?" picker. A pick is a confirmation. "None of
+        these" switches the game to Custom paths."""
+        title, _c = self._bk_match_state()
+        sugg = list(self._bk_match.suggestions) if self._bk_match else []
+        if title and title not in [t for t, _n in sugg]:
+            sugg.insert(0, (title, 0))
+        live = self._current_exe_from_ui()
+        game = dict(self.game, exe_path=live) if live else dict(self.game)
+        dlg = MatchPickerDialog(game, sugg, current=title, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        if dlg.use_own_folders:
+            self._bk_use_ludusavi_cb.setChecked(False)     # → Custom paths
+            if not self._load_custom_paths():
+                self._open_manual_paths_dialog(after_accept="edit")
+            return
+        if dlg.chosen:
+            self._bk_db_write(title=dlg.chosen, confirmed=1)
+            _NAGOLog.session(f"[backup] match picked: {self.game.get('name')!r} -> {dlg.chosen!r}")
+            self._bk_forget_versions()
+            self._bk_list_key = None
+            self._refresh_backup_card()
+            if callable(after):
+                after()
 
     @staticmethod
     def _bk_size_from_summary(summary: str) -> str:
@@ -4819,57 +4863,43 @@ class GameDialog(_NAGODialog):
         return ""
 
     def _on_backup_now(self):
-        # Per-game "Use Ludusavi" toggle (live from the checkbox). When off,
-        # skip detection and the install gate entirely — go straight to the
-        # manual paths (opens the picker if none are stored yet).
-        if hasattr(self, "_bk_use_ludusavi_cb") and not self._bk_use_ludusavi_cb.isChecked():
-            _NAGOLog.session(
-                f"[backup] Use Ludusavi off for '{self.game.get('name','')}' — manual path"
-            )
-            live_exe = self._current_exe_from_ui()
-            if live_exe:
-                self.game = dict(self.game, exe_path=live_exe)
-            self._trigger_manual_backup()
-            return
-        if not LUDUSAVI_BIN.exists() and not shutil.which("ludusavi"):
-            NAGOMessageBox.warning(self, "Ludusavi Not Installed",
-                "Install Ludusavi first from Settings -> Ludusavi.")
-            return
-        # Read exe path directly from live UI — reflects unsaved edits.
         live_exe = self._current_exe_from_ui()
         if live_exe:
             self.game = dict(self.game, exe_path=live_exe)
-        # Inject stored ludusavi_title from DB into the game dict so
-        # LudusaviFindWorker can short-circuit find for confirmed titles.
-        stored_title, _, _, _, _, _ = self._bk_db_read()
-        game_for_find = dict(self.game, ludusavi_title=stored_title or "")
-        self._bk_pending_action = "backup"
-        # ── RenPy save-dir resolution ─────────────────────────────────
-        if _detect_renpy((self.game.get("exe_path") or "").strip()):
-            stored = (self.game.get("renpy_save_dir") or "").strip()
-            if stored:
-                _NAGOLog.session(f"[ludusavi][find] RenPy save dir (stored): '{stored}'")
-            else:
-                cands = _find_renpy_save_dir_candidates(self.game)
-                if len(cands) == 1:
-                    _NAGOLog.session(f"[ludusavi][find] RenPy save dir (scanned): '{cands[0]}'")
-                    _renpy_store_save_dir(self.game["id"], cands[0])
-                    self.game = dict(self.game, renpy_save_dir=cands[0])
-                    game_for_find = dict(game_for_find, renpy_save_dir=cands[0])
-                elif len(cands) > 1:
-                    _NAGOLog.session(f"[ludusavi][find] RenPy save dir ambiguous: {cands} — showing picker")
-                    self._show_renpy_dir_picker(cands)
-                    return
-                else:
-                    _NAGOLog.session(f"[ludusavi][find] RenPy save dir not found — using glob fallback")
-        self._bk_set_busy(True, "Matching...")
-        self._bk_t0 = time.monotonic()   # for the "no saves" warning
-        self._bk_find = LudusaviFindWorker(game_for_find)
-        self._bk_find.resolved.connect(self._on_find_resolved_for_backup)
-        self._bk_find.candidates.connect(self._on_find_candidates)
-        self._bk_find.failed.connect(self._on_find_failed)
-        self._bk_find.finished.connect(self._bk_find.deleteLater)
-        self._bk_find.start()
+        if not self._bk_lud_mode():
+            self._trigger_manual_backup()
+            return
+        if not find_ludusavi():
+            NAGOMessageBox.warning(self, "Ludusavi Not Installed",
+                "Install Ludusavi first from Settings -> Ludusavi.")
+            return
+        title, _confirmed = self._bk_match_state()
+        if not title:
+            # No match yet: pick one, then back up with it.
+            self._bk_open_picker(after=self._on_backup_now)
+            return
+        self._bk_set_busy(True, "Backing up…")
+        run_job(_engine.backup, dict(self.game), title, "manual",
+                on_done=self._bk_backup_done, on_failed=self._on_backup_failed)
+
+    def _bk_backup_done(self, r: dict):
+        import datetime as _dt
+        self._bk_forget_versions()
+        _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
+        self._bk_list_key = None
+        if not r.get("fileCount"):
+            self._refresh_backup_card()
+            self._bk_flash("Nothing backed up: the match found no save files", ok=False)
+            return
+        mb = r.get("totalBytes", 0) / (1024 * 1024)
+        summary = f"{r['fileCount']} file(s) ({mb:.1f} MB)"
+        self._bk_db_write(last_backup=_fmt_stamp_short(_dt.datetime.now()),
+                          backup_location="", backup_summary=summary)
+        self._refresh_backup_card()
+        if r.get("anyFailed"):
+            self._bk_flash(f"Backed up, some files failed — {summary}", ok=False)
+        else:
+            self._bk_flash(f"Backed up — {summary}", ok=True)
 
     def _on_find_resolved_for_backup(self, titles: list):
         # The find worker hands us a LIST of verified-backable titles. Usually
@@ -5312,88 +5342,77 @@ class GameDialog(_NAGODialog):
     # Also runs find first -- same reasoning as backup.
 
     def _on_restore(self):
-        # ── Manual backup restore (raw-copy) ──────────────────────────────
-        # If a manual backup exists on disk for this game, restore from it.
-        # This runs BEFORE the ludusavi gate so manual-only games aren't
-        # blocked when ludusavi isn't installed. If a ludusavi backup also
-        # exists, prefer whichever the last backup was (backup_location).
-        _bk_location = ""
-        try:
-            _, _, _bk_location, _, _, _ = self._bk_db_read()
-        except Exception:
-            _bk_location = ""
-        _manual_root = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title(
-            (self.game.get("name") or "").strip()
-        )
-        _manual_backup_exists = _manual_root.is_dir() and any(_manual_root.iterdir())
-        if _manual_backup_exists:
-            # Ludusavi backup for this game on disk at all? A game re-added
-            # from History comes back with backup_location unset, so "manual"
-            # alone missed its raw-copy backup and said "No Backup Found".
-            try:
-                _st = (self._bk_db_read()[0] or "").strip()
-            except Exception:
-                _st = ""
-            _ludu_has = bool(_st) and any(
-                (r / _ludusavi_sanitize_title(_st) / "mapping.yaml").exists()
-                for r in (LUDUSAVI_MANUAL_BACKUPS, LUDUSAVI_AUTO_BACKUPS))
-            if (_bk_location == "manual" or not _ludu_has
-                    or not (LUDUSAVI_BIN.exists() or shutil.which("ludusavi"))):
-                self._restore_manual()
-                return
-
-        if not LUDUSAVI_BIN.exists() and not shutil.which("ludusavi"):
-            NAGOMessageBox.warning(self, "Ludusavi Not Installed",
-                "Install Ludusavi first from Settings -> Ludusavi.")
-            return
-        stored_title, last_manual, _, manual_summary, last_auto, auto_summary = self._bk_db_read()
-
-        def _folder_exists(root) -> bool:
-            if not stored_title:
-                return False
-            p = root / _ludusavi_sanitize_title(stored_title)
-            return p.is_dir() and (p / "mapping.yaml").exists()
-
-        manual_exists = _folder_exists(LUDUSAVI_MANUAL_BACKUPS)
-        auto_exists   = _folder_exists(LUDUSAVI_AUTO_BACKUPS)
-
-        if not manual_exists and not auto_exists:
-            NAGOMessageBox.warning(self, "No Backup Found",
-                "No backup files were found on disk for this game.")
-            return
-
-        # Both folders (manual and auto) go into one list in the backups
-        # window; there is no separate Manual/Auto picker any more.
-        self._bk_restore_roots = [str(r) for r, ok in
-                                  ((LUDUSAVI_MANUAL_BACKUPS, manual_exists),
-                                   (LUDUSAVI_AUTO_BACKUPS, auto_exists)) if ok]
-        self._bk_restore_root = self._bk_restore_roots[0]
-        self._rs_source_confirmed = False
-
         live_exe = self._current_exe_from_ui()
         if live_exe:
             self.game = dict(self.game, exe_path=live_exe)
-        self._bk_pending_action = "restore"
-        # ── RenPy save-dir resolution ─────────────────────────────────
-        if _detect_renpy((self.game.get("exe_path") or "").strip()):
-            stored = (self.game.get("renpy_save_dir") or "").strip()
-            if not stored:
-                cands = _find_renpy_save_dir_candidates(self.game)
-                if len(cands) == 1:
-                    _renpy_store_save_dir(self.game["id"], cands[0])
-                    self.game = dict(self.game, renpy_save_dir=cands[0])
-                elif len(cands) > 1:
-                    self._show_renpy_dir_picker(cands)
-                    return
-        # No find step. Reaching this line means stored_title is set and its
-        # backup folder is on disk (checked above) — that title IS the backup,
-        # there is nothing to resolve. The find that used to run here asks
-        # "do saves exist right now?", which is NO in the very case a restore
-        # is for (fresh prefix, reinstall, wiped saves): it then cleared the
-        # stored title and dropped into the manual *backup* fallback, opening
-        # the "Back up now" path picker from a Restore click.
-        self._bk_set_busy(True)   # quiet: opening the backups window isn't news
-        self._on_find_resolved_for_restore([stored_title])
+        title, _c = self._bk_match_state()
+        _raw = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title((self.game.get("name") or "").strip())
+        try:
+            raw_ok = _raw.is_dir() and any(_raw.iterdir())
+        except OSError:
+            raw_ok = False
+        if raw_ok and (not self._bk_lud_mode() or not title or not find_ludusavi()):
+            self._restore_manual()
+            return
+        if not find_ludusavi():
+            NAGOMessageBox.warning(self, "Ludusavi Not Installed",
+                "Install Ludusavi first from Settings -> Ludusavi.")
+            return
+        if not title:
+            NAGOMessageBox.warning(self, "No Backup Found",
+                "This game has no Ludusavi match yet, so there are no backups to show.")
+            return
+        self._bk_set_busy(True)
+        game = dict(self.game)
+
+        def _listed(vs):
+            self._bk_vers, self._bk_vers_title = list(vs), title
+            if not vs:
+                self._bk_set_busy(False)
+                NAGOMessageBox.warning(self, "No Backup Found",
+                    "No backups were found on disk for this game.")
+                return
+            run_job(_engine.restore_plan, game, title, vs[0],
+                    on_done=lambda plan: self._bk_show_versions(title, vs, plan.get("overwrite", -1)),
+                    on_failed=lambda _m: self._bk_show_versions(title, vs, -1))
+        run_job(_engine.versions, game, title, on_done=_listed,
+                on_failed=lambda m: (self._bk_set_busy(False),
+                                     NAGOMessageBox.warning(self, "Couldn't List Backups", m)))
+
+    def _bk_show_versions(self, title: str, vs: list, overwrite: int):
+        labels = {}
+        for v in vs:
+            base = "Manual" if v["kind"] == "manual" else "On exit"
+            labels[v["root"]] = f"{base} (old)" if v["legacy"] else base
+        dlg = RestoreVersionPickerDialog(self, self.game.get("name", ""), title, vs,
+                                         overwrite_count=overwrite, root_labels=labels)
+        ok = dlg.exec() == QDialog.DialogCode.Accepted
+        if dlg.deleted_any:
+            self._bk_forget_versions()
+        if not ok:
+            self._bk_set_busy(False)
+            return
+        root, name = dlg.chosen()
+        v = next((x for x in vs if x["root"] == root and x["name"] == name), None)
+        if v is None or self._restore_blocked_by_running():
+            self._bk_set_busy(False)
+            return
+        self._bk_set_busy(True, "Restoring…")
+        run_job(_engine.restore, dict(self.game), title, v,
+                on_done=self._bk_restore_done, on_failed=self._on_restore_failed)
+
+    def _bk_restore_done(self, r: dict):
+        _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
+        self._bk_list_key = None
+        self._refresh_backup_card()
+        n = r.get("fileCount", 0)
+        mb = r.get("totalBytes", 0) / (1024 * 1024)
+        if not n:
+            self._bk_flash("Nothing restored — no backup data found", ok=False)
+        elif r.get("anyFailed"):
+            self._bk_flash(f"Restored {n} file(s), some failed", ok=False)
+        else:
+            self._bk_flash(f"Restored {n} file(s) ({mb:.1f} MB)", ok=True)
 
     def _on_find_resolved_for_restore(self, titles: list):
         # Restore every verified title (mirrors backup). Sequential queue.

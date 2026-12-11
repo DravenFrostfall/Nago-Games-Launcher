@@ -635,6 +635,13 @@ BK_LINUX = "Backs up save files found in your Linux home folder."
 BK_LUDUSAVI = ("On: Ludusavi finds the saves, with your own paths as a fallback.\n\n"
                "Off: skips Ludusavi and uses your own save paths.")
 BK_AUTO = "Backs up the saves when the game closes, without asking."
+BK_MATCH_UNCONFIRMED = ("Not confirmed. Click if this is the right game.\n\n"
+                        "Back up on exit stays off until you do.")
+BK_MATCH_CONFIRMED = "Confirmed. Click the box to change it."
+BK_MATCH_BOX = "The game Ludusavi backs up for this entry. Click to pick a different one."
+BK_MATCH_WEAK = "Weak match (found by folder name or a loose name search). Check it."
+BK_AUTO_NEEDS_MATCH = "Confirm the Ludusavi match first (the ? next to it)."
+BK_AUTO_NEEDS_PATHS = "Set save paths first."
 BK_SHOW = "Lists this game's backups. Restore one, or move old ones to the Trash."
 BK_PATHS_EDIT = "Edit this game's save paths."
 BK_PATHS_SET = "Set this game's save paths."

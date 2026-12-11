@@ -54,8 +54,11 @@ KINDS = ("manual", "auto")
 
 
 def backup_root(game: dict, kind: str = "manual") -> Path:
-    """This game's backup folder for one kind (manual / auto)."""
-    return GAME_BACKUPS / str(game.get("id") or "0") / ("auto" if kind == "auto" else "manual")
+    """This game's backup folder for one kind (manual / auto). Keyed on
+    backup_key when set (a game re-added from History gets a new id but keeps
+    its old key, so its backups stay its own), else on the id."""
+    key = str(game.get("backup_key") or game.get("id") or "0")
+    return GAME_BACKUPS / key / ("auto" if kind == "auto" else "manual")
 
 
 def legacy_roots() -> list:

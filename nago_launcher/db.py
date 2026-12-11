@@ -293,6 +293,10 @@ def init_db():
     # Ludusavi save-backup: resolved manifest title override + last successful backup stamp
     if "ludusavi_title" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN ludusavi_title TEXT DEFAULT ''")
+    # 1 once the user has OK'd ludusavi_title (the ✓ on the Save backups tab,
+    # or a pick from the match picker). Auto-backup on exit waits for it.
+    if "ludusavi_confirmed" not in existing_cols:
+        con.execute("ALTER TABLE games ADD COLUMN ludusavi_confirmed INTEGER DEFAULT 0")
     if "last_backup" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN last_backup TEXT DEFAULT ''")
     # Absolute path to the ludusavi backup folder for this game (verified at
