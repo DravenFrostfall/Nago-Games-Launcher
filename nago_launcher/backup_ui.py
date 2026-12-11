@@ -1,21 +1,18 @@
 """Save backups tab pieces built on backup_engine: a worker that runs one
-engine call off the UI thread, the match box with its ?/✓ button, and the
-"Which game is this?" picker."""
+engine call off the UI thread, and the match dropdown (searchable) with its
+?/✓ button."""
 
-from PyQt6.QtCore import pyqtSignal, QSize, Qt, QTimer
-from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QVBoxLayout,
-)
+from PyQt6.QtCore import pyqtSignal, QEvent, QSize, Qt, QTimer
+from PyQt6.QtWidgets import QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from . import backup_engine as engine
 from . import tooltips as tips
-from .combos import NAGOComboBox
+from .combos import _NAGOComboPopup, NAGOComboBox
+from .proton import _COMBO_DETAIL_ROLE
 from .icons import ph_icon
 from .logs import _NAGOLog
 from .theme import _t
 from .threads import _NAGOThread
-from .widgets_base import _NAGODialog
 
 
 class EngineJob(_NAGOThread):
@@ -54,24 +51,208 @@ def run_job(fn, *args, on_done=None, on_failed=None, **kwargs) -> EngineJob:
     return job
 
 
+class _MatchPopup(_NAGOComboPopup):
+    """The match dropdown's popup: Nago's usual list with a search field on
+    top. Typing searches Ludusavi's game list and the rows become the
+    results; Up/Down/Enter/Esc still drive the list from the field."""
+    _SEARCH_MIN = 2
+
+    def __init__(self, combo: "MatchBox"):
+        super().__init__(combo)
+        top = QWidget(self)
+        top.setObjectName("transparentBg")
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(12, 12, 12, 2)
+        tl.setSpacing(6)
+        self._search = QLineEdit(top)
+        self._search.setObjectName("dlgInput")
+        self._search.setPlaceholderText("Search Ludusavi's game list")
+        self._search.setClearButtonEnabled(True)
+        self._search.setFixedHeight(34)
+        self._search.installEventFilter(self)
+        tl.addWidget(self._search)
+        self._status = QLabel("", top)
+        self._status.setObjectName("fieldHintSm")
+        self._status.hide()
+        tl.addWidget(self._status)
+        self.layout().insertWidget(0, top)
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(450)
+        self._debounce.timeout.connect(self._run_search)
+        self._search.textEdited.connect(self._on_text)
+        self._job = None
+
+    def showUnder(self, combo):
+        super().showUnder(combo)
+        # Room for the search field and readable results.
+        if self.width() < 400 + self._SHADOW * 2:
+            self.setFixedWidth(400 + self._SHADOW * 2)
+        self._search.setFocus()
+
+    def _rebuild(self):
+        while self._clyt.count():
+            w = self._clyt.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self._rows = []
+        self._build()
+        # Show and lay the new rows out now: Qt only shows widgets added to
+        # an open popup on the next tick, and hidden rows measure as nothing.
+        for i in range(self._clyt.count()):
+            w = self._clyt.itemAt(i).widget()
+            if w is not None:
+                w.show()
+        self._clyt.invalidate()
+        self._clyt.activate()
+        self._content.adjustSize()
+        pos = self.pos()
+        w = self.width()
+        super().showUnder(self._combo)      # re-fits rows and height
+        self.setFixedWidth(max(w, self.width()))
+        self.move(pos)
+        self._search.setFocus()
+
+    def _say(self, text: str):
+        self._status.setText(text)
+        self._status.setVisible(bool(text))
+
+    def _on_text(self, text: str):
+        if len(text.strip()) < self._SEARCH_MIN:
+            self._debounce.stop()
+            self._say("")
+            if self._combo.searching():
+                self._combo.restore_items()
+                self._rebuild()
+            return
+        self._debounce.start()
+
+    def _run_search(self):
+        q = self._search.text().strip()
+        game = self._combo.game()
+        if len(q) < self._SEARCH_MIN or not game:
+            return
+        self._say("Searching…")
+        self._job = run_job(engine.search, game, q,
+                            on_done=lambda res, q=q: self._on_results(q, res),
+                            on_failed=lambda m: self._say(m))
+
+    def _on_results(self, q: str, res: list):
+        try:
+            if not self.isVisible() or q != self._search.text().strip():
+                return                  # closed, or an older search
+        except RuntimeError:
+            return
+        self._combo.show_results(res)
+        self._say("" if res else f"Nothing found for “{q}”.")
+        self._rebuild()
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "_search", None):
+            if event.type() == QEvent.Type.KeyPress and event.key() in (
+                    Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Return,
+                    Qt.Key.Key_Enter, Qt.Key.Key_Escape):
+                self.keyPressEvent(event)
+                return True
+            return False
+        return super().eventFilter(obj, event)
+
+    def hideEvent(self, event):
+        self._debounce.stop()
+        super().hideEvent(event)
+        try:
+            self._combo.popup_closed()
+        except RuntimeError:
+            pass
+
+
 class MatchBox(NAGOComboBox):
-    """Looks exactly like a dropdown; clicking it opens the match picker
-    instead of a list (`pick_requested`)."""
-    pick_requested = pyqtSignal()
+    """The Ludusavi match as a real dropdown: the best guesses with how many
+    save files each found, a search field to find any other game, and "Use
+    my own folders". Picking a game emits title_chosen."""
+    title_chosen = pyqtSignal(str)
+    own_folders_requested = pyqtSignal()
+    closed = pyqtSignal()
+    _OWN = "\x00own"
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(34)
         self.setMinimumWidth(0)
         self.setMinimumContentsLength(0)
-        self.addItem("")
+        self._base = ("", [], "", "")
+        self._searching = False
+        self._game_fn = lambda: None
 
-    def set_text(self, text: str, tip: str = ""):
-        self.setItemText(0, text)
-        self.setToolTip(tip or text)
+    def set_game(self, fn):
+        """fn() -> the game dict searches run for."""
+        self._game_fn = fn
+
+    def game(self):
+        return self._game_fn()
+
+    def set_items(self, current: str, suggestions, placeholder: str = "", tip: str = ""):
+        """The normal list. suggestions: [(title, save files or None)].
+        current '' shows `placeholder` in the box."""
+        self._base = (current, list(suggestions or []), placeholder, tip)
+        self._searching = False
+        items = [(t, n) for t, n in (suggestions or []) if t]
+        if current and current not in [t for t, _n in items]:
+            items.insert(0, (current, None))
+        self._fill(items, current, placeholder)
+        self.setToolTip(tip or current or placeholder)
+
+    def restore_items(self):
+        cur, sugg, ph, tip = self._base
+        self.set_items(cur, sugg, ph, tip)
+
+    def show_results(self, results):
+        """Search results replace the list while the popup is open."""
+        self._searching = True
+        self._fill([(t, n) for t, n in results if t], self._base[0], self._base[2])
+
+    def searching(self) -> bool:
+        return self._searching
+
+    def _fill(self, items, current, placeholder):
+        self.blockSignals(True)
+        self.clear()
+        for t, n in items:
+            self.addItem(t, t)
+            if n is not None:
+                self.setItemData(self.count() - 1, _files_text(n), _COMBO_DETAIL_ROLE)
+        if items:
+            self.insertSeparator(self.count())
+        self.addItem("Use my own folders", self._OWN)
+        self.setPlaceholderText(placeholder)
+        self.setCurrentIndex(self.findData(current) if current else -1)
+        self.blockSignals(False)
 
     def showPopup(self):
-        self.pick_requested.emit()
+        old = self._live_popup()
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        self._popup = _MatchPopup(self)
+        self._popup.item_selected.connect(self._on_item_selected)
+        self._set_open(True)
+        self._popup.showUnder(self)
+
+    def popup_closed(self):
+        if self._searching:
+            self.restore_items()
+        self.closed.emit()
+
+    def _on_item_selected(self, row: int):
+        d = self.itemData(row)
+        if d is None:                       # separator
+            return
+        # After the popup has closed (it hides right after this returns), so
+        # a dialog opened by the choice never sits under the dropdown.
+        if d == self._OWN:
+            QTimer.singleShot(0, self.own_folders_requested.emit)
+        elif d != self._base[0]:
+            QTimer.singleShot(0, lambda t=d: self.title_chosen.emit(t))
 
 
 class ConfirmButton(QPushButton):
@@ -113,145 +294,3 @@ def _files_text(n: int) -> str:
     if n <= 0:
         return "no saves found"
     return f"{n} save file{'s' if n != 1 else ''}"
-
-
-class MatchPickerDialog(_NAGODialog):
-    """Which game is this? Suggestions with how many save files each finds,
-    a search box, and a way out to the game's own folders.
-
-    After exec(): `chosen` is the picked title; `use_own_folders` is True if
-    the user chose that instead."""
-
-    def __init__(self, game: dict, suggestions: list, current: str = "", parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Which game is this?")
-        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumSize(560 + self._SHADOW * 2, 420 + self._SHADOW * 2)
-        self._game = game
-        self._job = None
-        self.chosen = ""
-        self.use_own_folders = False
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(self._SHADOW, self._SHADOW, self._SHADOW, self._SHADOW)
-        root = QFrame()
-        root.setObjectName("dialogRoot")
-        outer.addWidget(root)
-        lay = QVBoxLayout(root)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(12)
-
-        t = QLabel("Which game is this?")
-        t.setObjectName("dlgTitle")
-        lay.addWidget(t)
-        sub = QLabel(f"Pick the Ludusavi entry for <b>{_esc(game.get('name', ''))}</b>. "
-                     "The number shows how many save files each one finds right now.")
-        sub.setWordWrap(True)
-        sub.setObjectName("fieldHintSm")
-        lay.addWidget(sub)
-
-        self._search = QLineEdit()
-        self._search.setObjectName("dlgInput")
-        self._search.setPlaceholderText("Search Ludusavi's game list")
-        self._search.setClearButtonEnabled(True)
-        self._search.returnPressed.connect(self._run_search)
-        self._debounce = QTimer(self)
-        self._debounce.setSingleShot(True)
-        self._debounce.setInterval(500)
-        self._debounce.timeout.connect(self._run_search)
-        self._search.textEdited.connect(lambda _t: self._debounce.start())
-        lay.addWidget(self._search)
-
-        self._list = QListWidget()
-        self._list.setObjectName("saveList")
-        self._list.itemDoubleClicked.connect(lambda _i: self._accept_pick())
-        self._list.currentItemChanged.connect(lambda *_: self._sync())
-        lay.addWidget(self._list, 1)
-
-        self._status = QLabel("")
-        self._status.setObjectName("fieldHint")
-        lay.addWidget(self._status)
-
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        own = QPushButton("  Use my own folders")
-        own.setIcon(ph_icon("folder-simple", 18))
-        own.setIconSize(QSize(18, 18))
-        own.setObjectName("secondary")
-        own.setToolTip("None of these: back up folders you pick yourself (switches to Custom paths).")
-        own.clicked.connect(self._pick_own)
-        row.addWidget(own)
-        row.addStretch(1)
-        cancel = QPushButton("  Cancel")
-        cancel.setIcon(ph_icon("x", 18))
-        cancel.setIconSize(QSize(18, 18))
-        cancel.setObjectName("secondary")
-        cancel.clicked.connect(self.reject)
-        row.addWidget(cancel)
-        self._ok = QPushButton("  Use this game")
-        self._ok.setIcon(ph_icon("check", 18))
-        self._ok.setIconSize(QSize(18, 18))
-        self._ok.setObjectName("primary")
-        self._ok.clicked.connect(self._accept_pick)
-        row.addWidget(self._ok)
-        lay.addLayout(row)
-
-        self._fill(suggestions, current)
-        if not suggestions:
-            self._status.setText("No suggestions. Search for the game above.")
-        self.resize(560 + self._SHADOW * 2, 460 + self._SHADOW * 2)
-        self._search.setFocus()
-
-    def _fill(self, items: list, current: str = ""):
-        self._list.clear()
-        for title, n in items:
-            it = QListWidgetItem(f"{title}    ·    {_files_text(n)}")
-            it.setData(Qt.ItemDataRole.UserRole, title)
-            if n <= 0:
-                it.setForeground(Qt.GlobalColor.gray)
-            self._list.addItem(it)
-            if title == current:
-                self._list.setCurrentItem(it)
-        if self._list.currentItem() is None and self._list.count():
-            self._list.setCurrentRow(0)
-        self._sync()
-
-    def _sync(self):
-        self._ok.setEnabled(self._list.currentItem() is not None)
-
-    def _run_search(self):
-        q = self._search.text().strip()
-        if len(q) < 2:
-            return
-        self._status.setText("Searching…")
-        self._query = q
-        self._job = run_job(engine.search, self._game, q,
-                            on_done=lambda res, q=q: self._on_results(q, res),
-                            on_failed=lambda m: self._status.setText(m))
-
-    def _on_results(self, q: str, res: list):
-        if q != self._search.text().strip():
-            return                      # an older search; a newer one is coming
-        self._fill(res)
-        self._status.setText("" if res else f"Nothing found for “{q}”.")
-
-    def _accept_pick(self):
-        it = self._list.currentItem()
-        if it is None:
-            return
-        self.chosen = it.data(Qt.ItemDataRole.UserRole)
-        self.accept()
-
-    def _pick_own(self):
-        self.use_own_folders = True
-        self.accept()
-
-    def done(self, r):
-        if self._job is not None:
-            self._job.stop_safely() if hasattr(self._job, "stop_safely") else None
-        super().done(r)
-
-
-def _esc(s: str) -> str:
-    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

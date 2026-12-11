@@ -72,7 +72,7 @@ from .saves_ui import (
     _save_list_group,
 )
 from . import backup_engine as _engine
-from .backup_ui import ConfirmButton, MatchBox, MatchPickerDialog, run_job
+from .backup_ui import ConfirmButton, MatchBox, run_job
 from .proton import (
     _COMBO_DETAIL_ROLE, _COMBO_SEP, _resolve_game_folder, find_system_wine,
     resolve_proton_value,
@@ -4218,8 +4218,12 @@ class GameDialog(_NAGODialog):
         # the Save paths button, right-aligned by the spacer. One or the
         # other shows (_bk_sync_slot).
         self._bk_match_box = MatchBox()
-        self._bk_match_box.set_text("No match yet, pick game", tips.BK_MATCH_BOX)
-        self._bk_match_box.pick_requested.connect(lambda: self._bk_open_picker())
+        self._bk_match_box.set_items("", [], "No match yet, pick a game", tips.BK_MATCH_BOX)
+        self._bk_match_box.title_chosen.connect(self._bk_pick_title)
+        self._bk_match_box.own_folders_requested.connect(self._bk_use_own_folders)
+        self._bk_match_box.closed.connect(self._bk_dropdown_closed)
+        self._bk_match_box.set_game(self._bk_live_game)
+        self._bk_backup_after_pick = False
         self._bk_confirm_btn = ConfirmButton()
         self._bk_confirm_btn.confirm_requested.connect(self._bk_confirm_match)
         self._bk_paths_spacer = QWidget()
@@ -4315,7 +4319,8 @@ class GameDialog(_NAGODialog):
     def _bk_db_write(self, *, title: str = None, last_backup: str = None,
                      backup_location: str = None, backup_summary: str = None,
                      last_auto_backup: str = None, auto_backup_summary: str = None,
-                     use_ludusavi: int = None, confirmed: int = None):
+                     use_ludusavi: int = None, confirmed: int = None,
+                     suggestions: str = None):
         gid = self.game.get("id")
         if not gid:
             return
@@ -4337,6 +4342,8 @@ class GameDialog(_NAGODialog):
                 con.execute("UPDATE games SET use_ludusavi=? WHERE id=?", (use_ludusavi, gid))
             if confirmed is not None:
                 con.execute("UPDATE games SET ludusavi_confirmed=? WHERE id=?", (confirmed, gid))
+            if suggestions is not None:
+                con.execute("UPDATE games SET ludusavi_suggestions=? WHERE id=?", (suggestions, gid))
             con.commit()
             con.close()
         except Exception as e:
@@ -4479,6 +4486,7 @@ class GameDialog(_NAGODialog):
         def _matched(m, g=game):
             self._bk_matching = False
             self._bk_match = m
+            self._bk_db_write(suggestions=json.dumps(list(m.suggestions)))
             if m.title:
                 self._bk_db_write(title=m.title, confirmed=0)
             try:
@@ -4524,16 +4532,18 @@ class GameDialog(_NAGODialog):
         self._bk_paths_spacer.setVisible(not lud)
         self._bk_edit_paths_btn.setVisible(not lud)
         if lud:
+            box = self._bk_match_box
             if self._bk_matching:
-                self._bk_match_box.set_text("Finding a match…", tips.BK_MATCH_BOX)
+                box.set_items("", [], "Finding a match…", tips.BK_MATCH_BOX)
             elif title:
-                tip = title
+                tip = f"{title}\n\n{tips.BK_MATCH_BOX}"
                 m = self._bk_match
                 if not confirmed and m is not None and m.title == title and not m.strong:
                     tip = f"{title}\n\n{tips.BK_MATCH_WEAK}"
-                self._bk_match_box.set_text(title, tip)
+                box.set_items(title, self._bk_suggestions(), "", tip)
             else:
-                self._bk_match_box.set_text("No match yet, pick game", tips.BK_MATCH_BOX)
+                box.set_items("", self._bk_suggestions(), "No match yet, pick a game",
+                              tips.BK_MATCH_BOX)
             self._bk_match_box.setEnabled(not self._bk_matching and bool(find_ludusavi())
                                           and bool(self.game.get("id")))
             self._bk_confirm_btn.setVisible(bool(title) and not self._bk_matching)
@@ -4661,33 +4671,47 @@ class GameDialog(_NAGODialog):
         _NAGOLog.session(f"[backup] match confirmed: {self.game.get('name')!r} -> {title!r}")
         self._refresh_backup_card()
 
-    def _bk_open_picker(self, after=None):
-        """The "Which game is this?" picker. A pick is a confirmation. "None of
-        these" switches the game to Custom paths."""
-        if not self.game.get("id"):
-            return
-        title, _c = self._bk_match_state()
-        sugg = list(self._bk_match.suggestions) if self._bk_match else []
-        if title and title not in [t for t, _n in sugg]:
-            sugg.insert(0, (title, 0))
+    def _bk_live_game(self) -> dict:
+        """The game as the dialog has it now (an edited exe counts)."""
         live = self._current_exe_from_ui()
-        game = dict(self.game, exe_path=live) if live else dict(self.game)
-        dlg = MatchPickerDialog(game, sugg, current=title, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        return dict(self.game, exe_path=live) if live else dict(self.game)
+
+    def _bk_dropdown_closed(self):
+        # Back up asked for a match first; closing without a pick drops it.
+        # A pick is queued before the close, so it runs first and sees the flag.
+        QTimer.singleShot(0, lambda: setattr(self, "_bk_backup_after_pick", False))
+
+    def _bk_pick_title(self, title: str):
+        """A game picked from the dropdown or the search window. Picking is
+        a confirmation."""
+        if not title or not self.game.get("id"):
             return
-        if dlg.use_own_folders:
-            self._bk_use_ludusavi_cb.setChecked(False)     # → Custom paths
-            if not self._load_custom_paths():
-                self._open_manual_paths_dialog(after_accept="edit")
-            return
-        if dlg.chosen:
-            self._bk_db_write(title=dlg.chosen, confirmed=1)
-            _NAGOLog.session(f"[backup] match picked: {self.game.get('name')!r} -> {dlg.chosen!r}")
-            self._bk_forget_versions()
-            self._bk_list_key = None
-            self._refresh_backup_card()
-            if callable(after):
-                after()
+        self._bk_db_write(title=title, confirmed=1)
+        _NAGOLog.session(f"[backup] match picked: {self.game.get('name')!r} -> {title!r}")
+        self._bk_forget_versions()
+        self._bk_list_key = None
+        self._refresh_backup_card()
+        if self._bk_backup_after_pick:
+            self._bk_backup_after_pick = False
+            QTimer.singleShot(0, self._on_backup_now)
+
+    def _bk_use_own_folders(self):
+        """None of Ludusavi's games: switch to Custom paths."""
+        self._bk_use_ludusavi_cb.setChecked(False)
+        if not self._load_custom_paths():
+            self._open_manual_paths_dialog(after_accept="edit")
+
+    def _bk_suggestions(self) -> list:
+        """The stored guesses [(title, save files)], best first."""
+        try:
+            con = db_con()
+            r = con.execute("SELECT ludusavi_suggestions FROM games WHERE id=?",
+                            (self.game.get("id"),)).fetchone()
+            con.close()
+            data = json.loads((r[0] if r else "") or "[]")
+            return [(str(t), int(n)) for t, n in data if t]
+        except Exception:
+            return []
 
     @staticmethod
     def _bk_size_from_summary(summary: str) -> str:
@@ -4812,8 +4836,9 @@ class GameDialog(_NAGODialog):
             return          # no Save backups tab before the game is added
         title, _confirmed = self._bk_match_state()
         if not title:
-            # No match yet: pick one, then back up with it.
-            self._bk_open_picker(after=self._on_backup_now)
+            # No match yet: pick one from the dropdown, then back up with it.
+            self._bk_backup_after_pick = True
+            self._bk_match_box.showPopup()
             return
         self._bk_set_busy(True, "Backing up…")
         run_job(_engine.backup, dict(self.game), title, "manual",

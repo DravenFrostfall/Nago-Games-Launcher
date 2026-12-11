@@ -300,7 +300,7 @@ def _save_counts(s: _Session, titles: list) -> dict:
 
 def _find(s: _Session, args: list) -> list:
     """Titles from one `find` call, best score first."""
-    data = s.run(["find", "--api"] + args, timeout=60, ok_empty=True)
+    data = s.run(["find", "--api"] + args, timeout=120, ok_empty=True)
     items = []
     for t, e in _games(data).items():
         sc = e.get("score") if isinstance(e, dict) else None
@@ -314,7 +314,7 @@ _FUZZY_MAX = 8
 
 
 def _fuzzy(s: _Session, query: str) -> list:
-    data = s.run(["find", "--api", "--multiple", "--fuzzy", query], timeout=60, ok_empty=True)
+    data = s.run(["find", "--api", "--multiple", "--fuzzy", query], timeout=120, ok_empty=True)
     items = [(t, float((e or {}).get("score") or 0)) for t, e in _games(data).items()]
     items = [x for x in items if x[1] >= _FUZZY_MIN]
     items.sort(key=lambda x: -x[1])
@@ -381,8 +381,16 @@ def match(game: dict) -> Match:
         if not done and first_hit and first_hit[1]:
             result.title, result.files = first_hit[0], 0
             result.strong, result.step = True, first_hit[2]
+        # A clear hit stops the ladder early, leaving a one-item dropdown;
+        # top it up with close names so there are real alternatives.
+        if len(seen) < 4 and name:
+            extra = [t for t in _fuzzy(s, name) if t not in seen][:4]
+            seen.update(_save_counts(s, extra))
 
-    result.suggestions = sorted(seen.items(), key=lambda x: -x[1])[:_FUZZY_MAX]
+    # The match first, then the rest by save files found.
+    rest = sorted(((t, n) for t, n in seen.items() if t != result.title), key=lambda x: -x[1])
+    result.suggestions = ([(result.title, result.files)] if result.title else []) + rest
+    result.suggestions = result.suggestions[:_FUZZY_MAX]
     _NAGOLog.session(f"[backup][match] {name!r}: {result.title!r} ({result.step}, "
                      f"{result.files} files) suggestions={result.suggestions}")
     return result
@@ -393,19 +401,89 @@ def exe_is_renpy(game: dict) -> bool:
     return bool(exe) and _detect_renpy(exe)
 
 
+_titles_cache: dict = {"mtime": None, "titles": [], "norm": []}
+_titles_lock = threading.Lock()
+
+
+def _norm(t: str) -> str:
+    return " ".join("".join(c if c.isalnum() else " " for c in t.lower()).split())
+
+
+def _all_titles() -> tuple:
+    """Every game title in the database, with a normalized copy for
+    searching. Read once per database version (top-level keys of
+    manifest.yaml; ~50,000 lines, well under a second)."""
+    with _titles_lock:
+        try:
+            mt = _MANIFEST.stat().st_mtime
+        except OSError:
+            return [], []
+        if _titles_cache["mtime"] != mt:
+            titles = []
+            with open(_MANIFEST, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if not line or line[0] in " \t#-\n" or not line.rstrip().endswith(":"):
+                        continue
+                    k = line.rstrip()[:-1]
+                    if len(k) >= 2 and k[0] == '"' and k[-1] == '"':
+                        try:
+                            k = json.loads(k)
+                        except ValueError:
+                            k = k[1:-1]
+                    elif len(k) >= 2 and k[0] == "'" and k[-1] == "'":
+                        k = k[1:-1].replace("''", "'")
+                    if k:
+                        titles.append(k)
+            _titles_cache.update(mtime=mt, titles=titles, norm=[_norm(t) for t in titles])
+        return _titles_cache["titles"], _titles_cache["norm"]
+
+
+def _title_hits(query: str, limit: int = 12) -> list:
+    """Titles containing every word of the query, best first: exact, then
+    starts with it, then words that start with the query's words, then the
+    rest; shorter titles first within each."""
+    q = _norm(query)
+    words = q.split()
+    if not words:
+        return []
+    titles, norm = _all_titles()
+    scored = []
+    for t, n in zip(titles, norm):
+        if not all(w in n for w in words):
+            continue
+        tw = n.split()
+        if n == q:
+            rank = 0
+        elif n.startswith(q):
+            rank = 1
+        elif all(any(x.startswith(w) for x in tw) for w in words):
+            rank = 2
+        else:
+            rank = 3
+        scored.append((rank, len(n), t))
+    scored.sort()
+    return [t for _r, _l, t in scored[:limit]]
+
+
 def search(game: dict, query: str) -> list:
-    """The picker's search box: [(title, save files)], those with saves first."""
+    """The match dropdown's search: [(title, save files)]. Matches part of a
+    name ("silksong" finds "Hollow Knight: Silksong"); when nothing contains
+    it, Ludusavi's own loose matching catches typos."""
     query = (query or "").strip()
     if not query:
         return []
     with _Session(game) as s:
-        titles = []
-        for t in _find(s, [query]) + _find(s, ["--multiple", "--normalized", query]) + _fuzzy(s, query):
-            if t not in titles:
-                titles.append(t)
+        titles = _title_hits(query)
+        if not titles:                  # nothing contains it: likely a typo
+            for t in _fuzzy(s, query):
+                if t not in titles:
+                    titles.append(t)
         titles = titles[:12]
         counts = _save_counts(s, titles)
-    return sorted(((t, counts.get(t, 0)) for t in titles), key=lambda x: -x[1])
+    # Keep the name ranking; games that have saves here go first.
+    order = {t: i for i, t in enumerate(titles)}
+    return sorted(((t, counts.get(t, 0)) for t in titles),
+                  key=lambda x: (x[1] <= 0, order[x[0]]))
 
 
 # ── Preview / backup ──────────────────────────────────────────────────────────

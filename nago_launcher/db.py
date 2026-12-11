@@ -299,6 +299,10 @@ def init_db():
         con.execute("ALTER TABLE games ADD COLUMN ludusavi_confirmed INTEGER DEFAULT 0")
     # Folder key for this game's save backups (backup_engine.backup_root).
     # Empty = the game id; a game back from History keeps its old key.
+    # The match's other guesses, [[title, save files], …], for the match
+    # dropdown on the Save backups tab.
+    if "ludusavi_suggestions" not in existing_cols:
+        con.execute("ALTER TABLE games ADD COLUMN ludusavi_suggestions TEXT DEFAULT ''")
     if "backup_key" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN backup_key TEXT DEFAULT ''")
     if "last_backup" not in existing_cols:

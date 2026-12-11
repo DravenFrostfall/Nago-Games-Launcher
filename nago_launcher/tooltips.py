@@ -637,8 +637,8 @@ BK_LUDUSAVI = ("On: Ludusavi finds the saves, with your own paths as a fallback.
 BK_AUTO = "Backs up the saves when the game closes, without asking."
 BK_MATCH_UNCONFIRMED = ("Not confirmed. Click if this is the right game.\n\n"
                         "Back up on exit stays off until you do.")
-BK_MATCH_CONFIRMED = "Confirmed. Click the box to change it."
-BK_MATCH_BOX = "The game Ludusavi backs up for this entry. Click to pick a different one."
+BK_MATCH_CONFIRMED = "Confirmed. Pick another game from the list to change it."
+BK_MATCH_BOX = "The game Ludusavi backs up for this entry. Pick another from the list, or type its name to search."
 BK_MATCH_WEAK = "Weak match (found by folder name or a loose name search). Check it."
 BK_AUTO_NEEDS_MATCH = "Confirm the Ludusavi match first (the ? next to it)."
 BK_AUTO_NEEDS_PATHS = "Set save paths first."
