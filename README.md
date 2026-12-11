@@ -174,7 +174,37 @@ Edit the `Exec=` and `Icon=` lines in the `.desktop` file to point to your insta
 ## Acknowledgements
 
 - Built with the assistance of [Claude](https://claude.ai) by Anthropic
-- AI upscaling powered by [linux-rt-upscaler](https://github.com/baronsmv/linux-rt-upscaler)
-- Save backups powered by [ludusavi](https://github.com/mtkennerly/ludusavi)
+- Built on [PyQt6](https://www.riverbankcomputing.com/software/pyqt/) (GPL-3.0)
+
+Tools NAGO downloads and runs for you (each from its own official source):
+
+| Tool | What NAGO uses it for | License |
+|---|---|---|
+| [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) | Runs Windows games with Proton | GPL-3.0 |
+| [Winetricks](https://github.com/Winetricks/winetricks) | Runtimes and fonts for prefixes | LGPL-2.1 |
+| [Ludusavi](https://github.com/mtkennerly/ludusavi) | Save backups | MIT |
+| [OptiScaler](https://github.com/optiscaler/OptiScaler) | Swaps DLSS, FSR and XeSS | GPL-3.0 |
+| [OptiPatcher](https://github.com/optiscaler/OptiPatcher) | OptiScaler plugin | MIT |
+| [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) | Loads OptiScaler in ASI mode | MIT |
+| [comet](https://github.com/imLinguin/comet) | GOG achievements, friends, lobbies | Apache-2.0 |
+
+Tools NAGO works with that you install yourself:
+
+- [NW.js](https://nwjs.io): RPG Maker MV/MZ games without Proton (MIT)
+- [linux-rt-upscaler](https://github.com/baronsmv/linux-rt-upscaler): AI upscaling (GPL-3.0)
+
+Bundled with NAGO:
+
 - UI font: [Inter](https://github.com/rsms/inter) by Rasmus Andersson (SIL Open Font License 1.1)
 - Icons: [Phosphor Icons](https://github.com/phosphor-icons/core) (MIT License)
+
+---
+
+## License
+
+NAGO is free software, released under the [GNU General Public License v3.0](LICENSE).
+Copyright © 2026 DravenFrostfall.
+
+Third-party licenses are in the [`licenses/`](licenses) folder next to `nago.py`. It
+ships with the Inter and Phosphor licenses; when NAGO installs or updates one of the
+tools above, it saves that tool's license there too.

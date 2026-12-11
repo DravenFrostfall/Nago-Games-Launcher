@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+
+# licenses/: the two shipped font licenses are tracked; the ones NAGO
+# downloads with its tools at runtime are not.
+licenses/*
+!licenses/Inter-OFL.txt
+!licenses/Phosphor-MIT.txt

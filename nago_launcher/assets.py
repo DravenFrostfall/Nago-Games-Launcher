@@ -67,7 +67,7 @@ _PHOSPHOR_FILL_TTF = _nago_asset("assets", "Phosphor-Fill-stars.ttf")
 LOGO_PATH     = _nago_asset("assets", "icons", "nago-logo.png")
 # Inter UI font — bundled so NAGO renders identically on every machine
 # instead of falling through a per-distro sans-serif stack.
-# SIL OFL 1.1 © The Inter Project Authors — see assets/OFL-Inter.txt
+# SIL OFL 1.1 © The Inter Project Authors — see licenses/Inter-OFL.txt
 _INTER_REG_TTF = _nago_asset("assets", "Inter-Regular.ttf")
 _INTER_MED_TTF = _nago_asset("assets", "Inter-Medium.ttf")
 

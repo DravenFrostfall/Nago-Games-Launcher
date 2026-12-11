@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from .licenses import ensure_tool_licenses
 from .common import PREFIXES_PATH
 from .logs import _NAGOLog
 from .db import load_config, merge_save_config
@@ -2390,6 +2391,7 @@ class SettingsPage(QWidget):
         self._umu_worker.start()
 
     def _on_umu_installed(self, version: str):
+        ensure_tool_licenses()          # its license into licenses/
         # The worker wrote umu_version to disk — invalidate the module-level
         # cache so _refresh_umu_status() picks up the freshly installed version.
         _invalidate_umu_version_cache()
@@ -2439,6 +2441,7 @@ class SettingsPage(QWidget):
         self._wt_worker.start()
 
     def _on_winetricks_installed(self, version: str):
+        ensure_tool_licenses()          # its license into licenses/
         _invalidate_winetricks_version_cache()
         self._refresh_winetricks_status()
         self._wt_install_btn.clearFocus()
@@ -2640,6 +2643,7 @@ class SettingsPage(QWidget):
         self._comet_worker.start()
 
     def _on_comet_installed(self, tag: str):
+        ensure_tool_licenses()          # its license into licenses/
         try:
             self._comet_install_btn.setEnabled(True)
             _invalidate_comet_version_cache()
@@ -2744,6 +2748,7 @@ class SettingsPage(QWidget):
         self._opti_worker.start()
 
     def _on_opti_installed(self, tag: str):
+        ensure_tool_licenses()          # its license into licenses/
         try:
             self._opti_install_btn.setEnabled(True)
             self._refresh_opti_status()
@@ -2840,6 +2845,7 @@ class SettingsPage(QWidget):
             return
 
     def _xt_installed(self, kind: str):
+        ensure_tool_licenses()          # its license into licenses/
         try:
             self._xt(kind)["btn"].setEnabled(True)
             self._xt_refresh(kind)
@@ -3075,6 +3081,7 @@ class SettingsPage(QWidget):
         self._lud_worker.start()
 
     def _on_ludusavi_installed(self, version: str):
+        ensure_tool_licenses()          # its license into licenses/
         _invalidate_ludusavi_version_cache()
         self.config = load_config()
         self._refresh_ludusavi_status()
