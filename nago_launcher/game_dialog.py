@@ -95,7 +95,7 @@ from .stores import (
 from .removal import _LEGACY_DX_ENV
 from .art_workers import SGDBWorker
 from .cards import StarRating
-from .combos import _AdaptiveStack, NAGOComboBox, OptiPanesCombo, ProtonComboBox
+from .combos import _AdaptiveStack, NAGOComboBox, ProtonComboBox
 from .install_detect import (
     _DETACHED_COVER_WORKERS, _format_last_played, _install_exe_rank,
     _InstalledExePicker, compute_install_result,
@@ -1765,28 +1765,41 @@ class GameDialog(_NAGODialog):
             tips.OPTISCALER
         )
 
-        # How OptiScaler gets loaded, in one two-pane picker (the same kind
-        # as Proton's): "As a DLL" — under one of its DLL names — or "ASI loader"
-        # — OptiScaler.asi through an ASI loader under the picked name.
-        # Item data is the stored setting minus OptiPatcher: "winmm.dll",
-        # "asi:auto", "asi:dinput8.dll".
+        # How OptiScaler gets loaded ("Load as"): a DLL / ASI loader choice
+        # bar, plus the name in a dropdown that lists that mode's names.
+        # As a DLL, OptiScaler itself goes in under the name; through an ASI
+        # loader, Ultimate ASI Loader goes in under it and loads
+        # OptiScaler.asi. Item data is the stored setting minus OptiPatcher:
+        # "winmm.dll", "asi:auto", "asi:dinput8.dll" — everything downstream
+        # reads _opti_dll_combo.currentData() as before.
         _opti_opt = parse_opti_setting(_saved_opti)
-        self._opti_dll_combo = OptiPanesCombo()
-        self._opti_dll_combo.setObjectName("dlgCombo")
-        for _dll in OPTISCALER_DLL_NAMES:
-            self._opti_dll_combo.addItem(_dll, userData=_dll)
         _asi_menu = ["auto"] + list(ASI_MENU_NAMES)
         if _opti_opt["loader"] and _opti_opt["loader"] not in _asi_menu:
             _asi_menu.append(_opti_opt["loader"])     # an older pick stays visible
-        for _dll in _asi_menu:
-            self._opti_dll_combo.addItem("ASI loader: " + ("Auto" if _dll == "auto" else _dll),
-                                         userData="asi:" + _dll)
-        self._opti_dll_combo.setToolTip(
-            tips.OPTI_METHOD)
-        _i = self._opti_dll_combo.findData(
-            "asi:" + (_opti_opt["loader"] or "auto") if _opti_opt["method"] == "asi"
-            else (_opti_opt["dll"] or "dxgi.dll"))
-        self._opti_dll_combo.setCurrentIndex(max(0, _i))
+        self._opti_names = {
+            "dll": [(n, n) for n in OPTISCALER_DLL_NAMES],
+            "asi": [("Auto" if n == "auto" else n, "asi:" + n) for n in _asi_menu],
+        }
+        _asi_saved = _opti_opt["method"] == "asi"
+        # Last pick per mode, so flipping DLL <-> ASI loader and back keeps it.
+        self._opti_pick = {
+            "dll": (_opti_opt["dll"] if not _asi_saved and _opti_opt["dll"] else "dxgi.dll"),
+            "asi": "asi:" + ((_opti_opt["loader"] or "auto") if _asi_saved else "auto"),
+        }
+        self._opti_mode_bar = NAGOChoiceBar(["DLL", "ASI loader"], 1 if _asi_saved else 0,
+                                            height=28)
+        self._opti_mode_bar.button(0).setToolTip(tips.OPTI_AS_DLL)
+        self._opti_mode_bar.button(1).setToolTip(tips.OPTI_AS_ASI)
+        self._opti_dll_combo = NAGOComboBox()
+        self._opti_dll_combo.setObjectName("dlgCombo")
+        self._opti_dll_combo.setToolTip(tips.OPTI_METHOD)
+        self._opti_fill_names("asi" if _asi_saved else "dll")
+        self._opti_mode_bar.changed.connect(self._on_opti_mode)
+        self._opti_dll_combo.currentIndexChanged.connect(self._remember_opti_pick)
+        # What the pick does, under the Load as row (_refresh_opti_dll_states).
+        self._opti_load_note = QLabel("")
+        self._opti_load_note.setObjectName("fieldHint")
+        self._opti_load_note.setWordWrap(True)
 
         self._opti_patcher_cb = NAGOCheckBox("OptiPatcher")
         self._opti_patcher_cb.setChecked(bool(_opti_opt["patcher"]))
@@ -1795,7 +1808,7 @@ class GameDialog(_NAGODialog):
 
         # The game's saved OptiScaler.ini — what the in-game menu changes.
         # Icon buttons beside the dropdown, so they cost no row of their own.
-        self._opti_ini_edit_btn = QPushButton(" Edit ini")
+        self._opti_ini_edit_btn = QPushButton(" Edit OptiScaler.ini")
         self._opti_ini_edit_btn.setIcon(ph_icon("note-pencil", 18))
         self._opti_ini_edit_btn.setObjectName("secondary")
         self._opti_ini_edit_btn.setFixedHeight(34)
@@ -1820,7 +1833,7 @@ class GameDialog(_NAGODialog):
         self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
         self._opti_warn_lbl.setVisible(False)
         for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
-                   self._opti_dll_combo,
+                   self._opti_mode_bar, self._opti_dll_combo, self._opti_load_note,
                    self._opti_patcher_cb, self._opti_ini_edit_btn,
                    self._opti_ini_reset_btn, self._opti_warn_lbl):
             self._park_lay.addWidget(_w)
@@ -3089,21 +3102,12 @@ class GameDialog(_NAGODialog):
                     # dropdowns and buttons share one right-hand column. With
                     # OptiScaler off its rows grey out instead of hiding, so
                     # the page doesn't jump.
-                    self._opti_cb.setSwitch("Replaces the game's upscaler")
-                    self._opti_patcher_cb.setSwitch("DLSS inputs without spoofing",
-                                                    label="OptiPatcher")
-                    v.addWidget(self._v2_row(self._opti_cb, self._opti_dll_combo))
-                    _prow = QWidget()
-                    _prh = QHBoxLayout(_prow)
-                    _prh.setContentsMargins(0, 0, 0, 0)
-                    _prh.setSpacing(8)
-                    _prh.addWidget(self._v2_take(self._opti_patcher_cb), 1,
-                                   Qt.AlignmentFlag.AlignVCenter)
-                    for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
-                        _b.setFixedWidth(self._V2_PAIR_BTN_W)
-                        _prh.addWidget(self._v2_take(_b), 0, Qt.AlignmentFlag.AlignVCenter)
-                    v.addWidget(_prow)
-                    v.addWidget(self._v2_take(self._opti_warn_lbl))
+                    self._opti_cb.setSwitch("Replaces the game's upscaler · "
+                                            "Insert opens its menu in game")
+                    self._opti_patcher_cb.setSwitch("OptiScaler plugin: DLSS inputs "
+                                                    "without spoofing", label="OptiPatcher")
+                    v.addWidget(self._v2_solo(self._opti_cb))
+                    v.addWidget(self._v2_opti_block())
                 # Works on Wayland sessions too: the launch path forces the game
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the
                 # upscaler can capture it. "X11 only" read as "not on Wayland".
@@ -7268,6 +7272,90 @@ class GameDialog(_NAGODialog):
         lbl.setText(head + body)
         lbl.setVisible(True)
 
+    def _opti_fill_names(self, mode: str) -> None:
+        """Put `mode`'s names in the Load as dropdown, its last pick chosen.
+        Silent: the caller says when the choice changed."""
+        c = self._opti_dll_combo
+        c.blockSignals(True)
+        c.clear()
+        for text, data in self._opti_names[mode]:
+            c.addItem(text, userData=data)
+        c.setCurrentIndex(max(0, c.findData(self._opti_pick[mode])))
+        c.blockSignals(False)
+
+    def _on_opti_mode(self, idx: int) -> None:
+        self._opti_fill_names("asi" if idx == 1 else "dll")
+        # Listeners (warning/note refresh, the Steam-row sync) hang off the
+        # dropdown's signal: the setting changed even if the index didn't.
+        self._opti_dll_combo.currentIndexChanged.emit(self._opti_dll_combo.currentIndex())
+
+    def _remember_opti_pick(self, _i: int = 0) -> None:
+        d = self._opti_dll_combo.currentData()
+        if d:
+            self._opti_pick["asi" if str(d).startswith("asi:") else "dll"] = d
+
+    def _v2_opti_block(self) -> QWidget:
+        """OptiScaler's options, indented under its switch with a guide line
+        (Display tab): Load as (mode bar + name, with what that does under
+        it), Settings (its ini), then the OptiPatcher plugin. The dropdown and
+        the ini buttons share the page's right-hand column."""
+        box = QWidget()
+        h = QHBoxLayout(box)
+        # The guide line sits under the switch's middle; the rows start where
+        # the switch's label does (switch 38 + gap 12).
+        h.setContentsMargins(18, 2, 0, 2)
+        h.setSpacing(0)
+        guide = QFrame()
+        guide.setFixedWidth(2)
+
+        def _st_guide(g=guide):
+            g.setStyleSheet(f"background: {_t('#2e2e36', '#e4e4e7')}; border: none;")
+        _st_guide()
+        if hasattr(self, "_v2_restylers"):
+            self._v2_restylers.append(_st_guide)
+        h.addWidget(guide)
+        col = QVBoxLayout()
+        col.setContentsMargins(30, 0, 0, 0)
+        col.setSpacing(6)
+        h.addLayout(col, 1)
+        LBL_W = 76
+        self._opti_row_lbls = []
+
+        def _lbl(text):
+            l = QLabel(text)
+            l.setFixedWidth(LBL_W)
+            self._opti_row_lbls.append(l)
+            return l
+        # Load as
+        r = QHBoxLayout()
+        r.setSpacing(12)
+        r.addWidget(_lbl("Load as"), 0, Qt.AlignmentFlag.AlignVCenter)
+        bar = self._v2_take(self._opti_mode_bar)
+        bar.setFixedWidth(190)
+        r.addWidget(bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        r.addStretch(1)
+        c = self._v2_take(self._opti_dll_combo)
+        c.setFixedWidth(self._V2_COMBO_W)
+        c.setFixedHeight(34)
+        r.addWidget(c, 0, Qt.AlignmentFlag.AlignVCenter)
+        col.addLayout(r)
+        note = self._v2_take(self._opti_load_note)
+        note.setContentsMargins(LBL_W + 12, 0, 0, 2)
+        col.addWidget(note)
+        # Settings
+        r = QHBoxLayout()
+        r.setSpacing(8)
+        r.addWidget(_lbl("Settings"), 0, Qt.AlignmentFlag.AlignVCenter)
+        r.addStretch(1)
+        for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
+            r.addWidget(self._v2_take(_b), 0, Qt.AlignmentFlag.AlignVCenter)
+        self._opti_ini_reset_btn.setFixedWidth(self._V2_PAIR_BTN_W)
+        col.addLayout(r)
+        # OptiPatcher
+        col.addWidget(self._v2_solo(self._opti_patcher_cb))
+        col.addWidget(self._v2_take(self._opti_warn_lbl))
+        return box
+
     def _opti_setting_from_ui(self) -> str:
         """The optiscaler_dll value the controls stand for ('' when off)."""
         if not (getattr(self, "_opti_cb", None) and self._opti_cb.isChecked()):
@@ -7315,6 +7403,10 @@ class GameDialog(_NAGODialog):
         on = cb.isChecked()
         asi = (combo.currentData() or "").startswith("asi:")
         combo.setEnabled(on)
+        self._opti_mode_bar.setEnabled(on)
+        self._opti_load_note.setEnabled(on)
+        for _l in getattr(self, "_opti_row_lbls", []):
+            _l.setEnabled(on)
         self._opti_patcher_cb.setEnabled(on)
         has_id = bool(self.game and self.game.get("id"))
         for b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
@@ -7339,31 +7431,38 @@ class GameDialog(_NAGODialog):
         elif on:
             plan = self._opti_plan_from_ui()
             if plan:
-                # Say what actually loads it: OptiScaler itself under a DLL
-                # name, or an ASI loader (the game's or NAGO's) that then
-                # loads OptiScaler.asi. "Via NAGO's winmm.dll" read as if
-                # OptiScaler were that file.
-                if not asi and not plan.get("blocker"):
-                    info = f"Loaded as {combo.currentData()}"
-                elif asi and plan.get("loader") and not plan.get("blocker"):
-                    info = (f"Loaded by the game's ASI loader ({plan['loader']})"
-                            if plan.get("own_loader")
-                            else f"Loaded by NAGO's ASI loader ({plan['loader']})")
+                # What actually goes in: OptiScaler itself under a DLL name, or
+                # an ASI loader (the game's own, or Ultimate ASI Loader) that
+                # then loads OptiScaler.asi.
+                if asi and plan.get("loader") and not plan.get("blocker"):
+                    info = (f"The game's own ASI loader ({plan['loader']}) loads "
+                            "OptiScaler.asi" if plan.get("own_loader")
+                            else f"Ultimate ASI Loader goes in as {plan['loader']} "
+                                 "and loads OptiScaler.asi")
                 if plan.get("blocker"):
                     msg = (f"{plan['blocker']}, so OptiScaler would be skipped. "
                            f"Pick a different name, or remove that file.")
                 elif asi and not plan.get("own_loader") and asi_loader_file() is None:
-                    msg = ("The ASI loader isn't installed yet — Settings → Tools → "
-                           "OptiScaler, press the update button.")
+                    msg = ("Ultimate ASI Loader isn't installed yet — Settings → "
+                           "Tools → Ultimate ASI Loader.")
             if not msg and self._opti_patcher_cb.isChecked() and optipatcher_file() is None:
                 msg = ("OptiPatcher isn't installed yet — Settings → Tools → "
                        "OptiPatcher. It's skipped until then.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
-        # What the ASI choice resolves to, in OptiScaler's own subtitle line.
-        if cb._switch:
-            cb.setDescription(info if (on and info)
-                              else "Replaces the game's upscaler")
+        # The Load as note: what this pick puts next to the game's exe. Without
+        # a resolved plan (off, Proton-run, no exe yet) it says it generally.
+        name = combo.currentText()
+        if not info:
+            if not asi:
+                info = f"OptiScaler goes next to the game's exe as {name}"
+            elif (combo.currentData() or "") == "asi:auto":
+                info = ("Uses the game's own ASI loader if it has one, otherwise "
+                        "Ultimate ASI Loader under the first free name, to load "
+                        "OptiScaler.asi")
+            else:
+                info = f"Ultimate ASI Loader goes in as {name} and loads OptiScaler.asi"
+        self._opti_load_note.setText(info)
 
     def _on_opti_ini_edit(self) -> None:
         gid = (self.game or {}).get("id")

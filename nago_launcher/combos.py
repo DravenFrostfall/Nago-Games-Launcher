@@ -1015,37 +1015,6 @@ class ProtonPanesCombo(NAGOComboBox):
         self._popup.showUnder(self)
 
 
-class _OptiPanesPopup(_ProtonPanesPopup):
-    """OptiScaler's load method: DLL names on one pane, ASI loader names on
-    the other — the same two-pane picker as Proton's."""
-    FAMILIES = (
-        ("dll", "As a DLL", tips.OPTI_AS_DLL),
-        ("asi", "ASI loader", tips.OPTI_AS_ASI),
-    )
-    STRIP = {"asi": ("ASI loader:", "ASI:")}
-    HAS_CUSTOM = False
-    SHOW_COUNTS = False
-    NOTES_AS_TIPS = True
-    _LEFT_W = 150
-    MIN_RIGHT_W = 220
-
-    def _family_of(self, data, fam, detail):
-        return "asi" if str(data).startswith("asi:") else "dll"
-
-
-class OptiPanesCombo(NAGOComboBox):
-    """NAGOComboBox whose popup is the two-pane DLL / ASI picker."""
-    def showPopup(self):
-        old = self._live_popup()
-        if old is not None:
-            old.hide()
-            old.deleteLater()
-        self._popup = _OptiPanesPopup(self)
-        self._popup.item_selected.connect(self._on_item_selected)
-        self._set_open(True)
-        self._popup.showUnder(self)
-
-
 # ── Proton Selector Widget ─────────────────────────────────────────────────────
 class ProtonComboBox(QWidget):
     """

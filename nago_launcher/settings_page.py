@@ -42,7 +42,8 @@ from .tools import (
 from .saves_ui import _ludusavi_manifest_mark_now
 from .optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, OptiScalerLatestVersionWorker,
-    optiscaler_bundle_current, optiscaler_bundle_diff, optiscaler_extras_text,
+    optiscaler_update_text, get_asi_loader_version, ASILoaderInstallWorker,
+    ASILoaderLatestVersionWorker,
     get_optipatcher_version, optiscaler_manager, OptiPatcherInstallWorker,
     OptiPatcherLatestVersionWorker,
 )
@@ -1055,8 +1056,13 @@ class SettingsPage(QWidget):
         self._patcher_ver_pill = _pill_lbl(width=110)
         self._patcher_install_btn = QPushButton()
         self._patcher_install_btn.setIcon(ph_icon("upload-simple", 20))
-        self._patcher_install_btn.clicked.connect(self._on_patcher_btn)
-        self._refresh_patcher_status()
+        self._patcher_install_btn.clicked.connect(lambda: self._xt_btn("patcher"))
+        self._xt_refresh("patcher")
+        self._asi_ver_pill = _pill_lbl(width=110)
+        self._asi_install_btn = QPushButton()
+        self._asi_install_btn.setIcon(ph_icon("upload-simple", 20))
+        self._asi_install_btn.clicked.connect(lambda: self._xt_btn("asi"))
+        self._xt_refresh("asi")
         self._build_v2()
 
     # ══ Settings v2: the controls above, re-laid into the Edit-style frame ══
@@ -1369,13 +1375,14 @@ class SettingsPage(QWidget):
 
         for _b in (self._umu_install_btn, self._wt_install_btn,
                    self._lud_install_btn, self._comet_install_btn,
-                   self._opti_install_btn, self._patcher_install_btn):
+                   self._opti_install_btn, self._patcher_install_btn,
+                   self._asi_install_btn):
             _tip_to_text(_b, _act_label)
 
         # A Phosphor symbol per tool, plain, in the normal icon colour.
         _TILE_ICON = {"u": "rocket-launch", "W": "wine", "L": "floppy-disk",
                       "nw": "hexagon", "c": "shooting-star", "o": "sparkle",
-                      "p": "flask"}   # atom = Proton (Rescan)
+                      "p": "flask", "a": "stack"}   # atom = Proton (Rescan)
 
         def _tool_row(letter, name, desc, pill, *btns):
             box = QWidget()
@@ -1454,6 +1461,12 @@ class SettingsPage(QWidget):
                              self._patcher_ver_pill, self._patcher_install_btn)
         _pat_row.setToolTip(tips.PATCHER_TOOL)
         v.addWidget(_pat_row)
+        # Its own project and release (ThirteenAG's), so its own row: only
+        # needed when a game loads OptiScaler through an ASI loader.
+        _asi_row = _tool_row("a", "Ultimate ASI Loader", "Loads OptiScaler.asi in ASI mode",
+                             self._asi_ver_pill, self._asi_install_btn)
+        _asi_row.setToolTip(tips.ASI_TOOL)
+        v.addWidget(_asi_row)
         v.addWidget(_sep())
         # NW.js: Browse + clear only. The path field stays the value revert()
         # and _save read; it is just not shown — the pill reports the result
@@ -1482,17 +1495,10 @@ class SettingsPage(QWidget):
         _gbv = QVBoxLayout(self._gog_block)
         _gbv.setContentsMargins(48, 2, 0, 0)     # 36 tile + 12 gap: under the name
         _gbv.setSpacing(8)
-        self._gog_status_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        # _ElidedLabel is Ignored-width by design (it elides into whatever the
-        # row gives it), so it takes the stretch itself — next to a plain
-        # addStretch() it would be handed 0 px and vanish.
-        _gh = QWidget()
-        _ghl = QHBoxLayout(_gh)
-        _ghl.setContentsMargins(0, 0, 0, 0)
-        _ghl.setSpacing(12)
-        _ghl.addWidget(_rowlbl("GOG account"))
-        _ghl.addWidget(_take(self._gog_status_lbl), 1)
-        _gbv.addWidget(_gh)
+        # No "GOG account" status row: signed in, the Player name row and its
+        # Sign out button already say so; signed out, the sign-in row does.
+        # Sign-in progress and errors go to the note line under the block
+        # (_gog_status), which freed the row the ASI loader took.
         self._gog_open_btn.setText("  Sign in on gog.com")
         self._gog_open_btn.setIcon(ph_icon("globe", 18))
         self._gog_submit_btn.setText("Sign in")
@@ -1523,6 +1529,9 @@ class SettingsPage(QWidget):
         self._gog_note.setWordWrap(True)
         _gbv.addWidget(self._gog_note)
         v.addWidget(self._gog_block)
+        # The comet refresh ran before this block existed (it returned early),
+        # so the note started empty; fill it now.
+        self._sync_gog_block(bool(get_comet_version()))
         # One width for every button in the column — measured from the widest
         # label any of them can show (Sign out) — so their edges, and the
         # status text beside them, line up whatever each one says.
@@ -1532,6 +1541,7 @@ class SettingsPage(QWidget):
                      (self._lud_install_btn, _tool_lbls), (self._comet_install_btn, _tool_lbls),
                      (self._opti_install_btn, _tool_lbls),
                      (self._patcher_install_btn, _tool_lbls),
+                     (self._asi_install_btn, _tool_lbls),
                      (self._nw_browse_btn, ("Browse\u2026",)),
                      (self._gog_logout_btn, ("  Sign out",)))
         _w = 0
@@ -2398,6 +2408,7 @@ class SettingsPage(QWidget):
         for w in (self._gog_open_btn, self._gog_code_input, self._gog_submit_btn,
                   self.comet_username_input):
             w.setEnabled(installed)
+        self._comet_ready = installed
         self._gog_note.setText(
             "Sign-in applies right away, not on Save" if installed
             else "Install comet to sign in to GOG")
@@ -2442,6 +2453,15 @@ class SettingsPage(QWidget):
         try:
             self._gog_status_lbl.setText(text)
             self._gog_status_lbl.setToolTip(full or text)
+            # On screen: the note line under the GOG block. The routine
+            # signed-in / signed-out states put its usual hint back; anything
+            # else (progress, errors) shows in full — it wraps there.
+            note = getattr(self, "_gog_note", None)
+            if note is not None:
+                if text.startswith("Signed in") or text == "Not signed in.":
+                    self._sync_gog_block(getattr(self, "_comet_ready", True))
+                else:
+                    note.setText(full or text)
         except RuntimeError:
             pass
 
@@ -2538,7 +2558,6 @@ class SettingsPage(QWidget):
         if ver:
             self._set_pill(self._opti_ver_pill, ver, "ok")
             self._set_opti_btn_role("check")
-            self._opti_ver_pill.setToolTip(optiscaler_extras_text())
         else:
             self._set_pill(self._opti_ver_pill, "Not installed", "warn")
             self._set_opti_btn_role("install")
@@ -2555,7 +2574,7 @@ class SettingsPage(QWidget):
 
     def _on_opti_btn(self):
         if getattr(self, "_opti_btn_role", "install") == "check":
-            self._check_opti_latest(optiscaler_bundle_current())
+            self._check_opti_latest(get_optiscaler_version())
         else:
             self._install_opti()
 
@@ -2582,7 +2601,7 @@ class SettingsPage(QWidget):
         try:
             current = getattr(self, "_opti_check_current", "")
             self._opti_install_btn.setEnabled(True)
-            shown = current.split("|")[0]
+            shown = current
 
             def _back():
                 try:
@@ -2594,8 +2613,7 @@ class SettingsPage(QWidget):
                 self._set_pill(self._opti_ver_pill, "Check failed", "error")
                 QTimer.singleShot(3000, _back)
                 return
-            # OptiScaler plus its ASI loader and OptiPatcher, as one bundle.
-            diff = optiscaler_bundle_diff(current, latest)
+            diff = optiscaler_update_text(current, latest)
             if not diff:
                 self._set_pill(self._opti_ver_pill, "Up to date", "ok")
                 QTimer.singleShot(3000, _back)
@@ -2635,87 +2653,100 @@ class SettingsPage(QWidget):
         except RuntimeError:
             return
 
-    # ── OptiPatcher ───────────────────────────────────────────────────────────
-    def _refresh_patcher_status(self):
-        ver = get_optipatcher_version()
-        self._patcher_stage = "idle"
+    # ── OptiPatcher and Ultimate ASI Loader ───────────────────────────────────
+    # Two small add-ons from their own GitHub projects, each with its own row:
+    # same pill + Check/Install button, same flow, so one set of handlers.
+    def _xt(self, kind: str) -> dict:
+        if kind == "asi":
+            return {"pill": self._asi_ver_pill, "btn": self._asi_install_btn,
+                    "ver": get_asi_loader_version, "inst": ASILoaderInstallWorker,
+                    "latest": ASILoaderLatestVersionWorker, "name": "Ultimate ASI Loader"}
+        return {"pill": self._patcher_ver_pill, "btn": self._patcher_install_btn,
+                "ver": get_optipatcher_version, "inst": OptiPatcherInstallWorker,
+                "latest": OptiPatcherLatestVersionWorker, "name": "OptiPatcher"}
+
+    def _xt_refresh(self, kind: str):
+        x = self._xt(kind)
+        ver = x["ver"]()
+        setattr(self, f"_{kind}_stage", "idle")
         if ver:
-            self._set_pill(self._patcher_ver_pill, ver[:10], "ok")
-            self._patcher_ver_pill.setToolTip(tips.build(ver))
-            self._set_patcher_btn_role("check")
+            self._set_pill(x["pill"], ver[:10], "ok")
+            x["pill"].setToolTip(tips.build(ver))
+            self._xt_role(kind, "check")
         else:
-            self._set_pill(self._patcher_ver_pill, "Not installed", "warn")
-            self._set_patcher_btn_role("install")
+            self._set_pill(x["pill"], "Not installed", "warn")
+            x["pill"].setToolTip("")
+            self._xt_role(kind, "install")
 
-    def _set_patcher_btn_role(self, role: str):
-        self._patcher_btn_role = role
+    def _xt_role(self, kind: str, role: str):
+        x = self._xt(kind)
+        setattr(self, f"_{kind}_btn_role", role)
         if role == "check":
-            self._patcher_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
-            self._patcher_install_btn.setToolTip(tips.CHECK_UPDATES)
+            x["btn"].setIcon(ph_icon("arrows-clockwise", 20))
+            x["btn"].setToolTip(tips.CHECK_UPDATES)
         else:
-            self._patcher_install_btn.setIcon(ph_icon("upload-simple", 20))
-            self._patcher_install_btn.setToolTip(
-                tips.INSTALL_UPDATE if getattr(self, "_patcher_stage", "idle") == "update" else tips.install("OptiPatcher"))
+            x["btn"].setIcon(ph_icon("upload-simple", 20))
+            x["btn"].setToolTip(
+                tips.INSTALL_UPDATE if getattr(self, f"_{kind}_stage", "idle") == "update"
+                else tips.install(x["name"]))
 
-    def _on_patcher_btn(self):
-        if getattr(self, "_patcher_btn_role", "install") == "check":
-            self._patcher_install_btn.setEnabled(False)
-            self._set_pill(self._patcher_ver_pill, "checking…", "pending")
-            w = OptiPatcherLatestVersionWorker()
-            w.got_version.connect(self._on_patcher_version_check)
-            w.finished.connect(w.deleteLater)
-            w.finished.connect(lambda w=w: getattr(self, "_patcher_check_worker", None) is w
-                               and setattr(self, "_patcher_check_worker", None))
-            self._patcher_check_worker = w
-            w.start()
+    def _xt_btn(self, kind: str):
+        x = self._xt(kind)
+        x["btn"].setEnabled(False)
+        if getattr(self, f"_{kind}_btn_role", "install") == "check":
+            self._set_pill(x["pill"], "checking…", "pending")
+            w = x["latest"]()
+            w.got_version.connect(lambda v, k=kind: self._xt_checked(k, v))
         else:
-            self._patcher_install_btn.setEnabled(False)
-            w = OptiPatcherInstallWorker()
-            w.progress.connect(lambda t: self._set_pill(self._patcher_ver_pill, t, "pending"))
-            w.finished_ok.connect(self._on_patcher_installed)
-            w.failed.connect(self._on_patcher_install_failed)
-            w.finished.connect(w.deleteLater)
-            w.finished.connect(lambda w=w: getattr(self, "_patcher_worker", None) is w
-                               and setattr(self, "_patcher_worker", None))
-            self._patcher_worker = w
-            w.start()
+            w = x["inst"]()
+            w.progress.connect(lambda t, p=x["pill"]: self._set_pill(p, t, "pending"))
+            w.finished_ok.connect(lambda _v, k=kind: self._xt_installed(k))
+            w.failed.connect(lambda m, k=kind: self._xt_failed(k, m))
+        attr = f"_{kind}_worker"
+        w.finished.connect(w.deleteLater)
+        w.finished.connect(lambda w=w, a=attr: getattr(self, a, None) is w
+                           and setattr(self, a, None))
+        setattr(self, attr, w)
+        w.start()
 
-    def _on_patcher_version_check(self, latest: str):
+    def _xt_checked(self, kind: str, latest: str):
         try:
-            self._patcher_install_btn.setEnabled(True)
-            current = get_optipatcher_version()
+            x = self._xt(kind)
+            x["btn"].setEnabled(True)
+            current = x["ver"]()
 
             def _back():
                 try:
-                    if getattr(self, "_patcher_stage", "idle") == "idle":
-                        self._refresh_patcher_status()
+                    if getattr(self, f"_{kind}_stage", "idle") == "idle":
+                        self._xt_refresh(kind)
                 except RuntimeError:
                     pass
             if not latest:
-                self._set_pill(self._patcher_ver_pill, "Check failed", "error")
+                self._set_pill(x["pill"], "Check failed", "error")
                 QTimer.singleShot(3000, _back)
             elif latest == current:
-                self._set_pill(self._patcher_ver_pill, "Up to date", "ok")
+                self._set_pill(x["pill"], "Up to date", "ok")
                 QTimer.singleShot(3000, _back)
             else:
-                self._patcher_stage = "update"
-                self._set_pill(self._patcher_ver_pill, f"→ {latest[:10]}", "warn")
-                self._set_patcher_btn_role("install")
+                setattr(self, f"_{kind}_stage", "update")
+                self._set_pill(x["pill"], f"→ {latest[:10]}", "warn")
+                self._xt_role(kind, "install")
         except RuntimeError:
             return
 
-    def _on_patcher_installed(self, _ver: str):
+    def _xt_installed(self, kind: str):
         try:
-            self._patcher_install_btn.setEnabled(True)
-            self._refresh_patcher_status()
+            self._xt(kind)["btn"].setEnabled(True)
+            self._xt_refresh(kind)
         except RuntimeError:
             return
 
-    def _on_patcher_install_failed(self, msg: str):
+    def _xt_failed(self, kind: str, msg: str):
         try:
-            self._patcher_install_btn.setEnabled(True)
-            self._set_pill(self._patcher_ver_pill, "Failed", "error")
-            NAGOMessageBox.warning(self, "OptiPatcher Install Failed", msg)
+            x = self._xt(kind)
+            x["btn"].setEnabled(True)
+            self._set_pill(x["pill"], "Failed", "error")
+            NAGOMessageBox.warning(self, f"{x['name']} Install Failed", msg)
         except RuntimeError:
             return
 

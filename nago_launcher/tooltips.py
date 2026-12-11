@@ -694,9 +694,11 @@ OPTI_MANAGER = ("Who provides OptiScaler for your games.\n\n"
                 "prefix loads it, launchers too, and only dxgi, d3d12, dbghelp or winmm "
                 "work.\n\n"
                 "If NAGO's copy isn't installed yet, games use Proton's.")
-OPTI_TOOL = ("Turn it on per game in Edit → Display.\n\n"
-             "Installing or updating also downloads Ultimate ASI Loader, for loading "
-             "OptiScaler as OptiScaler.asi.")
+OPTI_TOOL = "Turn it on per game in Edit → Display."
+ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
+            "Only needed for games set to load OptiScaler through an ASI loader "
+            "(Edit → Display → OptiScaler → Load as). NAGO puts it next to the "
+            "game's exe under the name you pick, while the game runs.")
 PATCHER_TOOL = ("Turn it on per game in Edit → Display.\n\n"
                 "Needs OptiScaler set to By NAGO.")
 WT_FETCH = "Fetch NAGO's own Winetricks (a system one was found)"

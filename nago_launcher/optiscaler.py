@@ -132,28 +132,18 @@ def optipatcher_file() -> "Path | None":
     return f if f and f.is_file() else None
 
 
-def optiscaler_extras_text() -> str:
-    """Tooltip line for Settings: the ASI loader bundled with OptiScaler."""
-    a = (load_config().get("optiscaler_asi_loader") or "") if asi_loader_file() else ""
-    return f"ASI loader, for ASI mode: {a or 'not installed'}"
+def optiscaler_update_text(current: str, latest: str) -> str:
+    """Short text for what an OptiScaler update would change, '' when nothing.
+    (The ASI loader and OptiPatcher are separate projects with their own
+    Settings rows and update checks.)"""
+    if latest and current.lstrip("v") != latest.lstrip("v"):
+        return f"{current or '—'} → {latest}"
+    return ""
 
 
-def optiscaler_bundle_current() -> str:
-    """What's installed, as one comparable key: 'opti|asi'."""
-    return "|".join([get_optiscaler_version(),
-                     (load_config().get("optiscaler_asi_loader") or "") if asi_loader_file() else ""])
-
-
-def optiscaler_bundle_diff(current: str, latest: str) -> str:
-    """Short text for what an update would change, or '' when nothing."""
-    cur = (current.split("|") + ["", ""])[:2]
-    new = (latest.split("|") + ["", ""])[:2]
-    out = []
-    if new[0] and cur[0].lstrip("v") != new[0].lstrip("v"):
-        out.append(f"{cur[0] or '—'} → {new[0]}")
-    if new[1] and cur[1] != new[1]:
-        out.append("ASI loader")
-    return " · ".join(out)
+def get_asi_loader_version() -> str:
+    """Installed Ultimate ASI Loader release ('v9.1.0'), or ''."""
+    return (load_config().get("optiscaler_asi_loader") or "") if asi_loader_file() else ""
 
 
 def get_optipatcher_version() -> str:
@@ -342,7 +332,7 @@ def _install_extra(kind: str, progress) -> str:
     """Bring the ASI loader ('asi') or OptiPatcher ('patcher') up to date.
     Returns '' on success, else what went wrong."""
     if kind == "asi":
-        api, asset, home, key, label = _UASI_API, _UASI_ASSET, _ASI_HOME, "optiscaler_asi_loader", "ASI loader"
+        api, asset, home, key, label = _UASI_API, _UASI_ASSET, _ASI_HOME, "optiscaler_asi_loader", "Ultimate ASI Loader"
         have = asi_loader_file()
     else:
         api, asset, home, key, label = _PATCHER_API, _PATCHER_ASSET, _PATCHER_HOME, "optiscaler_optipatcher", "OptiPatcher"
@@ -460,7 +450,7 @@ class OptiScalerInstallWorker(_NAGOThread):
                                  "The upstream asset naming may have changed.")
                 return
             if get_optiscaler_version() == tag:
-                self._extras(tag)
+                self.finished_ok.emit(tag)
                 return
             OPTISCALER_HOME.mkdir(parents=True, exist_ok=True)
             self.progress.emit(f"Downloading ({tag})…")
@@ -499,7 +489,7 @@ class OptiScalerInstallWorker(_NAGOThread):
             tmp.unlink(missing_ok=True)
             merge_save_config({"optiscaler_version": tag})
             _prune_old_versions(tag)
-            self._extras(tag)
+            self.finished_ok.emit(tag)
         except Exception as e:
             self.failed.emit(str(e))
         finally:
@@ -511,27 +501,40 @@ class OptiScalerInstallWorker(_NAGOThread):
                 pass
 
 
-    def _extras(self, tag: str) -> None:
-        """The ASI loader rides along with OptiScaler's own Install/Update
-        (OptiPatcher has its own row). A failure there doesn't undo OptiScaler."""
-        errs = [e for e in (_install_extra("asi", self.progress.emit),) if e]
-        if errs:
-            self.failed.emit(f"OptiScaler {tag} is installed, but:\n\n" + "\n".join(errs)
-                             + "\n\nPress the button again later to retry.")
-        else:
-            self.finished_ok.emit(tag)
-
-
 class OptiScalerLatestVersionWorker(_NAGOThread):
-    """Latest versions as 'opti|asi' (see optiscaler_bundle_current) —
-    button-triggered only, never on Settings open. '' when the check failed."""
+    """Latest OptiScaler release tag — button-triggered only, never on
+    Settings open. '' when the check failed."""
     got_version = pyqtSignal(str)
 
     def run(self):
         try:
-            opti = _latest_release()[0]
-            asi = _gh_asset(_UASI_API, _UASI_ASSET)[0]
-            self.got_version.emit(f"{opti}|{asi}" if opti else "")
+            self.got_version.emit(_latest_release()[0] or "")
+        except Exception:
+            self.got_version.emit("")
+
+
+class ASILoaderInstallWorker(_NAGOThread):
+    """Downloads the newest Ultimate ASI Loader (its own Settings row; a
+    separate project from OptiScaler, needed only for ASI mode)."""
+    progress    = pyqtSignal(str)
+    finished_ok = pyqtSignal(str)
+    failed      = pyqtSignal(str)
+
+    def run(self):
+        err = _install_extra("asi", self.progress.emit)
+        if err:
+            self.failed.emit(err)
+        else:
+            self.finished_ok.emit(get_asi_loader_version())
+
+
+class ASILoaderLatestVersionWorker(_NAGOThread):
+    """Newest Ultimate ASI Loader release tag, '' when the check failed."""
+    got_version = pyqtSignal(str)
+
+    def run(self):
+        try:
+            self.got_version.emit(_gh_asset(_UASI_API, _UASI_ASSET)[0])
         except Exception:
             self.got_version.emit("")
 
