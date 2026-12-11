@@ -2169,7 +2169,7 @@ class GameDialog(_NAGODialog):
         _modes = ("browse", "install")
         self._v2a_mode = NAGOChoiceBar(("Installed", "Run installer"), height=24)
         self._v2a_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._v2a_mode.setFixedWidth(220)
+        self._v2a_mode.setFixedWidth(260)      # room for the radio dots
         self._v2a_mode.changed.connect(lambda k, ms=_modes: (self._on_proton_mode_picked(ms[k]),
                                                               self._v2a_sync()))
         _hr.addWidget(self._v2a_mode)
@@ -3129,6 +3129,9 @@ class GameDialog(_NAGODialog):
                     self._opti_patcher_cb.setSwitch("OptiScaler plugin: DLSS inputs "
                                                     "without spoofing", label="OptiPatcher")
                     v.addWidget(self._v2_row(self._opti_cb, self._opti_dll_combo))
+                    # The 12 px page gap reads cramped between two rows of
+                    # 34 px boxes stacked in one column; 6 more gives air.
+                    v.addSpacing(6)
                     _prow = QWidget()
                     _prh = QHBoxLayout(_prow)
                     _prh.setContentsMargins(0, 0, 0, 0)
@@ -3173,8 +3176,9 @@ class GameDialog(_NAGODialog):
                 # "AI window upscaling via XWayland"); the layout measures that at
                 # runtime, so it follows the real font. Right column: the crop
                 # boxes 2x2 in the dropdown column (_V2_COMBO_W), top/bottom on
-                # the switch's row, left/right on the dropdown's. Rows 6 px
-                # apart so the 2x2 stays tight.
+                # the switch's row, left/right on the dropdown's. Rows 18 px
+                # apart, the same as OptiScaler / OptiPatcher above (12 px page
+                # gap + 6); both columns use it so the rows stay level.
                 _W = self._V2_COMBO_W
                 _cw = (_W - 6) // 2
                 for _i, _e in enumerate(self._upscale_crop_edits):
@@ -3198,7 +3202,7 @@ class GameDialog(_NAGODialog):
                 _lcol = QWidget()
                 _lv = QVBoxLayout(_lcol)
                 _lv.setContentsMargins(0, 0, 0, 0)
-                _lv.setSpacing(6)
+                _lv.setSpacing(18)
                 # The switch sits in a row as tall as a crop box (34), so the
                 # dropdown under it lines up with left/right. The column is at
                 # least the crop column's width: it used to borrow its width
@@ -3219,7 +3223,7 @@ class GameDialog(_NAGODialog):
                 _rcol = QWidget()
                 _rv = QVBoxLayout(_rcol)
                 _rv.setContentsMargins(0, 0, 0, 0)
-                _rv.setSpacing(6)
+                _rv.setSpacing(18)
                 _rv.addWidget(_crop_pair(self._upscale_crop_edits[0],
                                          self._upscale_crop_edits[1],
                                          max(34, self._upscale_cb.sizeHint().height())))

@@ -2346,7 +2346,9 @@ class _SaveListDelegate(QStyledItemDelegate):
     """Paints the save list: caret + short path on folder rows, file names
     indented under them, muted sizes on the right, faint grid lines between
     rows and before the size column."""
-    ROW_H = 30
+    # 28: the Edit Game backups tab gives the list 170 px, which at 30 px a
+    # row held 5 rows and left 18 px blank; 28 fits exactly 6.
+    ROW_H = 28
 
     def __init__(self, view):
         super().__init__(view)
@@ -2371,7 +2373,9 @@ class _SaveListDelegate(QStyledItemDelegate):
         f.setPixelSize(13)
         p.setFont(f)
         fm = QFontMetrics(f)
-        muted = QColor(_t("#7a7a84", "#8a8a94"))
+        # File names and sizes: a step under the folder rows' text, but not
+        # faded (#7a7a84 read as disabled on the dark card).
+        muted = QColor(_t("#a1a1aa", "#52525b"))
         if idx.column() == 1:
             p.drawLine(r.left(), r.top(), r.left(), r.bottom())
             p.setPen(muted)
@@ -2388,7 +2392,7 @@ class _SaveListDelegate(QStyledItemDelegate):
         if child or data.get("kind") in ("missing", "more"):
             p.setPen(muted)
         else:
-            p.setPen(QColor(_t("#d4d4d8", "#27272a")))
+            p.setPen(QColor(_t("#e4e4e7", "#27272a")))
         text = idx.data(Qt.ItemDataRole.DisplayRole) or ""
         room = max(0, r.right() - 8 - x)
         p.drawText(QRect(x, r.top(), room, r.height()),

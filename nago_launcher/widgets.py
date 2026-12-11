@@ -11,6 +11,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
+    QPen, QPixmap,
 )
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
@@ -339,6 +340,60 @@ def _tight_btn(btn, h: int):
     btn.style().polish(btn)
 
 
+_RADIO = 18          # radio dot box, logical px
+_RADIO_GAP = 6       # between the dot and a button's own icon
+
+
+def _seg_radio_paint(btn: "QPushButton"):
+    """Draw btn's icon: a radio dot (accent ring + dot when checked, grey
+    ring when not), followed by the button's own icon if it has one."""
+    app = QApplication.instance()
+    lt = _current_theme() == "light"
+    acc = (app.property("nagoAccent") or "#6366f1") if app else "#6366f1"
+    acc2 = (app.property("nagoAccent2") or "#818cf8") if app else "#818cf8"
+    on = btn.isChecked()
+    base = getattr(btn, "_radio_base", None)
+    w = _RADIO + ((_RADIO_GAP + _RADIO) if base is not None else 0)
+    dpr = 2.0
+    pm = QPixmap(int(w * dpr), int(_RADIO * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor((acc if lt else acc2) if on else _t("#71717a", "#a1a1aa"))
+    p.setPen(QPen(col, 1.6))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QRectF(2, 2, 14, 14))
+    if on:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawEllipse(QRectF(5.5, 5.5, 7, 7))
+    if base is not None:
+        base.paint(p, _RADIO + _RADIO_GAP, 0, _RADIO, _RADIO)
+    p.end()
+    btn.setIcon(QIcon(pm))
+    btn.setIconSize(QSize(w, _RADIO))
+
+
+def seg_radios(btns):
+    """Give a choice bar's buttons a radio dot in front of the text. Follows
+    each button's checked state by itself; call seg_radios_restyle after an
+    accent/theme change."""
+    for b in btns:
+        if not hasattr(b, "_radio_base"):
+            b._radio_base = None if b.icon().isNull() else b.icon()
+            t = b.text().strip()
+            b.setText(f"  {t}")
+            b.toggled.connect(lambda _on, b=b: _seg_radio_paint(b))
+        _seg_radio_paint(b)
+
+
+def seg_radios_restyle(btns):
+    for b in btns:
+        if hasattr(b, "_radio_base"):
+            _seg_radio_paint(b)
+
+
 class NAGOChoiceBar(QWidget):
     """Pick one of a few options. NAGO's one style for a choice — the raised
     bar from Settings → Theme and the dialogs' section tabs: equal halves,
@@ -369,6 +424,7 @@ class NAGOChoiceBar(QWidget):
             h.addWidget(b, 1)
             self._btns.append(b)
         self.setCurrent(current)
+        seg_radios(self._btns)          # radio dot in front of each option
 
     def _pick(self, k: int):
         changed = k != self._cur
@@ -389,6 +445,7 @@ class NAGOChoiceBar(QWidget):
 
     def restyle(self):
         _v2_segbar_restyle(self.bar)
+        seg_radios_restyle(self._btns)
 
 
 # Edit-dialog banner art, reduced to what the banner can show (with 2x zoom

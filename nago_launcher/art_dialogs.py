@@ -234,7 +234,7 @@ class CoverPickerDialog(_NAGODialog):
         source_row.setSpacing(8)
 
         source_lbl = QLabel("Source")
-        source_lbl.setObjectName("dialogMuted")
+        source_lbl.setObjectName("fieldHintSm")
         source_row.addWidget(source_lbl)
         source_row.setSpacing(6)
 
@@ -278,7 +278,7 @@ class CoverPickerDialog(_NAGODialog):
         lf.setContentsMargins(12, 10, 12, 10)
         lf.setSpacing(8)
         local_lbl = QLabel("Local image:")
-        local_lbl.setObjectName("dialogMuted")
+        local_lbl.setObjectName("fieldHintSm")
         lf.addWidget(local_lbl)
         self.local_path_input = QLineEdit()
         self.local_path_input.setObjectName("dlgInput")

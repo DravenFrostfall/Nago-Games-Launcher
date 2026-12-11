@@ -1224,7 +1224,7 @@ class MainWindow(QMainWindow):
         lv.setContentsMargins(24, 24, 24, 24)
         lv.setSpacing(12)
         t = QLabel(title); t.setObjectName("dlgTitle"); lv.addWidget(t)
-        lbl = QLabel(label); lbl.setObjectName("sectionLabel"); lv.addWidget(lbl)
+        lbl = QLabel(label); lbl.setObjectName("fieldHintSm"); lv.addWidget(lbl)
         inp = QLineEdit(default); inp.setObjectName("dlgInput"); lv.addWidget(inp)
         inp.selectAll()
         row = QHBoxLayout()

@@ -48,7 +48,7 @@ from .optiscaler import (
     OptiPatcherLatestVersionWorker,
 )
 from .combos import NAGOComboBox, ProtonComboBox
-from .widgets import _SegTab, _tight_btn, _v2_segbar, _v2_segbar_restyle
+from .widgets import _SegTab, _tight_btn, _v2_segbar, _v2_segbar_restyle, seg_radios, seg_radios_restyle
 from .game_dialog import GameDialog
 from . import theme as theme_mod  # live settings: read as theme_mod.NAME so changes are seen
 from . import prefix  # live settings: read as prefix.NAME so changes are seen
@@ -1138,7 +1138,7 @@ class SettingsPage(QWidget):
             l.setFixedWidth(w)
 
             def _st(l=l):
-                l.setStyleSheet(f"font-size: 13px; color: {_t('#e4e4e7', '#27272a')};"
+                l.setStyleSheet(f"font-size: 14px; color: {_t('#e4e4e7', '#27272a')};"
                                 " background: transparent;")
             _st()
             self._v2_restylers.append(_st)
@@ -1254,6 +1254,7 @@ class SettingsPage(QWidget):
         self._theme_light.clicked.connect(lambda _=False: _pick_theme(True))
         self._light_theme_chk.toggled.connect(_sync_theme)
         _sync_theme()
+        seg_radios((self._theme_dark, self._theme_light))
         _take(self._light_theme_chk).hide()
         v.addWidget(_row("Theme", self._theme_bar, None))
 
@@ -1692,6 +1693,7 @@ class SettingsPage(QWidget):
         try:
             _v2_segbar_restyle(self._v2_bar)
             _v2_segbar_restyle(self._theme_bar)
+            seg_radios_restyle((self._theme_dark, self._theme_light))
             for item in self._v2_nav.values():
                 item._repaint_icon()
             for f in self._v2_restylers:

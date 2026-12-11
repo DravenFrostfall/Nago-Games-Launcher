@@ -682,9 +682,11 @@ QLabel#fieldHint {
     font-size: 11px;
     background: transparent;
 }
+/* Field labels (Arguments, Before launch, Install folder...): same size as
+   the switch labels (QCheckBox, 14 px) so the two kinds read as one family. */
 QLabel#fieldHintSm {
     color: __T_TEXT4__;
-    font-size: 12px;
+    font-size: 14px;
     background: transparent;
 }
 QLabel#bkInfo {
