@@ -135,8 +135,8 @@ sys.excepthook = _safe_excepthook
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_NAME = "NAGO"
-VERSION  = "1.0.1"
-BUILD    = "12-12-2026 00:10"
+VERSION  = "1.1.0"
+BUILD    = "12-12-2026 00:23"
 
 def build_display(build: str = None) -> str:
     """BUILD for people: "08-11-2026 07:40" → "08 Nov 2026 07:40". The month
