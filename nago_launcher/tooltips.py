@@ -567,6 +567,15 @@ GAME_USES_DX7 = ("2D DirectDraw, or Direct3D 3 to 7.\n\n"
                  "Run the game once with Legacy DirectX on to find out which.")
 GAME_USES_DD2D = "Legacy DirectX doesn't help 2D games."
 SHADERS_CLOSE_GAME = "Close the game first."
+SHADER_CACHE_PER_GAME = ("Games build shaders (the code that draws their effects) the first "
+                         "time they need them, which stutters, then keep them in a cache so "
+                         "the next launch is smooth.\n\n"
+                         "Off: every game shares one cache, 1 GB by default. Big games fill it "
+                         "and push each other's shaders out, so they get built again, with "
+                         "longer loads and stutter.\n\n"
+                         "On: each game keeps its own cache. You can see its size and clear it "
+                         "in Edit Game → Launch.\n\n"
+                         "If you've raised MESA_SHADER_CACHE_MAX_SIZE, leave this off.")
 SHADERS_CLEAR = ("Deletes this game's shader cache.\n\n"
                  "Shaders get built again on the next launch, so expect some stutter at "
                  "first.")
@@ -660,6 +669,7 @@ SGDB_SHOW = "Show or hide the key"
 GLOBAL_ENV = ("Used for every Proton and native game.\n\n"
               "A game's own variables override these.")
 REMOVE_VAR = "Remove variable"
+ADD_VAR = "Add variable"
 ENV_MANAGED = ("NAGO sets this variable itself, from your prefix, Proton and install "
                "folder settings, so a value here is ignored.\n\n"
                "Change the matching setting instead.")

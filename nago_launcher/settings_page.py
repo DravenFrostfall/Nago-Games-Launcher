@@ -732,6 +732,21 @@ class SettingsPage(QWidget):
         self._env_rows_layout.setContentsMargins(0, 6, 0, 6)
         self._env_rows_layout.setSpacing(0)
         self._env_rows_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # Add variable: a + in the trash buttons' column, on the row right
+        # after the last variable (_add_env_row inserts above it). As tall as
+        # a variable row (v2_fit_env), so the list stays whole rows.
+        self._env_add_row = QWidget()
+        _ah = QHBoxLayout(self._env_add_row)
+        _ah.setContentsMargins(0, 3, 0, 3)
+        _ah.addStretch(1)
+        self._env_add_btn = QPushButton()
+        self._env_add_btn.setIcon(ph_icon("plus", 22))
+        self._env_add_btn.setObjectName("envDelBtn")
+        self._env_add_btn.setFixedSize(28, 28)
+        self._env_add_btn.setToolTip(tips.ADD_VAR)
+        self._env_add_btn.clicked.connect(self._on_env_add)
+        _ah.addWidget(self._env_add_btn)
+        self._env_rows_layout.addWidget(self._env_add_row)
         env_scroll = QScrollArea()
         env_scroll.setWidgetResizable(True)
         env_scroll.setWidget(self._env_rows_widget)
@@ -1309,13 +1324,13 @@ class SettingsPage(QWidget):
                          _btn("Browse…", self._browse_prefix_path)))
         v.addWidget(_sep())
         v.addWidget(_sub("Shader cache"))
-        self._pg_shader_cache_chk.setSwitch("Own folder for each game",
-                                            label="Per game")
+        self._pg_shader_cache_chk.setSwitch(
+            "One folder per game, in ~/.cache/nago-launcher/shadercache",
+            label="Per game")
+        self._pg_shader_cache_chk.setToolTip(tips.SHADER_CACHE_PER_GAME)
         v.addWidget(_take(self._pg_shader_cache_chk))
         v.addWidget(_sep())
-        _env_note = QLabel("All games · per-game values win")
-        _env_note.setObjectName("fieldHint")
-        v.addWidget(_head(_sub("Environment variables"), _env_note))
+        v.addWidget(_head(_sub("Environment variables")))
         v.addWidget(_take(self._global_env_grid))
         self._v2_env_scroll = self._global_env_grid.findChild(QScrollArea)
         # Let the grid's own card-coloured background (QWidget#envGrid) show
@@ -1340,8 +1355,6 @@ class SettingsPage(QWidget):
                     f"QWidget#envRows {{ background: {bg}; }}")
             _st_env()
             self._v2_restylers.append(_st_env)
-        _addv = _btn("Add variable", lambda: self._add_env_row("", ""), icon="plus")
-        v.addWidget(_addv, 0, Qt.AlignmentFlag.AlignLeft)
         v.addStretch(1)
         _add("wine", *self._V2_TABS[1][1:], pg)
 
@@ -1588,8 +1601,9 @@ class SettingsPage(QWidget):
         row = None
         for i in range(self._env_rows_layout.count()):
             row = self._env_rows_layout.itemAt(i).widget()
-            if row is not None:
+            if row is not None and row is not getattr(self, "_env_add_row", None):
                 break
+            row = None
         if row is not None:
             pitch = row.sizeHint().height()
         else:
@@ -1614,6 +1628,8 @@ class SettingsPage(QWidget):
         top, bot = self._env_vp_pad
         sc.setFixedHeight(top + bot + pitch * rows + sc.frameWidth() * 2)
         sc.verticalScrollBar().setSingleStep(pitch)
+        if getattr(self, "_env_add_row", None) is not None:
+            self._env_add_row.setFixedHeight(pitch)
         # Qt only re-measures layouts of visible widgets. When Wine & Proton
         # isn't the current tab (Settings opens on General), its page keeps a
         # cached sizeHint from whatever height the list had last time it was
@@ -1780,7 +1796,37 @@ class SettingsPage(QWidget):
         # and save mangled env vars with no error. Named refs are order-proof.
         row_widget._key_input = key_input
         row_widget._val_input = val_input
-        self._env_rows_layout.addWidget(row_widget)
+        _at = self._env_rows_layout.indexOf(self._env_add_row)
+        if _at >= 0:
+            self._env_rows_layout.insertWidget(_at, row_widget)
+        else:
+            self._env_rows_layout.addWidget(row_widget)
+
+    def _on_env_add(self):
+        """+ : a new empty row, scrolled into view with the + under it, and
+        its KEY field focused."""
+        self._add_env_row("", "")
+        sc = getattr(self, "_v2_env_scroll", None)
+        _at = self._env_rows_layout.indexOf(self._env_add_row)
+        new = self._env_rows_layout.itemAt(_at - 1).widget() if _at > 0 else None
+
+        if sc is not None:
+            # The list's height (and scroll range) only updates once the
+            # layout has run: scroll to the end when the range grows.
+            sb = sc.verticalScrollBar()
+
+            def _to_end(_lo=0, hi=None, sb=sb):
+                try:
+                    sb.rangeChanged.disconnect(_to_end)
+                except TypeError:
+                    pass                # already done
+                sb.setValue(sb.maximum() if hi is None else hi)
+            sb.rangeChanged.connect(_to_end)
+            # Also once the layout pass is surely over: if the range didn't
+            # change (the list still fits), this just unhooks the handler.
+            QTimer.singleShot(50, _to_end)
+        if new is not None and getattr(new, "_key_input", None) is not None:
+            new._key_input.setFocus()
 
     def _remove_env_row(self, row_widget: QWidget):
         # Hide first: deleteLater() only runs on the next event-loop pass, and
@@ -1839,11 +1885,12 @@ class SettingsPage(QWidget):
         self._card_size_slider.setValue(int(cfg.get("card_width", theme_mod.CARD_W)))
 
         # Global env grid — clear all rows and rebuild from saved config
-        while self._env_rows_layout.count():
-            item = self._env_rows_layout.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
+        for i in reversed(range(self._env_rows_layout.count())):
+            w = self._env_rows_layout.itemAt(i).widget()
+            if w is not None and w is not self._env_add_row:
+                self._env_rows_layout.removeWidget(w)
+                w.hide()
+                w.deleteLater()
         pairs = list(parse_env_lines(cfg.get("global_env", "")).items())
         if not pairs:
             pairs = [("", "")]
