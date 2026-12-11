@@ -773,6 +773,19 @@ def _save_size(n: int) -> str:
     return f"{int(n)} B" if int(n) < 1024 else _human_size(int(n))
 
 
+def _newest_mtime(paths) -> float:
+    """When the newest of these files last changed (0 if none can be read).
+    Part of each row, so a save rewritten at the same size still counts as
+    a change when the list is refreshed."""
+    best = 0.0
+    for p in paths:
+        try:
+            best = max(best, os.stat(p).st_mtime)
+        except OSError:
+            pass
+    return best
+
+
 def _save_list_group(files) -> list:
     """[(path, bytes)] -> one row per folder holding them."""
     groups: dict = {}
@@ -782,6 +795,8 @@ def _save_list_group(files) -> list:
         g["count"] += 1
         g["size"] += int(size or 0)
         g["files"].append((name, int(size or 0)))
+    for g in groups.values():
+        g["mtime"] = _newest_mtime(os.path.join(g["dir"], n) for n, _s in g["files"])
     rows = sorted(groups.values(), key=lambda g: g["dir"].lower())
     for g in rows:
         g["files"].sort(key=lambda f: f[0].lower())
@@ -806,13 +821,15 @@ def _save_list_scan_manual(paths) -> list:
                     files.append((os.path.relpath(fp, p), sz))
             files.sort(key=lambda f: f[0].lower())
             rows.append({"dir": str(p), "kind": "dir", "files": files,
-                         "count": len(files), "size": sum(sz for _n, sz in files)})
+                         "count": len(files), "size": sum(sz for _n, sz in files),
+                         "mtime": _newest_mtime(os.path.join(p, n) for n, _s in files)})
         elif p.is_file():
             try:
                 sz = p.stat().st_size
             except OSError:
                 sz = 0
-            rows.append({"dir": str(p), "kind": "file", "files": [], "count": 1, "size": sz})
+            rows.append({"dir": str(p), "kind": "file", "files": [], "count": 1, "size": sz,
+                         "mtime": _newest_mtime([p])})
         else:
             rows.append({"dir": str(p), "kind": "missing", "files": [], "count": 0, "size": 0})
     return rows
@@ -837,6 +854,36 @@ def _save_path_display(path: str, install_dir: str = "") -> str:
             rel = parts[2] if len(parts) > 2 else ""
         return "Prefix › " + rel if rel else "Prefix"
     return _home_short(s)
+
+
+def _save_tip(path: str, install_dir: str = "", holds: str = "", missing: bool = False) -> str:
+    """A save-list row's tooltip: the name as a headline, then where it is
+    in short form (Prefix › AppData › …, no home / prefix / drive_c noise),
+    its size and when it last changed. The full path is under right-click."""
+    import datetime as _dt
+    p = str(path).rstrip("/")
+    name = os.path.basename(p) or p
+    where = _save_path_display(os.path.dirname(p), install_dir)
+    # Lines break only after a "›": no-break spaces inside each folder name
+    # and before each arrow.
+    where = "\u00a0› ".join(x.replace(" ", "\u00a0")
+                             for x in where.replace(" › ", "/").split("/") if x)
+    lines = [name, f"In: {where}" if where else ""]
+    if missing:
+        lines.append("Missing: it isn't there any more")
+    else:
+        info = [holds] if holds else []
+        try:
+            st = os.stat(p)
+            if not holds:
+                info.append(_save_size(st.st_size))
+            info.append("changed " + _fmt_stamp_short(_dt.datetime.fromtimestamp(st.st_mtime)))
+        except OSError:
+            pass
+        if info:
+            lines.append(("Holds: " if holds else "Size: ") + "  ·  ".join(info))
+    lines.append("Right-click to open the folder or copy the full path.")
+    return "\n\n".join(x for x in lines if x)
 
 
 class SaveListWorker(_NAGOThread):
@@ -1031,14 +1078,16 @@ class SaveListView(QTreeWidget):
             top = QTreeWidgetItem([_save_path_display(g["dir"], install_dir), size])
             top.setData(0, Qt.ItemDataRole.UserRole, {"kind": g["kind"], "path": g["dir"],
                                                       "count": len(g["files"])})
-            top.setToolTip(0, g["dir"])             # the full path the row shortens
+            top.setToolTip(0, _save_tip(g["dir"], install_dir,
+                                        size if g["kind"] == "dir" else "",
+                                        g["kind"] == "missing"))
             widest = max(widest, fm.horizontalAdvance(size))
             files = g["files"]
             for name, sz in files[:_SAVE_LIST_CHILD_CAP]:
                 c = QTreeWidgetItem([name, _save_size(sz)])
                 c.setData(0, Qt.ItemDataRole.UserRole,
                           {"kind": "file", "path": os.path.join(g["dir"], name)})
-                c.setToolTip(0, os.path.join(g["dir"], name))
+                c.setToolTip(0, _save_tip(os.path.join(g["dir"], name), install_dir))
                 top.addChild(c)
             if len(files) > _SAVE_LIST_CHILD_CAP:
                 more = QTreeWidgetItem([f"… and {len(files) - _SAVE_LIST_CHILD_CAP} more", ""])

@@ -89,11 +89,32 @@ class _MatchPopup(_NAGOComboPopup):
         if self.width() < 400 + self._SHADOW * 2:
             self.setFixedWidth(400 + self._SHADOW * 2)
         self._search.setFocus()
+        self._fetch_related()
+
+    def _fetch_related(self):
+        """Games from the same series, looked up fresh (once per pick), so
+        the list isn't just the current match after a search pick."""
+        combo, game = self._combo, self._combo.game()
+        cur = combo.current_title()
+        if not game or combo.related_done(cur):
+            return
+        self._rel_job = run_job(engine.related, game, cur,
+                                on_done=lambda res, c=cur: self._on_related(c, res),
+                                on_failed=lambda _m: None)
+
+    def _on_related(self, cur: str, res: list):
+        try:
+            changed = self._combo.add_related(cur, res)
+            if changed and self.isVisible() and not self._combo.searching():
+                self._rebuild()
+        except RuntimeError:
+            pass
 
     def _rebuild(self):
         while self._clyt.count():
             w = self._clyt.takeAt(0).widget()
             if w is not None:
+                w.hide()                # gone now, not on the next tick
                 w.deleteLater()
         self._rows = []
         self._build()
@@ -172,6 +193,7 @@ class MatchBox(NAGOComboBox):
     my own folders". Picking a game emits title_chosen."""
     title_chosen = pyqtSignal(str, int)     # title, save files (-1 = unknown)
     own_folders_requested = pyqtSignal()
+    suggestions_changed = pyqtSignal(list)  # [(title, files)] after a series lookup
     closed = pyqtSignal()
     _OWN = "\x00own"
     _FILES_ROLE = Qt.ItemDataRole.UserRole + 7
@@ -184,6 +206,7 @@ class MatchBox(NAGOComboBox):
         self._base = ("", [], "", "")
         self._searching = False
         self._game_fn = lambda: None
+        self._related_for = None            # the pick the series lookup ran for
 
     def set_game(self, fn):
         """fn() -> the game dict searches run for."""
@@ -202,6 +225,34 @@ class MatchBox(NAGOComboBox):
             items.insert(0, (current, None))
         self._fill(items, current, placeholder)
         self.setToolTip(tip or current or placeholder)
+
+    def current_title(self) -> str:
+        return self._base[0]
+
+    def related_done(self, cur: str) -> bool:
+        return self._related_for == cur
+
+    def add_related(self, cur: str, res) -> bool:
+        """Merge a series lookup into the guesses. True if the list grew."""
+        self._related_for = cur
+        if cur != self._base[0]:
+            return False                    # the match changed meanwhile
+        cur_t, sugg, ph, tip = self._base
+        have = {t for t, _n in sugg}
+        new = [(t, n) for t, n in res if t and t not in have]
+        if not new:
+            return False
+        sugg = list(sugg) + new
+        # The match first, then games with saves, then the rest, as match() orders them.
+        head = [x for x in sugg if x[0] == cur_t]
+        rest = sorted((x for x in sugg if x[0] != cur_t), key=lambda x: (x[1] or 0) <= 0)
+        sugg = (head + rest)[:10]
+        self.suggestions_changed.emit(sugg)
+        if not self._searching:
+            self.set_items(cur_t, sugg, ph, tip)
+        else:
+            self._base = (cur_t, sugg, ph, tip)
+        return True
 
     def restore_items(self):
         cur, sugg, ph, tip = self._base

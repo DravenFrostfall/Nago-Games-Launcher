@@ -383,11 +383,7 @@ def match(game: dict) -> Match:
             result.strong, result.step = True, first_hit[2]
         # Fill the dropdown with the same series first (the usual mix-up:
         # RDR vs RDR 2); loosely similar names only when there's no series.
-        series = []
-        for base in dict.fromkeys(_series_base(t) for t in (name, result.title) if t):
-            if base:
-                series += [t for t in _title_hits(base, 10) if t not in series]
-        series = [t for t in series if t != result.title][:6]
+        series = _series_titles(name, result.title)
         seen.update(_save_counts(s, [t for t in series if t not in seen]))
         if not series and len(seen) < 4 and name:
             extra = [t for t in _fuzzy(s, name) if t not in seen][:4]
@@ -412,6 +408,33 @@ _EDITION_WORDS = {"remastered", "remaster", "definitive", "edition", "enhanced",
                   "goty", "game", "of", "the", "year", "directors", "director's", "cut",
                   "deluxe", "gold", "ultimate", "anniversary", "hd", "redux", "special",
                   "legendary", "remake", "collection", "trilogy"}
+
+
+def _series_titles(name: str, current: str = "") -> list:
+    """Up to 6 titles from the same series as the game's name and its current
+    match ("Kingdom Come: Deliverance II" -> "Kingdom Come: Deliverance", ...),
+    the current match itself left out."""
+    series = []
+    for base in dict.fromkeys(_series_base(t) for t in (name, current) if t):
+        if base:
+            series += [t for t in _title_hits(base, 10) if t not in series]
+    return [t for t in series if t != current][:6]
+
+
+def related(game: dict, current: str = "") -> list:
+    """The match dropdown's series entries: [(title, save files)], games
+    with saves here first. Runs when the dropdown opens, so the list has
+    real alternatives even after a search pick."""
+    titles = _series_titles((game.get("name") or "").strip(), current)
+    if current:
+        titles.append(current)          # its own count, for the list
+    if not titles:
+        return []
+    with _Session(game) as s:
+        counts = _save_counts(s, titles)
+    order = {t: i for i, t in enumerate(titles)}
+    return sorted(((t, counts.get(t, 0)) for t in titles),
+                  key=lambda x: (x[1] <= 0, order[x[0]]))
 
 
 def _series_base(title: str) -> str:

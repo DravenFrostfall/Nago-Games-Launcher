@@ -15,6 +15,7 @@ from PyQt6.QtGui import (
     QColor, QCursor, QFont, QFontMetrics, QIcon, QIntValidator, QPainter, QPalette,
 )
 from PyQt6.QtWidgets import (
+    QGraphicsOpacityEffect,
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit,
@@ -4222,6 +4223,8 @@ class GameDialog(_NAGODialog):
         self._bk_match_box.title_chosen.connect(self._bk_pick_title)
         self._bk_match_box.own_folders_requested.connect(self._bk_use_own_folders)
         self._bk_match_box.closed.connect(self._bk_dropdown_closed)
+        self._bk_match_box.suggestions_changed.connect(
+            lambda sg: self._bk_db_write(suggestions=json.dumps([list(x) for x in sg])))
         self._bk_match_box.set_game(self._bk_live_game)
         self._bk_backup_after_pick = False
         self._bk_confirm_btn = ConfirmButton()
@@ -4252,10 +4255,19 @@ class GameDialog(_NAGODialog):
         v.addSpacing(6)
         _ls = QLabel("SAVE LOCATIONS")
         _ls.setObjectName("sectionLabel")
-        v.addWidget(_ls)
+        # Refresh list feedback, right of the heading: "Checking…", then
+        # "Updated" / "Up to date" for a moment.
+        self._bk_list_flash = QLabel("")
+        self._bk_list_flash.setStyleSheet("font-size: 13px; background: transparent;")
+        _ls_row = QHBoxLayout()
+        _ls_row.setContentsMargins(0, 0, 0, 0)
+        _ls_row.addWidget(_ls)
+        _ls_row.addStretch(1)
+        _ls_row.addWidget(self._bk_list_flash)
+        v.addLayout(_ls_row)
         self._bk_list_stack = QStackedWidget()
         self._bk_list = SaveListView()
-        self._bk_list.refresh_requested.connect(lambda: self._bk_list_load(force=True))
+        self._bk_list.refresh_requested.connect(self._bk_list_refresh)
         self._bk_list_msg = FixedSlotLabel("")
         self._bk_list_msg.setObjectName("bkInfo")
         self._bk_list_msg.setWordWrap(True)
@@ -4377,10 +4389,42 @@ class GameDialog(_NAGODialog):
     def _bk_list_showing_rows(self) -> bool:
         return self._bk_list_stack.currentWidget() is self._bk_list.parentWidget()
 
+    def _bk_list_refresh(self):
+        """Right-click → Refresh list: rescan, with the list dimmed and
+        "Checking…" by the heading until the result is in."""
+        self._bk_refreshing = True
+        self._bk_list_scanning = False
+        self._bk_list_say("Checking…", _t("#a1a1aa", "#52525b"), 0)
+        fx = QGraphicsOpacityEffect(self._bk_list_stack)
+        fx.setOpacity(0.45)
+        self._bk_list_stack.setGraphicsEffect(fx)
+        self._bk_list_load(force=True)
+        if not self._bk_list_scanning:      # nothing to scan (no match, no paths…)
+            self._bk_list_refresh_end("")
+
+    def _bk_list_refresh_end(self, text: str):
+        self._bk_refreshing = False
+        self._bk_list_stack.setGraphicsEffect(None)
+        self._bk_list_say(text, _t("#4ade80", "#16a34a"), 2500)
+
+    def _bk_list_say(self, text: str, col: str, ms: int):
+        lbl = self._bk_list_flash
+        lbl.setText(text)
+        lbl.setStyleSheet(f"color: {col}; font-size: 13px; background: transparent;")
+        t = getattr(self, "_bk_list_say_timer", None)
+        if t is None:
+            t = self._bk_list_say_timer = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(lambda: self._bk_list_flash.setText(""))
+        t.stop()
+        if text and ms:
+            t.start(ms)
+
     def _bk_list_wait(self, text: str):
         """A rescan started. With rows already on screen they stay there until
         the result arrives: swapping them for a one-line note made the box
         shrink, then grow back with every folder closed."""
+        self._bk_list_scanning = True
         if not self._bk_list_showing_rows():
             self._bk_list_note(text)
 
@@ -4420,8 +4464,14 @@ class GameDialog(_NAGODialog):
         if job != self._bk_list_job:
             return                                  # a newer scan replaced this one
         _SAVE_LIST_CACHE[self.game.get("id")] = (key, kind, payload)
+        self._bk_list_scanning = False
         try:
+            before = getattr(self, "_bk_list_rows_shown", None)
             self._bk_list_show(kind, payload)
+            if getattr(self, "_bk_refreshing", False):
+                same = kind == "rows" and payload == before
+                self._bk_list_refresh_end("" if kind == "msg" else
+                                          "Up to date" if same else "Updated")
         except RuntimeError:
             pass
 
