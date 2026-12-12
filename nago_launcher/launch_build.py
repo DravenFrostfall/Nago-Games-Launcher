@@ -500,7 +500,7 @@ def _tool_dpi(plan: LaunchPlan) -> None:
                 f"{game.get('exe_path', '?')!r})")
     else:
         flag = "HIGHDPIAWARE=n/a (Proton runtime)"
-    _NAGOLog.launch(f"tool DPI       LogPixels={dpi}  {flag}  {how}  (restored on exit)")
+    _NAGOLog.launch(f"tool DPI       LogPixels={dpi}  text: {font}  {flag}  {how}  (restored on exit)")
 
 
 # ── 3. Working folder ─────────────────────────────────────────────────────────

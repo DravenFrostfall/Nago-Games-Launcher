@@ -654,7 +654,7 @@ def _prefix_run_scale(pfx: str, exe_path: str = "", game_exe: str = "",
     font = _standin_font(pfx, native_wine)
     gen = _dpi_claim(pfx, dpi=dpi, font=font)
     if _apply_tool_dpi_direct(pfx, dpi, font=font):
-        return gen, 0, f"Scale ON — set Wine LogPixels={dpi} for this run"
+        return gen, 0, f"Scale ON — LogPixels={dpi}, text: {font} (for this run)"
     # Busy (usually Wine still shutting down) or brand new: the run's worker
     # sorts it out off the UI thread — see _scale_in_worker.
     return gen, dpi, ""
@@ -683,7 +683,7 @@ def _scale_in_worker(umu_bin: str, env: dict, pfx: str, dpi: int,
     reg = _user_reg_path(pfx) if pfx else None
     if reg is not None and reg.is_file():
         if _wait_idle(pfx) and _apply_tool_dpi_direct(pfx, dpi, font=font):
-            log(f"[run-in-prefix] Scale ON — set Wine LogPixels={dpi} for this run")
+            log(f"[run-in-prefix] Scale ON — LogPixels={dpi}, text: {font} (for this run)")
             return True
         log("[run-in-prefix] Scale: prefix still in use after 5 s — runs at its current size")
         return False
@@ -695,7 +695,7 @@ def _scale_in_worker(umu_bin: str, env: dict, pfx: str, dpi: int,
     ok = _set_prefix_dpi(umu_bin, env, dpi, on_proc=on_proc, font=font)
     if ok and font == "Inter":
         _install_run_fonts(pfx)      # the prefix exists now
-    log(f"[run-in-prefix] Scale ON — set Wine LogPixels={dpi}" if ok else
+    log(f"[run-in-prefix] Scale ON — LogPixels={dpi}, text: {font} (for this run)" if ok else
         "[run-in-prefix] Scale: reg write failed — running at default DPI")
     return ok
 
