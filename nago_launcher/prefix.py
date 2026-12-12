@@ -667,42 +667,104 @@ def mangohud_add_no_display(cfg: str) -> str:
 # against MangoHud's src/blacklist.cpp, Dec 2026: it already has EA app, Epic,
 # GOG Galaxy, Battle.net, UplayWebCore and SocialClubHelper). Names are matched
 # exactly, extension and case included, against the Windows exe name.
-MANGOHUD_LAUNCHER_BLACKLIST = (
-    # Rockstar Games Launcher
-    "Launcher.exe", "LauncherPatcher.exe", "RockstarService.exe",
-    "RockstarSteamHelper.exe",
-    # Ubisoft Connect
-    "upc.exe", "UbisoftConnect.exe", "UbisoftGameLauncher.exe",
-    "UbisoftGameLauncher64.exe", "UplayService.exe",
-    # EA app helpers
-    "EABackgroundService.exe", "EALocalHostSvc.exe", "Link2EA.exe",
-    # Epic / GOG overlays and helpers
-    "EOSOverlayRenderer-Win64-Shipping.exe", "EOSOverlayRenderer-Win32-Shipping.exe",
-    "GalaxyClient Helper.exe", "GOG Galaxy Notifications Renderer.exe",
-    # Chromium/Qt web views several launchers draw their UI with
-    "CefSharp.BrowserSubprocess.exe", "QtWebEngineProcess.exe",
+#
+# Only the launchers actually installed in the game's prefix are listed:
+# MangoHud copies each MANGOHUD_CONFIG value into a 256-byte buffer without a
+# length check (overlay_params.cpp, parse_string), so the full list (~400
+# characters) overflowed it — the tail was lost and spilled into the next
+# setting ("Unknown option 'ing.exe+…'" in the game log).
+# (label, folder under drive_c that marks it installed, exe names)
+_MH_LAUNCHER_GROUPS = (
+    ("Rockstar", "Program Files/Rockstar Games/Launcher",
+     ("Launcher.exe", "LauncherPatcher.exe", "RockstarService.exe",
+      "RockstarSteamHelper.exe")),
+    ("Ubisoft", "Program Files (x86)/Ubisoft/Ubisoft Game Launcher",
+     ("upc.exe", "UbisoftConnect.exe", "UbisoftGameLauncher.exe",
+      "UbisoftGameLauncher64.exe", "UplayService.exe")),
+    ("EA", "Program Files/Electronic Arts",
+     ("EABackgroundService.exe", "EALocalHostSvc.exe", "Link2EA.exe")),
+    ("Epic", "Program Files (x86)/Epic Games",
+     ("EOSOverlayRenderer-Win64-Shipping.exe", "EOSOverlayRenderer-Win32-Shipping.exe")),
+    ("GOG", "Program Files (x86)/GOG Galaxy",
+     ("GalaxyClient Helper.exe", "GOG Galaxy Notifications Renderer.exe")),
 )
+# Web views several of those launchers draw their UI with: only listed when
+# one of them is installed (a game could use one for its own menus).
+_MH_WEBVIEWS = ("CefSharp.BrowserSubprocess.exe", "QtWebEngineProcess.exe")
+MANGOHUD_LAUNCHER_BLACKLIST = tuple(n for g in _MH_LAUNCHER_GROUPS for n in g[2]) + _MH_WEBVIEWS
+# Longest value MangoHud's 256-byte buffer holds (one byte for the end mark).
+MANGOHUD_VALUE_MAX = 255
 
 
-def mangohud_add_launcher_blacklist(cfg: str, game_exe: str = "") -> str:
-    """cfg with MANGOHUD_LAUNCHER_BLACKLIST added to its blacklist= term, so
-    the HUD shows on the game and not on its store launcher. The game's own
-    exe is never listed (a game really named Launcher.exe keeps its HUD).
-    Lists inside MANGOHUD_CONFIG are '+'-separated. A new MANGOHUD_CONFIG
-    starts with read_cfg, or MangoHud would stop reading your config file
-    (see merge_mangohud_fps_limit)."""
+def _ci_exists(base: str, rel: str) -> bool:
+    """base/rel exists, each part of rel matched ignoring case (an installer
+    may spell 'Program Files (x86)/ubisoft' its own way). Every spelling is
+    tried: on Linux 'Program Files' and 'program files' can both exist."""
+    parts = rel.split("/")
+    if not parts or parts == [""]:
+        return os.path.isdir(base)
+    low = parts[0].lower()
+    try:
+        hits = [e for e in os.listdir(base) if e.lower() == low]
+    except OSError:
+        return False
+    rest = "/".join(parts[1:])
+    return any(os.path.isdir(os.path.join(base, h))
+               and (not rest or _ci_exists(os.path.join(base, h), rest))
+               for h in hits)
+
+
+def mangohud_launchers_in_prefix(pfx: str) -> list:
+    """[(label, names)] for the store launchers installed in this prefix."""
+    drive_c = os.path.join(pfx or "", "drive_c")
+    if not pfx or not os.path.isdir(drive_c):
+        return []
+    found = [(label, names) for label, rel, names in _MH_LAUNCHER_GROUPS
+             if _ci_exists(drive_c, rel)]
+    if found:
+        found.append(("web views", _MH_WEBVIEWS))
+    return found
+
+
+def mangohud_add_launcher_blacklist(cfg: str, game_exe: str = "", pfx: str = "") -> tuple:
+    """(cfg, labels, dropped): cfg with the launchers installed in pfx added
+    to its blacklist= term, so the HUD shows on the game and not on its
+    store launcher. Your own blacklist names come first and are never
+    dropped; NAGO's are added whole until the value would pass
+    MANGOHUD_VALUE_MAX, the rest go to `dropped`. The game's own exe is
+    never listed (a game really named Launcher.exe keeps its HUD). No
+    launcher installed: cfg unchanged. Lists inside MANGOHUD_CONFIG are
+    '+'-separated. A new MANGOHUD_CONFIG starts with read_cfg, or MangoHud
+    would stop reading your config file (see merge_mangohud_fps_limit)."""
+    groups = mangohud_launchers_in_prefix(pfx)
+    if not groups:
+        return cfg, [], []
     own = os.path.basename(game_exe or "")
     terms = [t.strip() for t in (cfg or "").split(",") if t.strip()]
     have = []
     for t in terms:
         if t.lower().startswith("blacklist="):
             have += [x.strip() for x in t.split("=", 1)[1].split("+") if x.strip()]
-    names = have + [n for n in MANGOHUD_LAUNCHER_BLACKLIST if n not in have and n != own]
+    names, dropped, labels = list(have), [], []
+    for label, group in groups:
+        took = False
+        for n in group:
+            if n in names or n == own:
+                continue
+            if len("+".join(names + [n])) > MANGOHUD_VALUE_MAX:
+                dropped.append(n)
+            else:
+                names.append(n)
+                took = True
+        if took:
+            labels.append(label)
+    if names == have:
+        return cfg, [], dropped
     terms = [t for t in terms if not t.lower().startswith("blacklist=")]
     if not terms:
         terms = ["read_cfg"]
     terms.append("blacklist=" + "+".join(names))
-    return ",".join(terms)
+    return ",".join(terms), labels, dropped
 
 
 def merge_mangohud_fps_limit(existing_config: str, fps_limit: int,

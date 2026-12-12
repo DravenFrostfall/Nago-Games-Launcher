@@ -702,9 +702,15 @@ def _mangohud_env(plan: LaunchPlan) -> None:
         _NAGOLog.launch("mangohud       HUD hidden (FPS cap only — Right Shift+F12 shows it)")
     # Keep the HUD off store launchers that share the game's prefix.
     if plan.gtype in ("proton", "gog"):
-        env["MANGOHUD_CONFIG"] = mangohud_add_launcher_blacklist(
-            env.get("MANGOHUD_CONFIG", ""), game.get("exe_path", ""))
-        _NAGOLog.launch("mangohud       hidden on store launchers (Rockstar, Ubisoft, EA, …)")
+        _cfg, _labels, _dropped = mangohud_add_launcher_blacklist(
+            env.get("MANGOHUD_CONFIG", ""), game.get("exe_path", ""), plan.pfx)
+        if _labels:
+            env["MANGOHUD_CONFIG"] = _cfg
+            _NAGOLog.launch("mangohud       hidden on store launchers in this prefix: "
+                            + ", ".join(_labels))
+        if _dropped:
+            _NAGOLog.launch("mangohud       not hidden on (MangoHud's 255-character limit): "
+                            + ", ".join(_dropped))
 
 
 def _upscaler_env(plan: LaunchPlan) -> None:
