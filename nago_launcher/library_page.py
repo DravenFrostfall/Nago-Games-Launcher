@@ -83,6 +83,9 @@ from . import theme  # live settings: read as theme.NAME so changes are seen
 # ── Library Page ───────────────────────────────────────────────────────────────
 class LibraryPage(QWidget):
     status_message = pyqtSignal(str)
+    status_warning = pyqtSignal(str)   # same bar, in amber: something to fix
+    launch_notes_changed = pyqtSignal()   # the Game log's head gained lines
+    _clash_result  = pyqtSignal(int, str, object)   # (token, game name, (root, result))
     game_launched  = pyqtSignal(str)   # emitted after a game process starts, carries log path
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
     running_changed = pyqtSignal()     # the set from running_ids() changed (sidebar dots)
@@ -191,6 +194,10 @@ class LibraryPage(QWidget):
         # gid -> monotonic time Play was pressed (see _launch_timing).
         self._launch_t0: dict = {}
         self._dx_result.connect(self._dx_store)
+        # Duplicate-name check (case_clash.py): one per launch, off the UI
+        # thread. The token drops a result that lands after a newer launch.
+        self._clash_token = 0
+        self._clash_result.connect(self._clash_store)
         # Maps game_id -> upscaler subprocess.Popen (killed when game exits).
         self._upscale_procs: dict[int, object] = {}
         self._upscaler_worker = None   # _UpscalerLaunchWorker, if one is running
@@ -897,6 +904,46 @@ class LibraryPage(QWidget):
                 return None
         return notes
 
+    def _clash_check(self, game: dict):
+        """Look for names in the game's folder that differ only by case —
+        BepInEx next to BepinEx. Windows sees one, Wine uses one and ignores
+        the other. Background thread; read-only; never delays the launch."""
+        from .case_clash import find_clashes, game_root
+        root = game_root(game.get("exe_path", ""))
+        if root is None:
+            return
+        self._clash_token += 1
+        token, name = self._clash_token, game.get("name", "Game")
+
+        def _run():
+            try:
+                res = find_clashes(root)
+            except Exception as e:      # never let a check break a launch
+                res = {"error": str(e)}
+            try:
+                self._clash_result.emit(token, name, (root, res))
+            except RuntimeError:
+                pass                    # page gone (app quitting)
+        threading.Thread(target=_run, name="nago-case-check", daemon=True).start()
+
+    def _clash_store(self, token: int, name: str, payload):
+        if token != self._clash_token:
+            return                      # a newer launch has its own record
+        from .case_clash import log_lines, status_line
+        root, res = payload
+        if "error" in res:
+            _NAGOLog.launch(f"name check     failed: {res['error']}")
+            self.launch_notes_changed.emit()
+            return
+        n = len(res["pairs"])
+        _NAGOLog.launch(f"name check     {res['entries']:,} names in {res['secs']:.2f} s"
+                        f" — {n or 'no'} duplicate{'' if n == 1 else 's'}"
+                        f"{' (partial)' if res['partial'] else ''}")
+        if n:
+            _NAGOLog.set_dupes(n, log_lines(root, res))
+            self.status_warning.emit(status_line(name, res))
+        self.launch_notes_changed.emit()
+
     def _launch_game_phase2(self, prep: dict):
         """Phase 2 of 2, on the main thread: build the command and env
         (launch_build.py), start the game and register it. Whatever way this
@@ -958,6 +1005,8 @@ class LibraryPage(QWidget):
             # search for a game that never started would run 90 s for nothing.
             self._ensure_poll_running()
             self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
+            if plan.gtype not in ("native", "steam"):
+                self._clash_check(game)
             for _step in (lambda: self._start_upscaler(plan),
                           self._notify_running,
                           lambda: self.game_launched.emit(str(log_path)),

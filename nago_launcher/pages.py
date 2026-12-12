@@ -850,6 +850,9 @@ class LogsPage(QWidget):
         (opening the tab, a new launch, the game exiting) — not line by
         line, so the output below never jumps while you read it."""
         parts = ["── Launch ──", _NAGOLog.launch_text(), ""]
+        if _NAGOLog._dupe_count:
+            parts += [f"── Duplicate names ({_NAGOLog._dupe_count}) ──",
+                      *_NAGOLog._dupe_lines, ""]
         if _NAGOLog._comet_lines:
             parts += ["── comet ──", _NAGOLog.comet_text(), ""]
         parts.append("── Output ──")

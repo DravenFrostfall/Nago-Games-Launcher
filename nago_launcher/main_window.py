@@ -718,8 +718,12 @@ class MainWindow(QMainWindow):
         # frame, for a page that only shows when Settings is opened.
         self.logs_page     = LogsPage()
         self.library_page.status_message.connect(self._set_status)
+        self.library_page.status_warning.connect(lambda m: self._set_status(m, warn=True))
+        self.library_page.launch_notes_changed.connect(self._refresh_game_log_head)
         self.library_page.game_launched.connect(self._on_game_launched)
         self.tools_page.status_message.connect(self._set_status)
+        self.tools_page.status_warning.connect(lambda m: self._set_status(m, warn=True))
+        self.tools_page.launch_notes_changed.connect(self._refresh_game_log_head)
         self.tools_page.game_launched.connect(self._on_game_launched)
         for _pg in (self.library_page, self.tools_page):
             _pg.game_exited.connect(self._on_game_exited)
@@ -2413,16 +2417,30 @@ class MainWindow(QMainWindow):
             self.history_page.v2_restyle()
         self._set_status("Settings saved")
 
-    def _set_status(self, msg: str):
+    def _set_status(self, msg: str, warn: bool = False):
         self.status_lbl.setText(f"  {msg}")
+        # Amber for something the user should fix; it stays up longer too.
+        self._status_color(_t("#fbbf24", "#d97706") if warn else "")
         # One restartable timer: a stack of singleShots let an older message's
         # timer wipe a newer message early.
-        self._status_timer.start(8000)
+        self._status_timer.start(20000 if warn else 8000)
+
+    def _status_color(self, color: str):
+        ss = "QLabel#statusBar { padding-right: 100px; %s}" % (
+            f"color: {color}; " if color else "")
+        if self.status_lbl.styleSheet() != ss:
+            self.status_lbl.setStyleSheet(ss)
+
+    def _refresh_game_log_head(self):
+        _lp = getattr(self, "logs_page", None)
+        if _lp is not None and _lp.isVisible() and _lp._tabs.currentIndex() == _lp.TAB_GAME:
+            _lp._read_gamelog(full=True)
 
     def _idle_status_text(self) -> str:
         return f"  Ready \u00b7 {self._prefix_stats.summary()}"
 
     def _show_idle_status(self):
+        self._status_color("")
         self.status_lbl.setText(self._idle_status_text())
 
     def _on_prefix_stats(self):
