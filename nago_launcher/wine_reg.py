@@ -521,8 +521,13 @@ def _scale_skip_reason(pfx: str, dpi: int, exe_path: str = "") -> str:
             cur = _user_reg_read(pfx, [(k, "LogPixels") for k in _DPI_REG_KEYS])
         except Exception:
             cur = {}
-        if any(cur.values()):
-            return "prefix has its own DPI (winecfg) — left as is"
+        # 96 is Wine's normal size: winecfg writes it even when you never
+        # changed anything, and it may come with a new prefix. Only a value
+        # other than 96 counts as a DPI you chose yourself.
+        _own = [v for v in cur.values()
+                if v and v.strip().lower() != "dword:00000060"]
+        if _own:
+            return "prefix has its own DPI (set in winecfg) — left as is"
     return ""
 
 

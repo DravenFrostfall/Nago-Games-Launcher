@@ -3287,8 +3287,6 @@ class LibraryPage(QWidget):
         _dpi_gen, _worker_dpi, _dpi_note = _prefix_run_scale(
             pfx, exe_path, "" if game.get("is_tool") else (game.get("exe_path") or ""),
             _busy_with)
-        if _dpi_note:
-            _NAGOLog.launch(f"[run-in-prefix] {_dpi_note}")
 
         cwd = str(Path(exe_path).parent)
         worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd,
@@ -3342,6 +3340,10 @@ class LibraryPage(QWidget):
         _NAGOLog.launch(f"[run-in-prefix] {exe_name} → prefix={pfx}  proton={proton_arg}  runner={umu_bin}  game_id={gid}")
         _prefix_run_log_header(gname, exe_path, pfx, proton_arg, umu_bin, raw_env,
                                 share_paths=env.get("STEAM_COMPAT_LIBRARY_PATHS", ""))
+        if _dpi_note:
+            # Under the header, in Logs › Run in Prefix — where the dialog's
+            # run and the worker put their Scale lines too.
+            _NAGOLog.prefix_run(f"[run-in-prefix] {_dpi_note}")
 
     def _stop_prefix_run(self, game: dict):
         """Right-click 'Stop Run in Prefix' — force-terminate the worker
