@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import (
-    _fmt_stamp, _fmt_stamp_short, _human_size, _pil_image, _util, _utils, ART_PATH,
+    _fmt_stamp, _fmt_stamp_short, _human_size, _pil_image, _util, ART_PATH,
     NAGO_MANUAL_BACKUPS, PREFIXES_PATH, UTIL_NOUN, UTIL_NOUN_PLURAL,
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
@@ -84,7 +84,7 @@ from .processes import (
     _resolve_prefix_run_runner,
 )
 from .wine_reg import (
-    _apply_tool_dpi_direct, _dpi_claim, _installer_dpi, _restore_tool_dpi,
+    _prefix_run_scale, _restore_tool_dpi,
 )
 from .run_in_prefix import _RunInPrefixWorker
 from .stores import (
@@ -799,22 +799,16 @@ class GameDialog(_NAGODialog):
             _ior = QHBoxLayout(self._inst_options_row)
             _ior.setContentsMargins(0, 4, 0, 4)
             _ior.setSpacing(16)
-            self._inst_scale_cb = NAGOCheckBox("Scale")
-            self._inst_scale_cb.setChecked(True)
-            self._inst_scale_cb.setToolTip(
-                tips.INSTALLER_SCALE
-            )
             self._inst_jp_locale_cb = NAGOCheckBox("Japanese locale")
             self._inst_jp_locale_cb.setChecked(False)
             self._inst_jp_locale_cb.setToolTip(
                 tips.INSTALLER_JP
             )
-            self._inst_scale_cb.setSwitch("", label="Scale to display")
+            # Scaling is the global rule now (Settings › Wine & Proton).
             self._inst_jp_locale_cb.setSwitch("")
-            _ior.addWidget(self._inst_scale_cb, 1)
             _ior.addWidget(self._inst_jp_locale_cb, 1)
-            # NOTE: "Add as Tool" deliberately does NOT live here. Scale and
-            # Japanese locale are true install options (they only affect an
+            # NOTE: "Add as Tool" deliberately does NOT live here. Japanese
+            # locale is a true install option (they only affect an
             # installer run); "Add as Tool" is entry classification and applies
             # equally to a portable tool picked in Browse mode. This row is
             # Install-mode-only, so hosting it here made portable tools
@@ -964,7 +958,6 @@ class GameDialog(_NAGODialog):
             self._row2_stack        = None
             self._proton_install_mode = "browse"
             self._inst_options_row  = None
-            self._inst_scale_cb     = None
             self._inst_jp_locale_cb = None
 
             self.gog_combo.currentIndexChanged.connect(self._on_gog_game_picked)
@@ -1720,22 +1713,6 @@ class GameDialog(_NAGODialog):
                    self._no_esync_cb, self._no_fsync_cb, self._vn_jp_locale_cb):
             self._park_lay.addWidget(_w)
 
-        # Tool UI Scale (DPI) — tools only. Wine LogPixels override applied
-        # ONLY while this tool runs: set before launch, restored on exit
-        # (see the launch bracket in _launch_game). 0 = off, registry untouched.
-        # Exists because winecfg's "Screen resolution" (really DPI) is
-        # prefix-wide — a shared prefix would leak the setting into games.
-        self._tool_dpi_combo = NAGOComboBox()
-        for _lbl, _dpi in (("96 (default)", 0), ("120 (125%)", 120),
-                           ("144 (150%)", 144), ("168 (175%)", 168),
-                           ("192 (200%)", 192)):
-            self._tool_dpi_combo.addItem(_lbl, userData=_dpi)
-        _cur_dpi = int(self.game.get("tool_dpi", 0) or 0) if self.game else 0
-        _dpi_idx = self._tool_dpi_combo.findData(_cur_dpi)
-        self._tool_dpi_combo.setCurrentIndex(_dpi_idx if _dpi_idx != -1 else 0)
-        self._tool_dpi_combo.setToolTip(
-            tips.tool_dpi(_util, _utils))
-        self._park_lay.addWidget(self._tool_dpi_combo)
 
         # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
         # Detected upscaler line (filled by the off-thread FSR scan).
@@ -2189,8 +2166,6 @@ class GameDialog(_NAGODialog):
         # Import this box is hidden and the list below replaces the combos.
         _fv.addWidget(self._v2_take(self._row2_stack))
         _fv.addWidget(self._v2_take(self._inst_options_row))
-        if is_tool:
-            _fv.addWidget(self._v2_field("UI scale", self._tool_dpi_combo))
         # Found / not-found hint belongs right under the exe's Browse row.
         self._exe_card_layout.insertWidget(3, self._v2_take(self.exe_hint))
         _fv.addWidget(self._v2_take(self._use_nwjs_cb))
@@ -2967,10 +2942,6 @@ class GameDialog(_NAGODialog):
                 v.addWidget(self._v2_field("Install folder", self._install_dir_widget))
             if getattr(self, "_prefix_dropdown_widget", None) is not None:
                 v.addWidget(self._v2_field("Wine prefix", self._prefix_dropdown_widget))
-            if is_tool:
-                # UI scale is a property of the tool's prefix run, so it sits
-                # with the prefix picker rather than under the Proton build.
-                v.addWidget(self._v2_field("UI scale", self._tool_dpi_combo))
             self._use_nwjs_cb.setSwitch("Runs RPG Maker MV/MZ without Wine",
                                         label="NW.js runtime")
             v.addWidget(self._v2_take(self._use_nwjs_cb))
@@ -7620,9 +7591,6 @@ class GameDialog(_NAGODialog):
         no_wine_menu_entries(env)
 
         # ── Installer options ─────────────────────────────────────────────────
-        _inst_scale = (self._inst_scale_cb is not None and
-                       self._inst_scale_cb.isChecked() and
-                       self._exe_browse_is_install_mode())
         _inst_jp    = (self._inst_jp_locale_cb is not None and
                        self._inst_jp_locale_cb.isChecked() and
                        self._exe_browse_is_install_mode())
@@ -7652,26 +7620,21 @@ class GameDialog(_NAGODialog):
             else:
                 env["HOST_LC_ALL"] = "ja_JP.UTF-8"
 
-        # Scale: Wine LogPixels for this installer run only. Nothing to do at
-        # 100% (96 DPI is Wine's default) — that used to cost two full umu
-        # start-ups for nothing. An idle prefix with a user.reg is edited
-        # directly (milliseconds); a brand-new or busy prefix goes through
-        # the reg tool ON THE WORKER THREAD before the installer starts — it
-        # used to run twice, synchronously, on this thread, freezing the
-        # dialog for as long as the first run took to build the prefix.
-        _worker_dpi = 0
-        _direct_dpi_ok = False
-        _inst_dpi_gen = None
-        _logical_dpi = _installer_dpi() if _inst_scale else 96
-        if _inst_scale and _logical_dpi == 96:
-            _pre_lines.append("[installer] Scale: display is at 100% — nothing to change")
-        elif _inst_scale:
-            _inst_dpi_gen = _dpi_claim(pfx)
-            _direct_dpi_ok = bool(_apply_tool_dpi_direct(pfx, _logical_dpi))
-            if _direct_dpi_ok:
-                _pre_lines.append(f"[installer] Scale ON — set Wine LogPixels={_logical_dpi}")
-            else:
-                _worker_dpi = _logical_dpi
+        # Scale: the global rule (Settings › Wine & Proton) for this run only
+        # — see wine_reg._prefix_run_scale. An idle prefix is edited directly
+        # (milliseconds); a brand-new or busy one goes through the reg tool ON
+        # THE WORKER THREAD before the file starts. Restored by
+        # _restore_dpi_log below. A Utility's own exe isn't "the game", so
+        # only games pass their exe for the never-scale-the-game check.
+        _game_exe = ""
+        if self._entity != "tool":
+            _game_exe = ((self.exe_input.text().strip()
+                          if getattr(self, "exe_input", None) is not None else "")
+                         or self.game.get("exe_path") or "")
+        _inst_dpi_gen, _worker_dpi, _dpi_note = _prefix_run_scale(
+            pfx, exe_path, _game_exe, _busy_with)
+        if _dpi_note:
+            _pre_lines.append(f"[run-in-prefix] {_dpi_note}")
         # Switch button into Stop mode — stays clickable so a hung installer
         # can be force-terminated (matches the wineserver -k + process-group
         # kill that Force Terminate uses for the main game launch).
@@ -7699,13 +7662,13 @@ class GameDialog(_NAGODialog):
         def _restore_dpi_log():
             # Off the UI thread: the restore waits for the prefix to go idle,
             # and its reg-tool fallback takes seconds — this runs from Qt slots.
-            if _direct_dpi_ok or worker.dpi_set_ok:
+            if _inst_dpi_gen is not None:
                 threading.Thread(
                     target=_restore_tool_dpi,
                     args=(umu_bin, env, "", pfx, _inst_dpi_gen),
                     kwargs={"log_fn": _NAGOLog.prefix_run},
                     daemon=True).start()
-                self._prefix_log_line("[installer] Scale OFF — restoring Wine LogPixels")
+                self._prefix_log_line("[run-in-prefix] Scale OFF — restoring Wine LogPixels")
 
         def _on_done():
             self._run_in_prefix_worker = None
@@ -8401,9 +8364,7 @@ class GameDialog(_NAGODialog):
             "umu_gameid":          umu_vals["gameid"],
             "umu_store":           umu_vals["store"],
             "launch_args":         self.launch_args_input.text().strip(),
-            "tool_dpi":            (self._tool_dpi_combo.currentData() or 0)
-                                   if (hasattr(self, "_tool_dpi_combo")
-                                       and self._entity == "tool") else 0,
+            "tool_dpi":            0,   # retired: the global scaling rule replaced it
             "env_vars":            _raw_env,
             "vn_jp_locale":        _vn_jp_locale,
             "use_wined3d":         _use_wined3d,

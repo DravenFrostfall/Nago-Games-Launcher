@@ -14,7 +14,7 @@ from .threads import _NAGOThread
 from .processes import (
     _kill_wineserver_for_prefix_async, _nago_entries_running_in_prefix,
 )
-from .wine_reg import _set_prefix_dpi
+from .wine_reg import _scale_in_worker
 
 
 class _RunInPrefixWorker(_NAGOThread):
@@ -42,9 +42,9 @@ class _RunInPrefixWorker(_NAGOThread):
         self._proc      = None
         self._cancelled = False
         # Optional pre/post steps, all on THIS thread (they used to block the
-        # dialog): pre_dpi > 0 writes the installer's Wine DPI through the reg
-        # tool first (only needed when user.reg couldn't be edited directly —
-        # a brand-new prefix, or a busy one); detect_install snapshots the
+        # dialog): pre_dpi > 0 applies the scaling the UI thread couldn't do
+        # instantly (a busy prefix is waited on, a brand-new one is built and
+        # set through Wine — wine_reg._scale_in_worker); detect_install snapshots the
         # prefix before the run and works out what got installed after it.
         self._pre_dpi        = int(pre_dpi or 0)
         self._pfx            = pfx
@@ -125,17 +125,13 @@ class _RunInPrefixWorker(_NAGOThread):
         from .install_detect import _scan_prefix_exes, _scan_uninstall_keys  # late import: install_detect imports this module
         try:
             if self._pre_dpi:
-                self._log(f"[installer] Scale — setting Wine LogPixels={self._pre_dpi} "
-                          f"(a new prefix is built first — this can take a moment)")
-                self.dpi_set_ok = _set_prefix_dpi(self._umu_bin, self._env,
-                                                  self._pre_dpi, on_proc=self._set_proc)
+                self.dpi_set_ok = _scale_in_worker(self._umu_bin, self._env, self._pfx,
+                                                   self._pre_dpi, on_proc=self._set_proc,
+                                                   log=self._log)
                 self._proc = None
                 if self._cancelled:
                     self.cancelled.emit()
                     return
-                self._log(f"[installer] Scale ON — set Wine LogPixels={self._pre_dpi}"
-                          if self.dpi_set_ok else
-                          "[installer] Scale: reg write failed — running at default DPI")
             if self._detect_install and self._pfx:
                 self.pre_exes = _scan_prefix_exes(self._pfx)
                 self.pre_uninstall = set(_scan_uninstall_keys(self._pfx))

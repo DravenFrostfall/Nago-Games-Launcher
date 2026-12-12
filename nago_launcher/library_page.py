@@ -60,7 +60,8 @@ from .processes import (
     _steam_running_pid_map,
 )
 from .wine_reg import (
-    _prefix_service_images, _restore_tool_dpi, _SVC_GRACE_S, _SVC_KILL_AFTER_S,
+    _prefix_run_scale, _prefix_service_images, _restore_tool_dpi,
+    _SVC_GRACE_S, _SVC_KILL_AFTER_S,
     _wine_procs_by_prefix,
 )
 from .run_in_prefix import _fire_steam_exit_post_cmd_async, _RunInPrefixWorker
@@ -3280,10 +3281,19 @@ class LibraryPage(QWidget):
                     f"Ignored {len(_blocked)} reserved env var(s): {', '.join(_blocked)}"
                 )
         no_wine_menu_entries(env)
+        # Settings › Wine & Proton scaling rule, for this run only (see
+        # wine_reg._prefix_run_scale). Games pass their exe so picking the
+        # game itself is never scaled; a Utility's own exe is fair game.
+        _dpi_gen, _worker_dpi, _dpi_note = _prefix_run_scale(
+            pfx, exe_path, "" if game.get("is_tool") else (game.get("exe_path") or ""),
+            _busy_with)
+        if _dpi_note:
+            _NAGOLog.launch(f"[run-in-prefix] {_dpi_note}")
 
         cwd = str(Path(exe_path).parent)
         worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd,
-                                    native_wine=_runner["native_wine"])
+                                    native_wine=_runner["native_wine"],
+                                    pre_dpi=_worker_dpi, pfx=pfx)
         exe_name = Path(exe_path).name
         card = self._cards.get(gid)
 
@@ -3291,6 +3301,13 @@ class LibraryPage(QWidget):
             self._prefix_run_workers.pop(gid, None)
             if card is not None:
                 card.set_prefix_running(False)
+            if _dpi_gen is not None:
+                # Off the UI thread: waits for the prefix to go idle first.
+                threading.Thread(
+                    target=_restore_tool_dpi,
+                    args=(umu_bin, env, "", pfx, _dpi_gen),
+                    kwargs={"log_fn": _NAGOLog.prefix_run},
+                    daemon=True).start()
 
         def _on_done():
             _clear_running()

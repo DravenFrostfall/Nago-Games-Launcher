@@ -133,6 +133,35 @@ def _run_reg_tool(cmd: list, env: dict, on_proc=None, timeout: float = 900) -> b
         return False
 
 
+def _write_dpi_reg_file(dpi: int, win_exe_path: str = "") -> "Path | None":
+    """A small .reg file setting LogPixels (both keys) — and, for System Wine,
+    the exe's HIGHDPIAWARE flag — for ONE `reg import` (one Wine start).
+    Lives in NAGO's data folder, which umu's sandbox sees through $HOME.
+    The caller removes it. None on any error."""
+    try:
+        _tmp_dir = NAGO_HOME / "tmp"
+        _tmp_dir.mkdir(parents=True, exist_ok=True)
+        _reg = _tmp_dir / f"dpi-{os.getpid()}-{int(time.time() * 1000)}.reg"
+        _val = f"dword:{int(dpi):08x}"
+        txt = ("REGEDIT4\r\n\r\n"
+               "[HKEY_CURRENT_USER\\Control Panel\\Desktop]\r\n"
+               f'"LogPixels"={_val}\r\n\r\n'
+               "[HKEY_CURRENT_USER\\Software\\Wine\\Fonts]\r\n"
+               f'"LogPixels"={_val}\r\n')
+        if win_exe_path:
+            _name = win_exe_path.replace("\\", "\\\\").replace('"', '\\"')
+            txt += ("\r\n[HKEY_CURRENT_USER\\" + _APPCOMPAT_LAYERS_KEY + "]\r\n"
+                    f'"{_name}"="~ HIGHDPIAWARE"\r\n')
+        _reg.write_text(txt, encoding="utf-8")
+        return _reg
+    except Exception:
+        return None
+
+
+def _wine_path(p: Path) -> str:
+    return "Z:" + str(p).replace("/", "\\")
+
+
 def _set_prefix_dpi(umu_bin: str, env: dict, dpi: int, on_proc=None) -> bool:
     """Write LogPixels=<dpi> into the prefix via umu/Proton's (or System
     Wine's) own reg tool. Wine reads DPI from TWO registry locations and both
@@ -145,22 +174,10 @@ def _set_prefix_dpi(umu_bin: str, env: dict, dpi: int, on_proc=None) -> bool:
     calls if the import fails. Blocking: call it from a worker thread, never
     the UI thread. The .reg file lives in NAGO's own data folder (shared with
     umu's sandbox through $HOME) and is removed afterwards."""
-    try:
-        _tmp_dir = NAGO_HOME / "tmp"
-        _tmp_dir.mkdir(parents=True, exist_ok=True)
-        _reg = _tmp_dir / f"dpi-{os.getpid()}-{int(time.time() * 1000)}.reg"
-        _val = f"dword:{int(dpi):08x}"
-        _reg.write_text("REGEDIT4\r\n\r\n"
-                        "[HKEY_CURRENT_USER\\Control Panel\\Desktop]\r\n"
-                        f'"LogPixels"={_val}\r\n\r\n'
-                        "[HKEY_CURRENT_USER\\Software\\Wine\\Fonts]\r\n"
-                        f'"LogPixels"={_val}\r\n', encoding="ascii")
-    except Exception:
-        _reg = None
+    _reg = _write_dpi_reg_file(dpi)
     if _reg is not None:
         try:
-            _win = "Z:" + str(_reg).replace("/", "\\")
-            if _run_reg_tool([umu_bin, "reg", "import", _win], env, on_proc):
+            if _run_reg_tool([umu_bin, "reg", "import", _wine_path(_reg)], env, on_proc):
                 return True
         finally:
             try:
@@ -426,10 +443,12 @@ def _user_reg_edit(pfx: str, edits) -> str:
 _DPI_ORIGINALS: dict = {}
 
 
-def _dpi_claim(pfx: str, win_exe_path: str = "") -> int:
+def _dpi_claim(pfx: str, win_exe_path: str = "", dpi: int = 0) -> int:
     """Start a new scaled run in pfx; returns its restore generation. Also
     records what the values looked like before NAGO touched them, so the
-    restore puts your own winecfg DPI back instead of deleting it."""
+    restore puts your own winecfg DPI back instead of deleting it. With dpi,
+    the run is also noted on disk (_pending_add) so a crash mid-run gets
+    cleaned up at the next start."""
     key = _norm_prefix_path(pfx) if pfx else ""
     pairs = [(k, "LogPixels") for k in _DPI_REG_KEYS]
     if win_exe_path:
@@ -445,6 +464,8 @@ def _dpi_claim(pfx: str, win_exe_path: str = "") -> int:
                     have.update(_user_reg_read(pfx, missing))
                 except Exception:
                     have.update({(k.lower(), n.lower()): None for k, n in missing})
+            if dpi:
+                _pending_add(pfx, dpi, win_exe_path, have)
     return gen
 
 
@@ -462,6 +483,202 @@ def _apply_tool_dpi_direct(pfx: str, dpi: int, win_exe_path: str = "") -> str:
         if _prefix_busy(pfx):
             return ""
         return _user_reg_edit(pfx, edits)
+
+
+# ── Global "Program scaling" rule (Settings › Wine & Proton) ────────────────
+# One setting for everything NAGO runs in a prefix that isn't a game: Run in
+# prefix, installers (Add Game / Add Utility) and Utility launches. Games are
+# never scaled — this code isn't on the game launch path at all.
+_NEVER_SCALE_EXES = {"winecfg.exe"}   # where you set a prefix's DPI yourself
+
+
+def _scale_dpi() -> int:
+    """The DPI the Settings rule asks for: 0 = Off. 'auto' (the default)
+    follows the desktop's scale; a number is a fixed DPI."""
+    try:
+        from .db import load_config   # late import: db is heavier, avoid cycles
+        v = str(load_config().get("prefix_scale", "auto")).strip().lower()
+    except Exception:
+        v = "auto"
+    if v == "off":
+        return 0
+    if v.isdigit():
+        return int(v)
+    return _installer_dpi()
+
+
+def _scale_skip_reason(pfx: str, dpi: int, exe_path: str = "") -> str:
+    """Why this run won't be scaled, or '' when it will."""
+    if dpi <= 0:
+        return "off in Settings"
+    if dpi <= 96:
+        return "display is at 100% — nothing to change"
+    if exe_path and Path(exe_path).name.lower() in _NEVER_SCALE_EXES:
+        return "winecfg is never scaled"
+    _reg = _user_reg_path(pfx) if pfx else None
+    if _reg is not None and _reg.is_file():
+        try:
+            cur = _user_reg_read(pfx, [(k, "LogPixels") for k in _DPI_REG_KEYS])
+        except Exception:
+            cur = {}
+        if any(cur.values()):
+            return "prefix has its own DPI (winecfg) — left as is"
+    return ""
+
+
+def _prefix_run_scale(pfx: str, exe_path: str = "", game_exe: str = "",
+                      peers_running=()):
+    """Run in prefix / installer runs: apply the Settings rule for this run.
+    Returns (gen, worker_dpi, note):
+      gen        — restore generation; None = nothing claimed, no restore
+      worker_dpi — >0 when the prefix is busy or brand new: the run's worker
+                   writes it through Wine's reg tool before starting the file
+      note       — one log line
+    Skipped: Off / 100%, winecfg, the game's own exe, a prefix with its own
+    DPI, or a NAGO game/Utility already running in the prefix (it would carry
+    on with the old DPI and a game started meanwhile would pick up the new)."""
+    dpi = _scale_dpi()
+    why = _scale_skip_reason(pfx, dpi, exe_path)
+    if not why and exe_path and game_exe:
+        try:
+            if Path(exe_path).resolve() == Path(game_exe).resolve():
+                why = "that's the game itself — games are never scaled"
+        except Exception:
+            pass
+    if not why and peers_running:
+        why = f"{', '.join(peers_running)} is running in this prefix"
+    if why:
+        return None, 0, f"Scale: {why}"
+    gen = _dpi_claim(pfx, dpi=dpi)
+    if _apply_tool_dpi_direct(pfx, dpi):
+        return gen, 0, f"Scale ON — set Wine LogPixels={dpi} for this run"
+    # Busy (usually Wine still shutting down) or brand new: the run's worker
+    # sorts it out off the UI thread — see _scale_in_worker.
+    return gen, dpi, ""
+
+
+def _wait_idle(pfx: str, secs: float = 5.0) -> bool:
+    """Wait (blocking — worker threads only) for the prefix to go quiet.
+    Wine's background process lingers ~3 s after the last program closes."""
+    deadline = time.monotonic() + secs
+    while _prefix_busy(pfx):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.25)
+    return True
+
+
+def _scale_in_worker(umu_bin: str, env: dict, pfx: str, dpi: int,
+                     on_proc=None, log=None) -> bool:
+    """The part of a scaled run that may wait or start Wine, on the run's
+    worker thread. Wine is only started for a prefix with no registry file
+    yet (brand new — Proton has to build it first) or a Steam/Heroic one with
+    two registries; a busy prefix is waited on for up to 5 s, then skipped,
+    never changed under whatever is running there."""
+    log = log or (lambda _m: None)
+    reg = _user_reg_path(pfx) if pfx else None
+    if reg is not None and reg.is_file():
+        if _wait_idle(pfx) and _apply_tool_dpi_direct(pfx, dpi):
+            log(f"[run-in-prefix] Scale ON — set Wine LogPixels={dpi} for this run")
+            return True
+        log("[run-in-prefix] Scale: prefix still in use after 5 s — runs at its current size")
+        return False
+    if reg is None and pfx and (Path(pfx) / "user.reg").is_file() and not _wait_idle(pfx):
+        log("[run-in-prefix] Scale: prefix still in use after 5 s — runs at its current size")
+        return False
+    log(f"[run-in-prefix] Scale — setting Wine LogPixels={dpi} "
+        f"(a new prefix is built first — this can take a moment)")
+    ok = _set_prefix_dpi(umu_bin, env, dpi, on_proc=on_proc)
+    log(f"[run-in-prefix] Scale ON — set Wine LogPixels={dpi}" if ok else
+        "[run-in-prefix] Scale: reg write failed — running at default DPI")
+    return ok
+
+
+# ── Crash-proofing: scaled runs noted on disk ───────────────────────────────
+# A scaled run's "before" values live in _DPI_ORIGINALS, i.e. in memory. If
+# NAGO died mid-run the bigger DPI stayed in that prefix. Each claim is noted
+# in this small file and dropped when its restore succeeds; the next start
+# (restore_stale_dpi) puts back whatever a crash left behind.
+_PENDING_PATH = NAGO_HOME / "dpi-pending.json"
+
+
+def _pending_load() -> dict:
+    try:
+        import json
+        d = json.loads(_PENDING_PATH.read_text())
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _pending_save(d: dict) -> None:
+    import json
+    try:
+        if not d:
+            _PENDING_PATH.unlink(missing_ok=True)
+            return
+        _PENDING_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _PENDING_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, indent=1))
+        os.replace(tmp, _PENDING_PATH)
+    except Exception:
+        pass
+
+
+def _pending_add(pfx: str, dpi: int, win_exe_path: str, originals: dict) -> None:
+    """Called under _REG_EDIT_LOCK. Keeps the FIRST note for a prefix: a second
+    overlapping run must not record the first run's DPI as the original."""
+    key = _norm_prefix_path(pfx)
+    d = _pending_load()
+    if key in d:
+        return
+    pairs = []
+    for k in _DPI_REG_KEYS:
+        pairs.append([k, "LogPixels", f"dword:{int(dpi):08x}",
+                      originals.get((k.lower(), "logpixels"))])
+    if win_exe_path:
+        pairs.append([_APPCOMPAT_LAYERS_KEY, win_exe_path, '"~ HIGHDPIAWARE"',
+                      originals.get((_APPCOMPAT_LAYERS_KEY.lower(), win_exe_path.lower()))])
+    d[key] = {"pfx": pfx, "pairs": pairs}
+    _pending_save(d)
+
+
+def _pending_drop(pfx: str) -> None:
+    key = _norm_prefix_path(pfx)
+    with _REG_EDIT_LOCK:
+        d = _pending_load()
+        if d.pop(key, None) is not None:
+            _pending_save(d)
+
+
+def restore_stale_dpi() -> None:
+    """At startup: put back DPI a crashed NAGO left scaled. Only a value that
+    still holds what NAGO set is restored — if you changed it in winecfg
+    since, yours stays. A busy prefix is left for the next start. Runs in a
+    daemon thread: a few small file reads, no Wine."""
+    def _work():
+        with _REG_EDIT_LOCK:
+            d = _pending_load()
+            if not d:
+                return
+            for key, ent in list(d.items()):
+                pfx = (ent or {}).get("pfx", "")
+                pairs = (ent or {}).get("pairs", [])
+                if not pfx or not Path(pfx).is_dir():
+                    d.pop(key, None)
+                    continue
+                if _prefix_busy(pfx):
+                    continue
+                cur = _user_reg_read(pfx, [(k, n) for k, n, _s, _o in pairs])
+                edits = [(k, n, o) for k, n, s_, o in pairs
+                         if cur.get((k.lower(), n.lower())) == s_]
+                if not edits or _user_reg_edit(pfx, edits):
+                    d.pop(key, None)
+                    if edits:
+                        _NAGOLog.session(f"tool DPI       restored after an "
+                                         f"unclean exit ({pfx})")
+            _pending_save(d)
+    threading.Thread(target=_work, daemon=True).start()
 
 
 def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
@@ -500,6 +717,7 @@ def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
             if not _prefix_busy(pfx):
                 if _user_reg_edit(pfx, edits):
                     _DPI_ORIGINALS.pop(key, None)
+                    _pending_drop(pfx)
                     log(f"tool DPI       restored to {_what} in user.reg ({pfx})")
                     return
                 break
@@ -513,6 +731,7 @@ def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
         with _REG_EDIT_LOCK:
             if _DPI_RESTORE_GEN.get(key) == gen or gen is None:
                 _DPI_ORIGINALS.pop(key, None)
+                _pending_drop(pfx)
         log(f"tool DPI       restored to {_what} via reg tool (prefix still busy "
             "or user.reg not editable)")
 

@@ -519,6 +519,16 @@ class SettingsPage(QWidget):
         # Shown only on the v2 Wine & Proton page.
         self._pg_shader_cache_chk = NAGOCheckBox("Per-game shader cache")
         self._pg_shader_cache_chk.setChecked(bool(self.config.get("per_game_shader_cache", False)))
+        # Program scaling: one rule for Run in prefix, installers and Utilities
+        # (never games). Saved with Save. See wine_reg._scale_dpi.
+        self._scale_combo = NAGOComboBox()
+        self._scale_combo.setObjectName("dlgCombo")
+        for _lbl, _val in (("Match display", "auto"), ("125%", "120"), ("150%", "144"),
+                           ("175%", "168"), ("200%", "192"), ("Off", "off")):
+            self._scale_combo.addItem(_lbl, userData=_val)
+        self._scale_combo.setFixedWidth(160)
+        self._scale_combo.setToolTip(tips.PREFIX_SCALE)
+        self._set_scale_combo(self.config)
 
         row3.addWidget(tray_frame, 0)
         row3.addWidget(proton_frame, 1)
@@ -1328,7 +1338,7 @@ class SettingsPage(QWidget):
 
         # ── Wine & Proton ────────────────────────────────────────────────────
         pg, v = _page()
-        v.addWidget(_head(_sub("Default Proton"), self._count_pill))
+        v.addWidget(_head(_sub("Default Proton")))      # build count: in the dropdown
         v.addWidget(_take(self.proton_selector))
         v.addWidget(_sep())
         v.addWidget(_head(_sub("Wine prefixes")))      # the empty field shows the default path
@@ -1341,6 +1351,11 @@ class SettingsPage(QWidget):
             label="Per game")
         self._pg_shader_cache_chk.setToolTip(tips.SHADER_CACHE_PER_GAME)
         v.addWidget(_take(self._pg_shader_cache_chk))
+        v.addWidget(_sep())
+        v.addWidget(_sub("Program scaling"))
+        _sc_hint = QLabel("Run in prefix, installers and Utilities. Games are never scaled.")
+        _sc_hint.setObjectName("fieldHint")
+        v.addWidget(_row(None, self._scale_combo, _sc_hint, None))
         v.addWidget(_sep())
         v.addWidget(_head(_sub("Environment variables")))
         v.addWidget(_take(self._global_env_grid))
@@ -1972,6 +1987,7 @@ class SettingsPage(QWidget):
         self._smooth_scroll_chk.setChecked(bool(cfg.get("smooth_scroll", True)))
         self._hover_details_chk.setChecked(bool(cfg.get("card_hover_details", True)))
         self._pg_shader_cache_chk.setChecked(bool(cfg.get("per_game_shader_cache", False)))
+        self._set_scale_combo(cfg)
         self._light_theme_chk.setChecked(cfg.get("theme", "dark") == "light")
 
     def _pick_accent(self, color: str):
@@ -2101,6 +2117,7 @@ class SettingsPage(QWidget):
             "tray_on_close":    self._tray_on_close.isChecked(),
             "tray_show_on_exit": self._tray_show_on_exit.isChecked(),
             "per_game_shader_cache": self._pg_shader_cache_chk.isChecked(),
+            "prefix_scale":     self._scale_combo.currentData() or "auto",
             "comet_username":   self.comet_username_input.text().strip(),
             "nwjs_path":        self._nwjs_path_for_save(),
             "optiscaler_manager": self._opti_mgr_combo.currentData() or "nago",
@@ -2108,6 +2125,10 @@ class SettingsPage(QWidget):
         self.config = merge_save_config(owned)
         self._last_save_ok = True
         self.config_saved.emit(self.config)
+
+    def _set_scale_combo(self, cfg: dict):
+        i = self._scale_combo.findData(str(cfg.get("prefix_scale", "auto")))
+        self._scale_combo.setCurrentIndex(i if i != -1 else 0)
 
     def _browse_prefix_path(self):
         start = self.prefix_path_input.text().strip() or str(Path.home())

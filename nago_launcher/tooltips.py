@@ -364,8 +364,16 @@ USE_NWJS = ("Runs this RPG Maker MV/MZ game on the Linux NW.js runtime instead o
             "this off if you get a black screen or \"Failed to load: img/...\".")
 STORE_URL = ("Link to the game's store page.\n\n"
              "Adds \"Open Store Page\" to the game's right-click menu.")
-INSTALLER_SCALE = ("Matches Wine's DPI to your display for this installer only, so its "
-                   "window isn't tiny. Put back when the installer closes.")
+PREFIX_SCALE = ("Makes programs NAGO runs in a prefix match your screen, so they "
+                "aren't tiny.\n\n"
+                "Applies to: Run in prefix, installers and Utilities. Games are never "
+                "scaled, and neither is winecfg.\n\n"
+                "Put back: as soon as the program closes. If NAGO crashes first, it's "
+                "put back at the next start.\n\n"
+                "Skipped: a prefix with its own DPI set in winecfg, or one where a "
+                "game is already running.\n\n"
+                "Launchers: a game started from inside a scaled launcher runs scaled "
+                "too, until the launcher closes.")
 INSTALLER_JP = ("Runs the installer with a Japanese locale, the same one a launch uses. "
                 "Also saved as the game's launch locale.\n\n"
                 "Sets `LANG=ja_JP.UTF-8`, `HOST_LC_ALL=ja_JP.UTF-8` and `LANGUAGE=ja_JP`.")
@@ -430,13 +438,6 @@ NO_NTSYNC = ("Turns off ntsync.\n\n"
              "and newer the other), so NAGO sets both. Proton-CachyOS has no ntsync "
              "switch, so this does nothing there.\n\n"
              "Sets `PROTON_NO_NTSYNC=1` and `PROTON_USE_NTSYNC=0`.")
-
-
-def tool_dpi(util: str, utils: str) -> str:
-    return (f"Wine's DPI (text and interface size) while this {util} runs. Set at "
-            f"launch, put back when the {util} closes.\n\n"
-            f"Games sharing this prefix aren't affected. Use it for {utils} whose "
-            "interface is too small.")
 
 
 def prefix_own(util: str) -> str:

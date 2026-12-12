@@ -794,6 +794,14 @@ class _ProtonPanesPopup(QFrame):
         self._wire_fam(row, "custom")
         self._llyt.addWidget(row)
         self._llyt.addStretch(1)
+        # "N Proton builds found", at the foot of the families pane (it used
+        # to sit under the picker in Edit Game and as a pill in Settings).
+        found = getattr(self._combo, "found_text", "")
+        if found:
+            fl = QLabel(found)
+            fl.setStyleSheet(f"color: {_t('#71717a', '#a1a1aa')}; font-size: 12px;"
+                             " background: transparent; padding: 8px 10px 4px 10px;")
+            self._llyt.addWidget(fl)
         self._fam_order = order + ["custom"]
 
     def _wire_fam(self, row, fam):
@@ -1017,6 +1025,7 @@ class _ProtonPanesPopup(QFrame):
 class ProtonPanesCombo(NAGOComboBox):
     """NAGOComboBox whose popup is the two-pane Proton picker."""
     before_popup = None     # ProtonComboBox: re-read the installed builds first
+    found_text = ""         # "N Proton builds found", shown at the foot of the popup
 
     def showPopup(self):
         if callable(self.before_popup):
@@ -1193,10 +1202,9 @@ class ProtonComboBox(QWidget):
 
         # ── Hint label (vertical mode only — horizontal mode uses a pill in the card header) ──
         count = len(self._installs)
+        self.combo.found_text = self._stacked_count_text(count)
         if self._stacked:
-            self.hint_lbl = QLabel(self._stacked_count_text(count))
-            self.hint_lbl.setObjectName("fieldHint")
-            layout.addWidget(self.hint_lbl)
+            self.hint_lbl = None   # the count is at the bottom of the dropdown
         elif not self._horizontal:
             self.hint_lbl = QLabel(
                 f"Found {count} Proton installation{'s' if count != 1 else ''}." if count
@@ -1475,6 +1483,7 @@ class ProtonComboBox(QWidget):
         self._fill_combo(self._installs)
         self.combo.blockSignals(False)
         count = len(self._installs)
+        self.combo.found_text = self._stacked_count_text(count)
         if self.hint_lbl is not None and self._stacked:
             self.hint_lbl.setText(self._stacked_count_text(count))
         elif self.hint_lbl is not None:

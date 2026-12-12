@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .licenses import ensure_tool_licenses
+from .wine_reg import restore_stale_dpi
 from .common import (
     APP_NAME, ART_PATH, build_display, UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
 )
@@ -115,6 +116,7 @@ class MainWindow(QMainWindow):
         self._install_edge_filter()
         self._setup_tray()
         ensure_tool_licenses()      # any installed tool's missing license
+        restore_stale_dpi()         # DPI a crash left scaled (no-op without the file)
 
     def _setup_tray(self):
         """Create system tray icon. Used by both tray-on-close and tray-on-game-run."""
