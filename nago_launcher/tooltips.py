@@ -32,6 +32,10 @@ _COLORS = {   # (dark, light)
     "head":  ("#ffffff", "#09090b"),
     "label": ("#c4b5fd", "#6d28d9"),
     "code":  ("#fcd34d", "#b45309"),
+    # Breadcrumb arrows: the text colour 25% of the way to the box's own
+    # background (#1f1f24 / #ffffff), so folder names read as separate
+    # words without the arrows going faint.
+    "arrow": ("#b3b3b6", "#5d5d5f"),
 }
 _LABEL_RE = re.compile(r"^([A-Z0-9][^:\n`']{0,19}):\s+")
 _CODE_RE = re.compile(r"`([^`]+)`")
@@ -140,6 +144,7 @@ def tip_html(text: str, light: bool = False) -> str:
         body = _CODE_RE.sub(
             lambda mm: f'<span style="font-family:monospace; color:{c["code"]};">'
                        f'{mm.group(1)}</span>', body)
+        body = body.replace(_CRUMB, f'<span style="color:{c["arrow"]};">\u00a0›</span> ')
         body = body.replace("\n", "<br>")
         if i == 0 and len(paras) > 1 and not label:
             body = f'<span style="font-weight:600; color:{c["head"]};">{body}</span>'
