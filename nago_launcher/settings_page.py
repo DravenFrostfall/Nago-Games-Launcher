@@ -1345,17 +1345,25 @@ class SettingsPage(QWidget):
         v.addWidget(_row(None, self.prefix_path_input,
                          _btn("Browse…", self._browse_prefix_path)))
         v.addWidget(_sep())
-        v.addWidget(_sub("Shader cache"))
-        self._pg_shader_cache_chk.setSwitch(
-            "One folder per game, in ~/.cache/nago-launcher/shadercache",
-            label="Per game")
+        # Shader cache | Program scaling, side by side: one row instead of two
+        # sections, so the environment variables list keeps its height. The
+        # hint lines live in the tooltips.
+        self._pg_shader_cache_chk.setSwitch("", label="Per game")
         self._pg_shader_cache_chk.setToolTip(tips.SHADER_CACHE_PER_GAME)
-        v.addWidget(_take(self._pg_shader_cache_chk))
-        v.addWidget(_sep())
-        v.addWidget(_sub("Program scaling"))
-        _sc_hint = QLabel("Run in prefix, installers and Utilities. Games are never scaled.")
-        _sc_hint.setObjectName("fieldHint")
-        v.addWidget(_row(None, self._scale_combo, _sc_hint, None))
+        _pair = QWidget()
+        _ph = QHBoxLayout(_pair)
+        _ph.setContentsMargins(0, 0, 0, 0)
+        _ph.setSpacing(16)
+        for _title, _w in (("Shader cache", self._pg_shader_cache_chk),
+                           ("Program scaling", self._scale_combo)):
+            _col = QWidget()
+            _cv = QVBoxLayout(_col)
+            _cv.setContentsMargins(0, 0, 0, 0)
+            _cv.setSpacing(12)
+            _cv.addWidget(_sub(_title))
+            _cv.addWidget(_take(_w), 0, Qt.AlignmentFlag.AlignLeft)
+            _ph.addWidget(_col, 1)
+        v.addWidget(_pair)
         v.addWidget(_sep())
         v.addWidget(_head(_sub("Environment variables")))
         v.addWidget(_take(self._global_env_grid))

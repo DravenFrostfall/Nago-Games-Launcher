@@ -595,7 +595,9 @@ SHADER_CACHE_PER_GAME = ("Games build shaders (the code that draws their effects
                          "longer loads and stutter.\n\n"
                          "On: each game keeps its own cache. You can see its size and clear it "
                          "in Edit Game → Launch.\n\n"
-                         "If you've raised MESA_SHADER_CACHE_MAX_SIZE, leave this off.")
+                         "Folder: `~/.cache/nago-launcher/shadercache`, one subfolder per "
+                         "game.\n\n"
+                         "If you've raised `MESA_SHADER_CACHE_MAX_SIZE`, you can leave this off.")
 SHADERS_CLEAR = ("Deletes this game's shader cache.\n\n"
                  "Shaders get built again on the next launch, so expect some stutter at "
                  "first.")
