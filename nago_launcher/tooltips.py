@@ -60,15 +60,60 @@ def crumbs(path: str) -> str:
     return _CRUMB.join(parts) + tail
 
 
+def _is_path_tip(text: str) -> bool:
+    """The tip's first paragraph is nothing but paths, one per line (raw
+    or already as breadcrumbs). Only those get the wider box: prose keeps
+    its usual width, so ordinary tooltips look exactly as before."""
+    first = (text or "").strip().split("\n\n", 1)[0]
+    lines = [ln.strip() for ln in first.split("\n") if ln.strip()]
+    if not lines or text.lstrip().startswith("<"):
+        return False
+    return all((_WHOLE_PATH_RE.match(ln) and "  " not in ln)
+               or ("›" in ln and ". " not in ln) for ln in lines)
+
+
+_INLINE_PATH_RE = re.compile(r"`?(" + _PATH_RE.pattern + r")`?")
+_LABEL_ONLY_RE = re.compile(r"^[A-Z0-9][^:\n`']{0,19}:$")
+
+
 def _crumb_paths(text: str) -> str:
-    """Every path in a tip's text as breadcrumbs (see crumbs)."""
+    """Every path in a tip's text as breadcrumbs (see crumbs), each on a
+    line of its own: text before it moves up, text after it moves down
+    (", one subfolder per game." → "One subfolder per game."). Only a
+    paragraph's "Label:" may share the path's line. Backticks around a
+    path are dropped — breadcrumbs are prose, not code."""
     out = []
     for line in text.split("\n"):
         if _WHOLE_PATH_RE.match(line) and "  " not in line.strip():
-            lead = line[:len(line) - len(line.lstrip())]
-            out.append(lead + crumbs(line.strip()))
-        else:
-            out.append(_PATH_RE.sub(lambda m: crumbs(m.group(0)), line))
+            out.append(crumbs(line.strip()))
+            continue
+        if not _INLINE_PATH_RE.search(line):
+            out.append(line)
+            continue
+        parts = _INLINE_PATH_RE.sub(lambda m: "\n\x00" + crumbs(m.group(1)).rstrip(".:!?") + "\n",
+                                    line).split("\n")
+        pieces = []
+        for piece in parts:
+            if piece.startswith("\x00"):
+                pieces.append(piece[1:])
+                continue
+            raw = piece.strip()
+            piece = raw.lstrip(",;—–-").strip()
+            if not piece or piece in ".:!?":
+                continue
+            # A clause cut loose from its comma reads as a new sentence;
+            # a plain continuation ("to …") stays lowercase.
+            if piece != raw:
+                piece = piece[:1].upper() + piece[1:]
+            pieces.append(piece)
+        # "Folder:" stays in front of its path, on the same line.
+        merged = []
+        for piece in pieces:
+            if merged and _LABEL_ONLY_RE.match(merged[-1]):
+                merged[-1] = merged[-1] + " " + piece
+            else:
+                merged.append(piece)
+        out.extend(merged)
     return "\n".join(out)
 
 
@@ -118,6 +163,9 @@ class NAGOToolTip(QWidget):
     """
 
     _MAX_W = 470  # popup max width; label wraps inside (420 at 14 px, scaled with the font)
+    # A tip that is just a path (or a list of them) may grow wider, so most
+    # paths sit on one line; a very long one still wraps after a "›".
+    _MAX_W_PATH = 820
     # THE tooltip text size — every tooltip in the app is this widget. History:
     # 14 → 16 (May) → 14 → 15 (Nov).
     _FONT_PX = 15
@@ -205,7 +253,7 @@ class NAGOToolTip(QWidget):
         # with the render, so no off-by-a-few-pixels orphaning. Floor at the
         # widest unbreakable word (minimumSizeHint) so single-word tips don't
         # collapse toward 1px. Result: balanced, gap-free wrapping.
-        _budget = self._MAX_W - 2 * self._H_PAD
+        _budget = (self._MAX_W_PATH if _is_path_tip(text) else self._MAX_W) - 2 * self._H_PAD
         _h_full = self._lbl.heightForWidth(_budget)
         _lo = max(1, self._lbl.minimumSizeHint().width())
         _hi = _budget
