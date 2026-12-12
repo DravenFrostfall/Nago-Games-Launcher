@@ -7632,7 +7632,7 @@ class GameDialog(_NAGODialog):
                           if getattr(self, "exe_input", None) is not None else "")
                          or self.game.get("exe_path") or "")
         _inst_dpi_gen, _worker_dpi, _dpi_note = _prefix_run_scale(
-            pfx, exe_path, _game_exe, _busy_with)
+            pfx, exe_path, _game_exe, _busy_with, native_wine=_runner["native_wine"])
         if _dpi_note:
             _pre_lines.append(f"[run-in-prefix] {_dpi_note}")
         # Switch button into Stop mode — stays clickable so a hung installer

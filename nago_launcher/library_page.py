@@ -3286,7 +3286,7 @@ class LibraryPage(QWidget):
         # game itself is never scaled; a Utility's own exe is fair game.
         _dpi_gen, _worker_dpi, _dpi_note = _prefix_run_scale(
             pfx, exe_path, "" if game.get("is_tool") else (game.get("exe_path") or ""),
-            _busy_with)
+            _busy_with, native_wine=_runner["native_wine"])
 
         cwd = str(Path(exe_path).parent)
         worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd,

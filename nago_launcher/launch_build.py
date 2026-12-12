@@ -52,7 +52,7 @@ from .tools import (
 )
 from .wine_reg import (
     _apply_tool_dpi_direct, _dpi_claim, _prefix_busy, _scale_dpi, _scale_skip_reason,
-    _user_reg_path, _wine_path, _write_dpi_reg_file, _FONT_FILES,
+    _standin_font, _user_reg_path, _wine_path, _write_dpi_reg_file, _FONT_FILES,
 )
 from .assets import _nago_asset
 
@@ -467,23 +467,26 @@ def _tool_dpi(plan: LaunchPlan) -> None:
                          if plan.wine_native else "")
     # Claim first: it records the values in place, which the exit restore
     # (or an aborted launch) puts back.
-    plan.dpi_gen = _dpi_claim(pfx, plan.win_exe_path, dpi=dpi)
-    direct = _apply_tool_dpi_direct(pfx, dpi, plan.win_exe_path)
+    font = _standin_font(pfx, plan.wine_native)
+    plan.dpi_gen = _dpi_claim(pfx, plan.win_exe_path, dpi=dpi, font=font)
+    direct = _apply_tool_dpi_direct(pfx, dpi, plan.win_exe_path, font=font)
     how = {"written": "written to user.reg",
            "unchanged": "already set in user.reg"}.get(
         direct, "via one reg import before the tool (new prefix)")
     if not direct:
-        _rf = _write_dpi_reg_file(dpi, plan.win_exe_path)
+        _rf = _write_dpi_reg_file(dpi, plan.win_exe_path, font)
         if _rf is None:
             _NAGOLog.launch("tool DPI       skipped — couldn't write the .reg file")
             return
         cmds = [shlex.join([plan.reg_bin, "reg", "import", _wine_path(_rf)]) + " >/dev/null 2>&1",
                 shlex.join(["rm", "-f", str(_rf)])]
-        # Inter for the font stand-ins, once the import has built the prefix.
-        _fd = Path(pfx) / "drive_c" / "windows" / "Fonts"
-        for _src, _dst in _FONT_FILES:
-            cmds.append(shlex.join(["cp", "-n", str(_nago_asset("assets", _src)),
-                                    str(_fd / _dst)]) + " 2>/dev/null")
+        # Inter backup for the stand-ins (no Arial expected), once the
+        # import has built the prefix.
+        if font == "Inter":
+            _fd = Path(pfx) / "drive_c" / "windows" / "Fonts"
+            for _src, _dst in _FONT_FILES:
+                cmds.append(shlex.join(["cp", "-n", str(_nago_asset("assets", _src)),
+                                        str(_fd / _dst)]) + " 2>/dev/null")
         if plan.wine_native:
             wsrv = shutil.which("wineserver")
             if wsrv:

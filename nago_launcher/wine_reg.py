@@ -133,7 +133,8 @@ def _run_reg_tool(cmd: list, env: dict, on_proc=None, timeout: float = 900) -> b
         return False
 
 
-def _write_dpi_reg_file(dpi: int, win_exe_path: str = "") -> "Path | None":
+def _write_dpi_reg_file(dpi: int, win_exe_path: str = "",
+                        font: str = "Arial") -> "Path | None":
     """A small .reg file setting LogPixels (both keys) — and, for System Wine,
     the exe's HIGHDPIAWARE flag — for ONE `reg import` (one Wine start).
     Lives in NAGO's data folder, which umu's sandbox sees through $HOME.
@@ -144,7 +145,7 @@ def _write_dpi_reg_file(dpi: int, win_exe_path: str = "") -> "Path | None":
         _reg = _tmp_dir / f"dpi-{os.getpid()}-{int(time.time() * 1000)}.reg"
         txt = "REGEDIT4\r\n"
         last = None
-        for key, name, rhs in _scale_values(dpi, win_exe_path):
+        for key, name, rhs in _scale_values(dpi, win_exe_path, font):
             if key != last:
                 txt += f"\r\n[HKEY_CURRENT_USER\\{key}]\r\n"
                 last = key
@@ -160,7 +161,8 @@ def _wine_path(p: Path) -> str:
     return "Z:" + str(p).replace("/", "\\")
 
 
-def _set_prefix_dpi(umu_bin: str, env: dict, dpi: int, on_proc=None) -> bool:
+def _set_prefix_dpi(umu_bin: str, env: dict, dpi: int, on_proc=None,
+                    font: str = "Arial") -> bool:
     """Write LogPixels=<dpi> into the prefix via umu/Proton's (or System
     Wine's) own reg tool. Wine reads DPI from TWO registry locations and both
     must be set: HKCU\\Control Panel\\Desktop (UI scaling) and
@@ -172,7 +174,7 @@ def _set_prefix_dpi(umu_bin: str, env: dict, dpi: int, on_proc=None) -> bool:
     calls if the import fails. Blocking: call it from a worker thread, never
     the UI thread. The .reg file lives in NAGO's own data folder (shared with
     umu's sandbox through $HOME) and is removed afterwards."""
-    _reg = _write_dpi_reg_file(dpi)
+    _reg = _write_dpi_reg_file(dpi, font=font)
     if _reg is not None:
         try:
             if _run_reg_tool([umu_bin, "reg", "import", _wine_path(_reg)], env, on_proc):
@@ -237,11 +239,12 @@ _REG_EDIT_LOCK = threading.RLock()
 _DPI_RESTORE_GEN: dict = {}
 _DPI_REG_KEYS = (r"Control Panel\Desktop", r"Software\Wine\Fonts")
 # Readable text for the scaled run: Windows UI fonts a prefix lacks (Wine
-# falls back to a Times-like serif for them) stand in as Inter, NAGO's own
-# font; greyscale smoothing on. Both only for the run. The Inter files are
-# copied into the prefix once and left there — nothing uses them unless a
-# stand-in asks for "Inter", and Wine only uses a stand-in when the original
-# font is missing, so a prefix that has the real font keeps it.
+# falls back to a Times-like serif for them) stand in as Arial — Proton's
+# Liberation Sans, hinted for classic Windows text drawing — or, in a prefix
+# without Arial, Inter (NAGO's own font, copied in once and left there).
+# Greyscale smoothing on. Stand-ins and smoothing only for the run. Wine only
+# uses a stand-in when the original font is missing, so a prefix that has
+# the real font keeps it.
 _FONT_REPL_KEY = r"Software\Wine\Fonts\Replacements"
 _FONT_STANDINS = ("Segoe UI", "Verdana", "Tahoma", "MS Sans Serif",
                   "Microsoft Sans Serif", "MS Shell Dlg", "MS Shell Dlg 2")
@@ -253,13 +256,14 @@ _REG_HEADER_RE = re.compile(r'^\[(.*)\]\s*(\d+)?\s*$')
 _REG_VALNAME_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"=')
 
 
-def _scale_values(dpi: int, win_exe_path: str = "") -> list:
+def _scale_values(dpi: int, win_exe_path: str = "", font: str = "Arial") -> list:
     """Every (key, value name, rhs) a scaled run sets — the one list the
-    write, the claim, the restore and the crash note all use."""
+    write, the claim, the restore and the crash note all use. font: what
+    the stand-ins point to (_standin_font)."""
     v = [(k, "LogPixels", f"dword:{int(dpi):08x}") for k in _DPI_REG_KEYS]
     v += [(r"Control Panel\Desktop", "FontSmoothing", '"2"'),
           (r"Control Panel\Desktop", "FontSmoothingType", "dword:00000001")]
-    v += [(_FONT_REPL_KEY, f, '"Inter"') for f in _FONT_STANDINS]
+    v += [(_FONT_REPL_KEY, f, f'"{font}"') for f in _FONT_STANDINS]
     if win_exe_path:
         v.append((_APPCOMPAT_LAYERS_KEY, win_exe_path, '"~ HIGHDPIAWARE"'))
     return v
@@ -268,6 +272,23 @@ def _scale_values(dpi: int, win_exe_path: str = "") -> list:
 def _prefix_fonts_dir(pfx: str) -> "Path | None":
     reg = _user_reg_path(pfx) if pfx else None
     return (reg.parent / "drive_c" / "windows" / "Fonts") if reg is not None else None
+
+
+def _standin_font(pfx: str, native_wine: bool = False) -> str:
+    """Arial when the prefix has it — Proton puts its Arial (Liberation Sans,
+    hinted and metric-matched for classic Windows text drawing) in the
+    prefix's fonts folder. Inter otherwise, so text never falls back to the
+    serif. A prefix not built yet: Proton's will have Arial, System Wine's
+    may not."""
+    d = _prefix_fonts_dir(pfx)
+    if d is None or not d.is_dir():
+        return "Inter" if native_wine else "Arial"
+    try:
+        if any(f.name.lower() == "arial.ttf" and f.exists() for f in d.iterdir()):
+            return "Arial"
+    except Exception:
+        pass
+    return "Inter"
 
 
 def _install_run_fonts(pfx: str) -> bool:
@@ -519,7 +540,8 @@ def _user_reg_edit(pfx: str, edits) -> str:
 _DPI_ORIGINALS: dict = {}
 
 
-def _dpi_claim(pfx: str, win_exe_path: str = "", dpi: int = 0) -> int:
+def _dpi_claim(pfx: str, win_exe_path: str = "", dpi: int = 0,
+               font: str = "Arial") -> int:
     """Start a new scaled run in pfx; returns its restore generation. Also
     records what the values looked like before NAGO touched them, so the
     restore puts your own winecfg DPI back instead of deleting it. With dpi,
@@ -539,11 +561,12 @@ def _dpi_claim(pfx: str, win_exe_path: str = "", dpi: int = 0) -> int:
                 except Exception:
                     have.update({(k.lower(), n.lower()): None for k, n in missing})
             if dpi:
-                _pending_add(pfx, dpi, win_exe_path, have)
+                _pending_add(pfx, dpi, win_exe_path, have, font)
     return gen
 
 
-def _apply_tool_dpi_direct(pfx: str, dpi: int, win_exe_path: str = "") -> str:
+def _apply_tool_dpi_direct(pfx: str, dpi: int, win_exe_path: str = "",
+                           font: str = "Arial") -> str:
     """Write the Tool UI Scale values straight into user.reg when the prefix
     is idle. Returns 'written' / 'unchanged', or '' when the umu path must be
     used instead (prefix busy, no user.reg yet on a never-run prefix, odd
@@ -553,8 +576,8 @@ def _apply_tool_dpi_direct(pfx: str, dpi: int, win_exe_path: str = "") -> str:
     with _REG_EDIT_LOCK:
         if _prefix_busy(pfx):
             return ""
-        res = _user_reg_edit(pfx, _scale_values(dpi, win_exe_path))
-        if res:
+        res = _user_reg_edit(pfx, _scale_values(dpi, win_exe_path, font))
+        if res and font == "Inter":
             _install_run_fonts(pfx)
         return res
 
@@ -606,7 +629,7 @@ def _scale_skip_reason(pfx: str, dpi: int, exe_path: str = "") -> str:
 
 
 def _prefix_run_scale(pfx: str, exe_path: str = "", game_exe: str = "",
-                      peers_running=()):
+                      peers_running=(), native_wine: bool = False):
     """Run in prefix / installer runs: apply the Settings rule for this run.
     Returns (gen, worker_dpi, note):
       gen        — restore generation; None = nothing claimed, no restore
@@ -628,8 +651,9 @@ def _prefix_run_scale(pfx: str, exe_path: str = "", game_exe: str = "",
         why = f"{', '.join(peers_running)} is running in this prefix"
     if why:
         return None, 0, f"Scale: {why}"
-    gen = _dpi_claim(pfx, dpi=dpi)
-    if _apply_tool_dpi_direct(pfx, dpi):
+    font = _standin_font(pfx, native_wine)
+    gen = _dpi_claim(pfx, dpi=dpi, font=font)
+    if _apply_tool_dpi_direct(pfx, dpi, font=font):
         return gen, 0, f"Scale ON — set Wine LogPixels={dpi} for this run"
     # Busy (usually Wine still shutting down) or brand new: the run's worker
     # sorts it out off the UI thread — see _scale_in_worker.
@@ -648,16 +672,17 @@ def _wait_idle(pfx: str, secs: float = 5.0) -> bool:
 
 
 def _scale_in_worker(umu_bin: str, env: dict, pfx: str, dpi: int,
-                     on_proc=None, log=None) -> bool:
+                     on_proc=None, log=None, native_wine: bool = False) -> bool:
     """The part of a scaled run that may wait or start Wine, on the run's
     worker thread. Wine is only started for a prefix with no registry file
     yet (brand new — Proton has to build it first) or a Steam/Heroic one with
     two registries; a busy prefix is waited on for up to 5 s, then skipped,
     never changed under whatever is running there."""
     log = log or (lambda _m: None)
+    font = _standin_font(pfx, native_wine)    # same answer _prefix_run_scale got
     reg = _user_reg_path(pfx) if pfx else None
     if reg is not None and reg.is_file():
-        if _wait_idle(pfx) and _apply_tool_dpi_direct(pfx, dpi):
+        if _wait_idle(pfx) and _apply_tool_dpi_direct(pfx, dpi, font=font):
             log(f"[run-in-prefix] Scale ON — set Wine LogPixels={dpi} for this run")
             return True
         log("[run-in-prefix] Scale: prefix still in use after 5 s — runs at its current size")
@@ -667,8 +692,8 @@ def _scale_in_worker(umu_bin: str, env: dict, pfx: str, dpi: int,
         return False
     log(f"[run-in-prefix] Scale — setting Wine LogPixels={dpi} "
         f"(a new prefix is built first — this can take a moment)")
-    ok = _set_prefix_dpi(umu_bin, env, dpi, on_proc=on_proc)
-    if ok:
+    ok = _set_prefix_dpi(umu_bin, env, dpi, on_proc=on_proc, font=font)
+    if ok and font == "Inter":
         _install_run_fonts(pfx)      # the prefix exists now
     log(f"[run-in-prefix] Scale ON — set Wine LogPixels={dpi}" if ok else
         "[run-in-prefix] Scale: reg write failed — running at default DPI")
@@ -706,7 +731,8 @@ def _pending_save(d: dict) -> None:
         pass
 
 
-def _pending_add(pfx: str, dpi: int, win_exe_path: str, originals: dict) -> None:
+def _pending_add(pfx: str, dpi: int, win_exe_path: str, originals: dict,
+                 font: str = "Arial") -> None:
     """Called under _REG_EDIT_LOCK. Keeps the FIRST note for a prefix: a second
     overlapping run must not record the first run's DPI as the original."""
     key = _norm_prefix_path(pfx)
@@ -714,7 +740,7 @@ def _pending_add(pfx: str, dpi: int, win_exe_path: str, originals: dict) -> None
     if key in d:
         return
     pairs = [[k, n, r, originals.get((k.lower(), n.lower()))]
-             for k, n, r in _scale_values(dpi, win_exe_path)]
+             for k, n, r in _scale_values(dpi, win_exe_path, font)]
     d[key] = {"pfx": pfx, "pairs": pairs}
     _pending_save(d)
 
@@ -750,7 +776,8 @@ def restore_stale_dpi() -> None:
                          if cur.get((k.lower(), n.lower())) == s_]
                 if not edits or _user_reg_edit(pfx, edits):
                     d.pop(key, None)
-                    _drop_empty_key(pfx, _FONT_REPL_KEY)
+                    for _k in {k for k, _n, _r in _scale_values(0)}:
+                        _drop_empty_key(pfx, _k)
                     if edits:
                         _NAGOLog.session(f"tool DPI       restored after an "
                                          f"unclean exit ({pfx})")
@@ -792,7 +819,8 @@ def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
                 if _user_reg_edit(pfx, edits):
                     _DPI_ORIGINALS.pop(key, None)
                     _pending_drop(pfx)
-                    _drop_empty_key(pfx, _FONT_REPL_KEY)
+                    for _k in {k for k, _n, _r in _scale_values(0)}:
+                        _drop_empty_key(pfx, _k)
                     log(f"tool DPI       restored to {_what} in user.reg ({pfx})")
                     return
                 break

@@ -127,7 +127,8 @@ class _RunInPrefixWorker(_NAGOThread):
             if self._pre_dpi:
                 self.dpi_set_ok = _scale_in_worker(self._umu_bin, self._env, self._pfx,
                                                    self._pre_dpi, on_proc=self._set_proc,
-                                                   log=self._log)
+                                                   log=self._log,
+                                                   native_wine=self._native_wine)
                 self._proc = None
                 if self._cancelled:
                     self.cancelled.emit()
