@@ -142,16 +142,14 @@ def _write_dpi_reg_file(dpi: int, win_exe_path: str = "") -> "Path | None":
         _tmp_dir = NAGO_HOME / "tmp"
         _tmp_dir.mkdir(parents=True, exist_ok=True)
         _reg = _tmp_dir / f"dpi-{os.getpid()}-{int(time.time() * 1000)}.reg"
-        _val = f"dword:{int(dpi):08x}"
-        txt = ("REGEDIT4\r\n\r\n"
-               "[HKEY_CURRENT_USER\\Control Panel\\Desktop]\r\n"
-               f'"LogPixels"={_val}\r\n\r\n'
-               "[HKEY_CURRENT_USER\\Software\\Wine\\Fonts]\r\n"
-               f'"LogPixels"={_val}\r\n')
-        if win_exe_path:
-            _name = win_exe_path.replace("\\", "\\\\").replace('"', '\\"')
-            txt += ("\r\n[HKEY_CURRENT_USER\\" + _APPCOMPAT_LAYERS_KEY + "]\r\n"
-                    f'"{_name}"="~ HIGHDPIAWARE"\r\n')
+        txt = "REGEDIT4\r\n"
+        last = None
+        for key, name, rhs in _scale_values(dpi, win_exe_path):
+            if key != last:
+                txt += f"\r\n[HKEY_CURRENT_USER\\{key}]\r\n"
+                last = key
+            _n = name.replace("\\", "\\\\").replace('"', '\\"')
+            txt += f'"{_n}"={rhs}\r\n'
         _reg.write_text(txt, encoding="utf-8")
         return _reg
     except Exception:
@@ -213,16 +211,12 @@ def _restore_prefix_dpi(umu_bin: str, env: dict, win_exe_path: str = "",
         except Exception:
             pass
 
-    for key in _DPI_REG_KEYS:
-        prev = originals.get((key.lower(), "logpixels"))
-        m = re.match(r"dword:([0-9a-fA-F]{1,8})$", prev or "")
-        _put(key, "LogPixels",
-             ["/t", "REG_DWORD", "/d", str(int(m.group(1), 16))] if m else None)
-    if win_exe_path:
-        prev = originals.get((_APPCOMPAT_LAYERS_KEY.lower(), win_exe_path.lower()))
-        m = re.match(r'^"(.*)"$', prev or "")
-        _put(_APPCOMPAT_LAYERS_KEY, win_exe_path,
-             ["/t", "REG_SZ", "/d", m.group(1)] if m else None)
+    for key, name, _rhs in _scale_values(0, win_exe_path):
+        prev = originals.get((key.lower(), name.lower())) or ""
+        m = re.match(r"dword:([0-9a-fA-F]{1,8})$", prev)
+        q = re.match(r'^"(.*)"$', prev)
+        _put(key, name, ["/t", "REG_DWORD", "/d", str(int(m.group(1), 16))] if m else
+             ["/t", "REG_SZ", "/d", q.group(1)] if q else None)
 
 
 # ── Direct registry-file DPI writes ─────────────────────────────────────────
@@ -242,10 +236,92 @@ _REG_EDIT_LOCK = threading.RLock()
 # superseded, so it stands down instead of deleting the newer run's values.
 _DPI_RESTORE_GEN: dict = {}
 _DPI_REG_KEYS = (r"Control Panel\Desktop", r"Software\Wine\Fonts")
+# Readable text for the scaled run: Windows UI fonts a prefix lacks (Wine
+# falls back to a Times-like serif for them) stand in as Inter, NAGO's own
+# font; greyscale smoothing on. Both only for the run. The Inter files are
+# copied into the prefix once and left there — nothing uses them unless a
+# stand-in asks for "Inter", and Wine only uses a stand-in when the original
+# font is missing, so a prefix that has the real font keeps it.
+_FONT_REPL_KEY = r"Software\Wine\Fonts\Replacements"
+_FONT_STANDINS = ("Segoe UI", "Verdana", "Tahoma", "MS Sans Serif",
+                  "Microsoft Sans Serif", "MS Shell Dlg", "MS Shell Dlg 2")
+_FONT_FILES = (("Inter-Regular.ttf", "nago-Inter-Regular.ttf"),
+               ("Inter-Bold.ttf", "nago-Inter-Bold.ttf"))
 _APPCOMPAT_LAYERS_KEY = (r"Software\Microsoft\Windows NT\CurrentVersion"
                          r"\AppCompatFlags\Layers")
 _REG_HEADER_RE = re.compile(r'^\[(.*)\]\s*(\d+)?\s*$')
 _REG_VALNAME_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"=')
+
+
+def _scale_values(dpi: int, win_exe_path: str = "") -> list:
+    """Every (key, value name, rhs) a scaled run sets — the one list the
+    write, the claim, the restore and the crash note all use."""
+    v = [(k, "LogPixels", f"dword:{int(dpi):08x}") for k in _DPI_REG_KEYS]
+    v += [(r"Control Panel\Desktop", "FontSmoothing", '"2"'),
+          (r"Control Panel\Desktop", "FontSmoothingType", "dword:00000001")]
+    v += [(_FONT_REPL_KEY, f, '"Inter"') for f in _FONT_STANDINS]
+    if win_exe_path:
+        v.append((_APPCOMPAT_LAYERS_KEY, win_exe_path, '"~ HIGHDPIAWARE"'))
+    return v
+
+
+def _prefix_fonts_dir(pfx: str) -> "Path | None":
+    reg = _user_reg_path(pfx) if pfx else None
+    return (reg.parent / "drive_c" / "windows" / "Fonts") if reg is not None else None
+
+
+def _install_run_fonts(pfx: str) -> bool:
+    """Copy Inter (Regular + Bold) into the prefix's Windows fonts folder,
+    once — later runs find them there. Wine loads every font in that folder
+    at start-up."""
+    try:
+        from .assets import _nago_asset   # late import: assets pulls in Qt bits
+        d = _prefix_fonts_dir(pfx)
+        if d is None or not d.parent.is_dir():
+            return False
+        d.mkdir(exist_ok=True)
+        for src, dst in _FONT_FILES:
+            if not (d / dst).is_file():
+                shutil.copyfile(_nago_asset("assets", src), d / dst)
+        return True
+    except Exception:
+        return False
+
+
+def _drop_empty_key(pfx: str, key: str) -> None:
+    """Remove a key's section from user.reg when it holds no values (only
+    its header and #time line) — what the stand-ins leave behind once their
+    values are deleted. Caller holds _REG_EDIT_LOCK with the prefix idle."""
+    path = _user_reg_path(pfx)
+    ekey = _reg_escape(key)
+    if path is None or ekey is None:
+        return
+    try:
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+        lines = text.split("\n")
+        for i, ln in enumerate(lines):
+            m = _REG_HEADER_RE.match(ln) if ln.startswith("[") else None
+            if not (m and m.group(1).lower() == ekey.lower()):
+                continue
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("["):
+                j += 1
+            body = [x for x in lines[i + 1:j] if x.strip() and not x.startswith("#")]
+            if body:
+                return
+            del lines[i:j]
+            if i > 0 and lines[i - 1] != "":
+                lines.insert(i, "")        # keep the blank line between keys
+            tmp = path.with_name(".user.reg.nago-tmp")
+            tmp.write_bytes("\n".join(lines).encode("utf-8", "surrogateescape"))
+            try:
+                shutil.copymode(path, tmp)
+            except Exception:
+                pass
+            os.replace(tmp, path)
+            return
+    except Exception:
+        pass
 
 
 def _prefix_busy(pfx: str) -> bool:
@@ -450,9 +526,7 @@ def _dpi_claim(pfx: str, win_exe_path: str = "", dpi: int = 0) -> int:
     the run is also noted on disk (_pending_add) so a crash mid-run gets
     cleaned up at the next start."""
     key = _norm_prefix_path(pfx) if pfx else ""
-    pairs = [(k, "LogPixels") for k in _DPI_REG_KEYS]
-    if win_exe_path:
-        pairs.append((_APPCOMPAT_LAYERS_KEY, win_exe_path))
+    pairs = [(k, n) for k, n, _r in _scale_values(0, win_exe_path)]
     with _REG_EDIT_LOCK:
         gen = _DPI_RESTORE_GEN.get(key, 0) + 1
         _DPI_RESTORE_GEN[key] = gen
@@ -476,13 +550,13 @@ def _apply_tool_dpi_direct(pfx: str, dpi: int, win_exe_path: str = "") -> str:
     exe path)."""
     if not pfx:
         return ""
-    edits = [(k, "LogPixels", f"dword:{int(dpi):08x}") for k in _DPI_REG_KEYS]
-    if win_exe_path:
-        edits.append((_APPCOMPAT_LAYERS_KEY, win_exe_path, '"~ HIGHDPIAWARE"'))
     with _REG_EDIT_LOCK:
         if _prefix_busy(pfx):
             return ""
-        return _user_reg_edit(pfx, edits)
+        res = _user_reg_edit(pfx, _scale_values(dpi, win_exe_path))
+        if res:
+            _install_run_fonts(pfx)
+        return res
 
 
 # ── Global "Program scaling" rule (Settings › Wine & Proton) ────────────────
@@ -594,6 +668,8 @@ def _scale_in_worker(umu_bin: str, env: dict, pfx: str, dpi: int,
     log(f"[run-in-prefix] Scale — setting Wine LogPixels={dpi} "
         f"(a new prefix is built first — this can take a moment)")
     ok = _set_prefix_dpi(umu_bin, env, dpi, on_proc=on_proc)
+    if ok:
+        _install_run_fonts(pfx)      # the prefix exists now
     log(f"[run-in-prefix] Scale ON — set Wine LogPixels={dpi}" if ok else
         "[run-in-prefix] Scale: reg write failed — running at default DPI")
     return ok
@@ -637,13 +713,8 @@ def _pending_add(pfx: str, dpi: int, win_exe_path: str, originals: dict) -> None
     d = _pending_load()
     if key in d:
         return
-    pairs = []
-    for k in _DPI_REG_KEYS:
-        pairs.append([k, "LogPixels", f"dword:{int(dpi):08x}",
-                      originals.get((k.lower(), "logpixels"))])
-    if win_exe_path:
-        pairs.append([_APPCOMPAT_LAYERS_KEY, win_exe_path, '"~ HIGHDPIAWARE"',
-                      originals.get((_APPCOMPAT_LAYERS_KEY.lower(), win_exe_path.lower()))])
+    pairs = [[k, n, r, originals.get((k.lower(), n.lower()))]
+             for k, n, r in _scale_values(dpi, win_exe_path)]
     d[key] = {"pfx": pfx, "pairs": pairs}
     _pending_save(d)
 
@@ -679,6 +750,7 @@ def restore_stale_dpi() -> None:
                          if cur.get((k.lower(), n.lower())) == s_]
                 if not edits or _user_reg_edit(pfx, edits):
                     d.pop(key, None)
+                    _drop_empty_key(pfx, _FONT_REPL_KEY)
                     if edits:
                         _NAGOLog.session(f"tool DPI       restored after an "
                                          f"unclean exit ({pfx})")
@@ -706,12 +778,9 @@ def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
     # Each value goes back to what it was before NAGO's first override
     # (None → delete, i.e. Wine's default). Deleting outright used to wipe a
     # DPI you had set yourself in winecfg for a prefix a scaled tool shares.
-    edits = [(k, "LogPixels", originals.get((k.lower(), "logpixels")))
-             for k in _DPI_REG_KEYS]
-    if win_exe_path:
-        edits.append((_APPCOMPAT_LAYERS_KEY, win_exe_path,
-                      originals.get((_APPCOMPAT_LAYERS_KEY.lower(), win_exe_path.lower()))))
-    _what = ("your previous value" if any(e[2] for e in edits) else "Wine's default")
+    edits = [(k, n, originals.get((k.lower(), n.lower())))
+             for k, n, _r in _scale_values(0, win_exe_path)]
+    _what = ("your previous value" if any(e[2] for e in edits[:2]) else "Wine's default")
     deadline = time.monotonic() + 30
     while pfx:
         with _REG_EDIT_LOCK:
@@ -723,6 +792,7 @@ def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
                 if _user_reg_edit(pfx, edits):
                     _DPI_ORIGINALS.pop(key, None)
                     _pending_drop(pfx)
+                    _drop_empty_key(pfx, _FONT_REPL_KEY)
                     log(f"tool DPI       restored to {_what} in user.reg ({pfx})")
                     return
                 break

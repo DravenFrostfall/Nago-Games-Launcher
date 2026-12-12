@@ -52,8 +52,9 @@ from .tools import (
 )
 from .wine_reg import (
     _apply_tool_dpi_direct, _dpi_claim, _prefix_busy, _scale_dpi, _scale_skip_reason,
-    _user_reg_path, _wine_path, _write_dpi_reg_file,
+    _user_reg_path, _wine_path, _write_dpi_reg_file, _FONT_FILES,
 )
+from .assets import _nago_asset
 
 
 class LaunchAbort(Exception):
@@ -478,6 +479,11 @@ def _tool_dpi(plan: LaunchPlan) -> None:
             return
         cmds = [shlex.join([plan.reg_bin, "reg", "import", _wine_path(_rf)]) + " >/dev/null 2>&1",
                 shlex.join(["rm", "-f", str(_rf)])]
+        # Inter for the font stand-ins, once the import has built the prefix.
+        _fd = Path(pfx) / "drive_c" / "windows" / "Fonts"
+        for _src, _dst in _FONT_FILES:
+            cmds.append(shlex.join(["cp", "-n", str(_nago_asset("assets", _src)),
+                                    str(_fd / _dst)]) + " 2>/dev/null")
         if plan.wine_native:
             wsrv = shutil.which("wineserver")
             if wsrv:
