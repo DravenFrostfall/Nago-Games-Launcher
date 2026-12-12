@@ -8,6 +8,8 @@ How a tip is written (tip_html turns it into the styled box):
   - `backticks` mark technical text (variables, commands, file names),
     shown in a monospace amber.
   - A single "\n" is a plain line break, for short lists.
+  - Paths are shown as breadcrumbs (~ › .cache › nago-launcher), wherever
+    they appear — see crumbs(). Write them as plain paths.
 Plain text only: < and > are shown as typed.
 """
 
@@ -33,6 +35,41 @@ _COLORS = {   # (dark, light)
 }
 _LABEL_RE = re.compile(r"^([A-Z0-9][^:\n`']{0,19}):\s+")
 _CODE_RE = re.compile(r"`([^`]+)`")
+# A path inside a sentence: starts with / or ~/ (or a drive letter, C:\),
+# has at least two parts, and stops at a space or punctuation. Not a URL
+# (no word character or ":" right before it). A line that is nothing but a
+# path may contain spaces (_WHOLE_PATH_RE).
+_PATH_RE = re.compile(r"(?<![\w:/~])(?:~/|/|[A-Za-z]:\\)[^\s,;()`'\"<>]*[/\\][^\s,;()`'\"<>]*")
+_WHOLE_PATH_RE = re.compile(r"^\s*(?:~/|/|[A-Za-z]:\\)\S.*[/\\].*$")
+_CRUMB = "\u00a0› "
+
+
+def crumbs(path: str) -> str:
+    """A path as breadcrumbs: /home/me/.cache/nago → ~ › .cache › nago.
+    No-break spaces inside each folder name, so a long path only wraps
+    after a "›". Trailing punctuation of a sentence stays outside."""
+    import os
+    tail = ""
+    while path and path[-1] in ".:!?":
+        tail = path[-1] + tail
+        path = path[:-1]
+    home = os.path.expanduser("~").rstrip("/")
+    if home and (path == home or path.startswith(home + "/")):
+        path = "~" + path[len(home):]
+    parts = [x.replace(" ", "\u00a0") for x in re.split(r"[/\\]+", path) if x]
+    return _CRUMB.join(parts) + tail
+
+
+def _crumb_paths(text: str) -> str:
+    """Every path in a tip's text as breadcrumbs (see crumbs)."""
+    out = []
+    for line in text.split("\n"):
+        if _WHOLE_PATH_RE.match(line) and "  " not in line.strip():
+            lead = line[:len(line) - len(line.lstrip())]
+            out.append(lead + crumbs(line.strip()))
+        else:
+            out.append(_PATH_RE.sub(lambda m: crumbs(m.group(0)), line))
+    return "\n".join(out)
 
 
 def tip_html(text: str, light: bool = False) -> str:
@@ -43,6 +80,7 @@ def tip_html(text: str, light: bool = False) -> str:
     if text.lstrip().startswith("<"):
         return text
     c = {k: v[1 if light else 0] for k, v in _COLORS.items()}
+    text = _crumb_paths(text)
     paras = [p.strip("\n") for p in text.split("\n\n") if p.strip()]
     out = []
     for i, para in enumerate(paras):
@@ -597,7 +635,7 @@ SHADER_CACHE_PER_GAME = ("Games build shaders (the code that draws their effects
                          "longer loads and stutter.\n\n"
                          "On: each game keeps its own cache. You can see its size and clear it "
                          "in Edit Game → Launch.\n\n"
-                         "Folder: `~/.cache/nago-launcher/shadercache`, one subfolder per "
+                         "Folder: ~/.cache/nago-launcher/shadercache, one subfolder per "
                          "game.\n\n"
                          "If you've raised `MESA_SHADER_CACHE_MAX_SIZE`, you can leave this off.")
 SHADERS_CLEAR = ("Deletes this game's shader cache.\n\n"

@@ -857,33 +857,17 @@ def _save_path_display(path: str, install_dir: str = "") -> str:
 
 
 def _save_tip(path: str, install_dir: str = "", holds: str = "", missing: bool = False) -> str:
-    """A save-list row's tooltip: the name as a headline, then where it is
-    in short form (Prefix › AppData › …, no home / prefix / drive_c noise),
-    its size and when it last changed. The full path is under right-click."""
-    import datetime as _dt
+    """A save-list row's tooltip: just where it is, as breadcrumbs ending in
+    the item itself (Prefix › Documents › … › Profiles › 5163396A) — no
+    home / prefix / drive_c noise. Size and date are on the row already;
+    open folder / copy full path are under right-click. holds is unused,
+    kept so callers needn't change."""
     p = str(path).rstrip("/")
-    name = os.path.basename(p) or p
-    where = _save_path_display(os.path.dirname(p), install_dir)
-    # Lines break only after a "›": no-break spaces inside each folder name
-    # and before each arrow.
-    where = "\u00a0› ".join(x.replace(" ", "\u00a0")
-                             for x in where.replace(" › ", "/").split("/") if x)
-    lines = [name, f"In: {where}" if where else ""]
-    if missing:
-        lines.append("Missing: it isn't there any more")
-    else:
-        info = [holds] if holds else []
-        try:
-            st = os.stat(p)
-            if not holds:
-                info.append(_save_size(st.st_size))
-            info.append("changed " + _fmt_stamp_short(_dt.datetime.fromtimestamp(st.st_mtime)))
-        except OSError:
-            pass
-        if info:
-            lines.append(("Holds: " if holds else "Size: ") + "  ·  ".join(info))
-    lines.append("Right-click to open the folder or copy the full path.")
-    return "\n\n".join(x for x in lines if x)
+    crumbs = _save_path_display(p, install_dir)
+    # Lines break only after a "›": no-break spaces inside each folder name.
+    crumbs = "\u00a0› ".join(x.replace(" ", "\u00a0")
+                              for x in crumbs.replace(" › ", "/").split("/") if x)
+    return crumbs + ("\n\nMissing: it isn't there any more" if missing else "")
 
 
 class SaveListWorker(_NAGOThread):
