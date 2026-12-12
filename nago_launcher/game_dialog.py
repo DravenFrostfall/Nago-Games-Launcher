@@ -4240,6 +4240,10 @@ class GameDialog(_NAGODialog):
         self._bk_vers = None            # engine.versions() for the current title
         self._bk_vers_title = None
         self._bk_vers_job = False
+        # Exact halves, like the tiles above: neither side's content may take
+        # room from the other.
+        for _w in (self._bk_source_bar, _sp_half):
+            _w.setSizePolicy(QSizePolicy.Policy.Ignored, _w.sizePolicy().verticalPolicy())
         _cb_row.addWidget(_sp_half, 1)
         btn_row.addWidget(self._bk_backup_btn)
         btn_row.addWidget(self._bk_restore_btn)

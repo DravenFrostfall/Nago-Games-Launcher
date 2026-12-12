@@ -208,6 +208,18 @@ class MatchBox(NAGOComboBox):
         self._game_fn = lambda: None
         self._related_for = None            # the pick the series lookup ran for
 
+    def minimumSizeHint(self):
+        # Never ask for room by the length of the picked title: a long name
+        # ("HoneySelect2Libido DX") used to push the box past its half of the
+        # row, squeezing Ludusavi / Custom paths and breaking the line-up
+        # with the tiles above. The text elides instead.
+        h = super().minimumSizeHint()
+        return QSize(80, h.height())
+
+    def sizeHint(self):
+        h = super().sizeHint()
+        return QSize(80, h.height())
+
     def set_game(self, fn):
         """fn() -> the game dict searches run for."""
         self._game_fn = fn

@@ -9,7 +9,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QStackedWidget, QStyledItemDelegate, QVBoxLayout, QWidget,
+    QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionComboBox,
+    QStylePainter, QVBoxLayout, QWidget,
 )
 
 from .db import load_config, save_config
@@ -368,7 +369,19 @@ class NAGOComboBox(QComboBox):
         self._open = False  # popup visible — drives chevron flip + QSS border
 
     def paintEvent(self, event):
-        super().paintEvent(event)
+        # QComboBox's own paint, but the text ends in "…" when it doesn't
+        # fit — the stock one cut a long title off mid-letter.
+        sp = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        sp.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+        field = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
+                                            QStyle.SubControl.SC_ComboBoxEditField, self)
+        if field.width() > 0:
+            opt.currentText = self.fontMetrics().elidedText(
+                opt.currentText, Qt.TextElideMode.ElideRight, field.width())
+        sp.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
+        sp.end()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         # Chevron only — no divider line (dated). Bolder 2px stroke; flips to
