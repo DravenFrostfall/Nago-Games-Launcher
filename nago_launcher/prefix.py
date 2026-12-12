@@ -902,6 +902,15 @@ def parse_dll_overrides(value: str) -> tuple:
     return names, problems
 
 
+def no_xalia(env: dict) -> None:
+    """Keep Proton's Xalia (the gamepad helper for Windows dialogs, made for
+    the Steam Deck) off NAGO's tool runs: Winecfg, Winetricks, Run in Prefix
+    and installers. It crashed on winecfg's list boxes and printed a FATAL
+    stack trace each time. Never set for games. A PROTON_USE_XALIA you set
+    yourself wins (Rule 12). Call after your env vars are applied."""
+    env.setdefault("PROTON_USE_XALIA", "0")
+
+
 def no_wine_menu_entries(env: dict) -> None:
     """Stop Wine adding entries to your Linux app menu.
 

@@ -46,7 +46,7 @@ from .prefix import (
     derive_prefix_path, find_proxy_dlls, find_umu_run, game_bin_folders,
     get_prefixes_root, host_locale_available, is_wine_prefix,
     mangohud_add_no_display, mangohud_fps_cycle, mangohud_uncapped_config,
-    merge_mangohud_fps_limit, nago_fps_cycle, name_from_path, no_wine_menu_entries,
+    merge_mangohud_fps_limit, nago_fps_cycle, name_from_path, no_wine_menu_entries, no_xalia,
     parse_dll_overrides,
     PREFIX_ID_SEP, prepare_prefix_for_run, resolve_prefix, slugify,
 )
@@ -7131,6 +7131,7 @@ class GameDialog(_NAGODialog):
                 # tool at a prefix NAGO isn't tracking. See apply_user_env().
                 apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
             no_wine_menu_entries(env)
+            no_xalia(env)
             return env, _sw["wine"], ""
 
         umu_bin = find_umu_run()
@@ -7174,6 +7175,7 @@ class GameDialog(_NAGODialog):
             # send winetricks/winecfg at a different prefix than NAGO tracks.
             apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
         no_wine_menu_entries(env)
+        no_xalia(env)
 
         return env, umu_bin, ""
 
@@ -7291,6 +7293,14 @@ class GameDialog(_NAGODialog):
         self._winecfg_spinner = _ButtonSpinner(self._winecfg_btn)
         self._winecfg_spinner.start()
 
+        # Its output goes to Logs › Proton next to Winetricks, between a
+        # banner and a closing line. Not read, it fell through to the
+        # Terminal tab as unlabelled umu/Proton chatter.
+        _ts = _fmt_stamp(datetime.datetime.now())
+        for _hl in ["=" * 64, f"WINECFG  {_ts}", "=" * 64]:
+            _NAGOLog.winetricks(_hl)
+            _winetricks_bridge.line_ready.emit(_hl)
+
         class _WinecfgWorker(_NAGOThread):
             done = pyqtSignal(str)   # error string, "" on success
 
@@ -7301,7 +7311,14 @@ class GameDialog(_NAGODialog):
 
             def run(self):
                 try:
-                    proc = subprocess.Popen([self._umu_bin, "winecfg"], env=self._env)
+                    proc = subprocess.Popen(
+                        [self._umu_bin, "winecfg"], env=self._env,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, errors="replace")
+                    for line in proc.stdout:
+                        stripped = line.rstrip()
+                        _NAGOLog.winetricks(stripped)
+                        _winetricks_bridge.line_ready.emit(stripped)
                     proc.wait()
                     self.done.emit("")
                 except Exception as e:
@@ -7310,6 +7327,9 @@ class GameDialog(_NAGODialog):
         worker = _WinecfgWorker(umu_bin, env)
 
         def _on_done(err: str):
+            _footer = "--- winecfg closed ---" if not err else f"--- winecfg failed: {err} ---"
+            _NAGOLog.winetricks(_footer)
+            _winetricks_bridge.line_ready.emit(_footer)
             try:
                 self._winecfg_spinner.stop()
                 self._winecfg_btn.setEnabled(True)
@@ -7593,6 +7613,7 @@ class GameDialog(_NAGODialog):
             # prefix NAGO pinned, not one a stray env var redirects it to.
             apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
         no_wine_menu_entries(env)
+        no_xalia(env)
 
         # ── Installer options ─────────────────────────────────────────────────
         _inst_jp    = (self._inst_jp_locale_cb is not None and
