@@ -56,7 +56,7 @@ from .saves_ui import (
 from .proton import proton_directory, resolve_proton_value
 from .processes import (
     _any_pid_alive, _count_wineprefix_processes, _DX_APIS, _DX_DDRAW_SETTLED,
-    _dx_game_pid, _DX_RULES, _DX_SCAN_AT, _dx_scan_maps, _dx_verdict,
+    _DX_RULES, _DX_SCAN_AT, _dx_scan_maps,
     _kill_steam_appid_processes,
     _kill_wineserver_for_prefix, _kill_wineserver_for_prefix_async,
     _nago_entries_running_in_prefix, _prefix_run_env, _prefix_run_exit_status,
@@ -95,8 +95,8 @@ class LibraryPage(QWidget):
     game_launched  = pyqtSignal(str)   # emitted after a game process starts, carries log path
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
     running_changed = pyqtSignal()     # the set from running_ids() changed (sidebar dots)
-    # Graphics API hint: a scan thread's final answer (gid, dx_seen, dx_key).
-    _dx_result     = pyqtSignal(int, str, str)
+    # Graphics API hint: a scan thread's final answer (gid, watch).
+    _dx_result     = pyqtSignal(int, object)
     prefixes_changed = pyqtSignal()
     view_count = pyqtSignal(int)      # entries in this view, search ignored (-1 = loading)
     history_changed  = pyqtSignal()    # a game moved to History from here
@@ -194,11 +194,11 @@ class LibraryPage(QWidget):
         self._session_credited: dict[int, int] = {}
         self._pt_checkpoint_at = time.monotonic()
         # Graphics API hint: gid -> scan state while a running game is being
-        # checked (see _dx_arm). Empty for games whose answer is cached.
+        # checked (see _dx_arm).
         self._dx_watch: dict[int, dict] = {}
         self._umu_started.connect(_umu_mark, Qt.ConnectionType.QueuedConnection)
         self._timing_result.connect(self._store_timing)
-        self._dx_result.connect(self._dx_store)
+        self._dx_result.connect(self._dx_complete)
         # Duplicate-name check (case_clash.py): one per launch, off the UI
         # thread. The token drops a result that lands after a newer launch.
         self._clash_result.connect(self._clash_store)
@@ -1731,8 +1731,8 @@ class LibraryPage(QWidget):
                 r"[\\/]", (game.get("exe_path") or "").strip())[-1].lower().encode()
             self._dx_watch[game["id"]] = {
                 "steam": gt == "steam", "root": root, "exe": _exe,
-                "t0": time.monotonic(), "next": 0, "acc": {}, "scans": 0,
-                "last": "", "busy": False, "exited": False}
+                "t0": time.monotonic(), "next": 0, "sample": None,
+                "busy": False, "exited": False}
         except Exception as e:
             _NAGOLog.session(f"[warn] dx watch failed for game {game.get('id')}: {e}")
 
@@ -1754,60 +1754,36 @@ class LibraryPage(QWidget):
         try:
             pids = (_steam_app_pids(w["root"]) if w["steam"]
                     else _proc_tree_pids(int(w["root"])))
-            acc = w["acc"]
-            alive = _dx_scan_maps(pids, acc)
-            w["scans"] += 1
-            # This check's answer, from the processes alive now. It replaces
-            # the earlier one when it judged the same program (the game, or
-            # the game restarted on a renderer switch) or a bigger process
-            # (the game, after an early check caught its launcher). A smaller,
-            # different program — the launcher left behind after the game
-            # closed — doesn't get to overwrite the game's answer.
-            exe = w.get("exe", b"")
-            verdict = _dx_verdict(acc, alive, exe) if alive else ""
-            if verdict:
-                pid = _dx_game_pid(acc, alive, exe)
-                pick = (acc.get(("exe", pid), b""), acc.get(("rss", pid), 0))
-                prev = w.get("pick")
-                # The entry's own exe always wins (an early check may have
-                # caught the launcher before the game was up), and once seen,
-                # nothing else replaces it — not a bigger launcher left open
-                # after the game closed.
-                if exe and pick[0] == exe:
-                    _take = True
-                elif prev is not None and exe and prev[0] == exe:
-                    _take = False
-                else:
-                    _take = prev is None or pick[0] == prev[0] or pick[1] >= prev[1]
-                if _take:
-                    w["last"], w["pick"] = verdict, pick
+            w["sample"] = _dx_scan_maps(pids, w["exe"], w["sample"])
         except Exception as e:
             _NAGOLog.session(f"[warn] dx scan failed for game {gid}: {e}")
         finally:
             w["busy"] = False
-        # Last check done, or the game exited while this one ran.
         if last or w["exited"]:
             try:
-                self._dx_result.emit(gid, w["last"], _DX_RULES)
+                self._dx_result.emit(gid, w)
             except RuntimeError:
                 pass        # page gone (app quitting)
 
     def _dx_finish(self, gid: int) -> None:
-        """Game exited: store what the checks so far saw. A game closed before
-        the first check stores nothing."""
+        """Save on exit, waiting for any pending scan to deliver its result."""
         w = self._dx_watch.get(gid)
-        if w is None:
+        if w is not None:
+            w["exited"] = True
+            if not w["busy"]:
+                self._dx_complete(gid, w)
+
+    def _dx_complete(self, gid: int, w: dict) -> None:
+        # A queued result can arrive after removal, exit or a quick relaunch.
+        if self._dx_watch.get(gid) is not w:
             return
-        w["exited"] = True
-        if w["busy"]:
-            return          # the running check stores the answer when done
-        self._dx_watch.pop(gid, None)
-        self._dx_store(gid, w["last"], _DX_RULES)
+        self._dx_watch.pop(gid)
+        if w["sample"]:
+            self._dx_store(gid, w["sample"].api, _DX_RULES)
 
     def _dx_store(self, gid: int, session: str, key: str) -> None:
         """Append this session's API(s) to the game's list and make them its
         last used. Nothing seen this session: the stored answer stands."""
-        self._dx_watch.pop(gid, None)
         now = [k for k in (session or "").split(",") if k]
         if not now:
             return

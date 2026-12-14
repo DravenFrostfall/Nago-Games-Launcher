@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
@@ -14,7 +15,7 @@ from PyQt6.QtWidgets import QApplication
 from .common import _fmt_stamp, XDG_DATA
 from .logs import _NAGOLog, _prefix_run_bridge
 from .gog import SYSTEM_WINE_SENTINEL
-from .prefix import find_umu_run
+from .prefix import MANGOHUD_LAUNCHER_BLACKLIST, find_umu_run
 from .tools import build_umu_env
 from .proton import find_system_wine, umu_proton_arg
 
@@ -149,8 +150,7 @@ def _any_pid_alive(pids) -> bool:
 # DX8 (DXVK's d3d8 runs on its d3d9) / DX9 / DirectX 1–7 (ddraw.dll: DirectDraw
 # and Direct3D 3–7, which Wine and D7VK implement inside it), first match. No
 # D3D threads → OpenGL (opengl32.dll without wined3d.dll, which loads it for
-# its GL backend) or Vulkan (vulkan-1.dll without d3d12.dll — vkd3d-proton
-# loads vulkan-1, DXVK loads winevulkan). Both loaded → "OpenGL or Vulkan":
+# its GL backend) or Vulkan (vulkan-1.dll). Both loaded → "OpenGL or Vulkan":
 # games with both renderers often load both whichever one draws, and neither
 # names a thread, so it isn't guessed. Failing those, the loaded-files-only
 # legacy rules, which also cover Wine builds older than 10 (no thread names):
@@ -185,17 +185,11 @@ _DX_APIS = (("dx12", "DirectX 12"), ("dx11", "DirectX 11"), ("dx10", "DirectX 10
             ("gl", "OpenGL"), ("vk", "Vulkan"), ("glvk", "OpenGL or Vulkan"))
 # Answers that say which of 2D / Direct3D a DirectDraw game is.
 _DX_DDRAW_SETTLED = frozenset(("d3d7", "dd2d"))
-# Seconds after the game is up. Every launch is checked: the first check is
-# early so a short session still counts, the later ones catch a game that
-# restarts itself on a renderer switch. Each check judges the processes alive
-# at that moment and the LAST one that saw a graphics API is the session's
-# answer — an early check that caught a launcher bigger than the still-loading
-# game is overruled by the next. The answer is appended to the game's list
-# (dx_seen) and becomes its "last used" (dx_last).
-_DX_SCAN_AT = (30.0, 90.0, 300.0, 600.0)
+# Bounded background checks for short sessions, launcher handoffs and restarts.
+_DX_SCAN_AT = (10.0, 30.0, 90.0, 300.0, 600.0)
 # Stored in dx_key: bumped when the rules change, so a list the old rules
 # built is started over instead of appended to.
-_DX_RULES = "r2"
+_DX_RULES = "r3"
 
 def _proc_tree_pids(root_pid: int, proc_root: str = "/proc") -> set:
     """root_pid, its descendants, and everything still in its session.
@@ -253,131 +247,141 @@ def _steam_app_pids(appid: str, proc_root: str = "/proc") -> set:
     return found
 
 
-def _dx_scan_maps(pids, acc: dict, proc_root: str = "/proc") -> set:
-    """Add each process's graphics DLL basenames, and markers for the
-    renderer threads it runs (_DX_THREADS), to acc[pid]. Threads are only
-    read for processes that map a graphics DLL. Returns those processes —
-    the ones alive with a graphics DLL in this check."""
-    alive = set()
+# Reuse store process names without relying on MangoHud being enabled or installed.
+# Launcher.exe is also a legitimate game name. Only exclude it by path.
+_DX_HELPERS = (frozenset(name.lower().encode() for name in MANGOHUD_LAUNCHER_BLACKLIST)
+               - {b"launcher.exe"}) | {
+    b"socialclubhelper.exe", b"uplay.exe", b"uplaywebcore.exe", b"eadesktop.exe",
+    b"ealauncher.exe", b"epicgameslauncher.exe", b"epicwebhelper.exe",
+    b"galaxyclient.exe", b"steamwebhelper.exe", b"gameoverlayui.exe",
+    b"explorer.exe", b"winedevice.exe", b"services.exe", b"wineboot.exe",
+}
+_DX_WEB_TYPES = {b"--type=" + kind for kind in
+                 (b"gpu-process", b"renderer", b"utility", b"zygote", b"broker",
+                  b"crashpad-handler", b"ppapi", b"plugin")}
+
+
+def _dx_program(cmd: bytes) -> bytes:
+    """Identify the Windows program, including Wine invocations with a loader argv[0]."""
+    args = cmd.rstrip(b"\0").split(b"\0")
+    if any(arg in _DX_WEB_TYPES for arg in args[1:]):
+        return b""
+    path = args[0].strip(b'"').replace(b"\\", b"/").lower()
+    if path.rsplit(b"/", 1)[-1] in (b"wine", b"wine64", b"wine-preloader", b"wine64-preloader"):
+        if len(args) < 2:
+            return b""
+        path = args[1].strip(b'"').replace(b"\\", b"/").lower()
+    name = path.rsplit(b"/", 1)[-1]
+    if name in _DX_HELPERS or path.endswith(b"rockstar games/launcher/launcher.exe"):
+        return b""
+    return name.decode("utf-8", "replace").lower().encode()
+
+
+@dataclass(frozen=True)
+class _DxSample:
+    name: bytes
+    rss: int
+    api: str
+
+    @property
+    def launcher(self) -> bool:
+        return self.name.endswith(b"launcher.exe")
+
+    def rank(self, exe: bytes):
+        # A generic launcher may stay open after starting a smaller game.
+        return (not self.launcher, self.name == exe, self.rss)
+
+
+def _dx_scan_maps(pids, exe: bytes, previous=None, proc_root: str = "/proc"):
+    """Keep one game's latest reading. Never combine DLLs or threads across scans."""
+    candidates = []
     for pid in pids:
+        base = f"{proc_root}/{pid}"
         try:
-            with open(f"{proc_root}/{pid}/maps", "rb") as f:
+            with open(f"{base}/cmdline", "rb") as f:
+                name = _dx_program(f.read())
+            if not name:
+                continue
+            with open(f"{base}/maps", "rb") as f:
                 data = f.read().lower()
         except OSError:
             continue
         hits = {m.group(1) for m in _DX_SCAN_RE.finditer(data)}
         if not hits:
             continue
-        alive.add(pid)
-        # Chromium / CEF / Electron helpers (launchers, overlays, store
-        # pages) all run with --type=gpu-process / renderer / utility and
-        # draw with D3D11 or OpenGL of their own — never the game's API.
         try:
-            with open(f"{proc_root}/{pid}/cmdline", "rb") as f:
-                cmd = f.read()
-            if b"--type=" in cmd:
-                hits.add(b"@helper")
-            # Program name (Windows or Linux path), to tell the game
-            # restarting itself from the launcher it leaves behind.
-            acc[("exe", pid)] = re.split(rb"[\\/]", cmd.split(b"\x00", 1)[0])[-1].decode(
-                "utf-8", "replace").lower().encode()
-        except OSError:
-            pass
-        # Resident size NOW, to tell the game (gigabytes) from a launcher or
-        # wine service that also maps a graphics DLL.
-        try:
-            with open(f"{proc_root}/{pid}/statm", "rb") as f:
-                acc[("rss", pid)] = int(f.read().split()[1])
+            with open(f"{base}/statm", "rb") as f:
+                rss = int(f.read().split()[1])
         except (OSError, ValueError, IndexError):
-            pass
+            rss = 0
         if b"ddraw_" in hits or (b"ddraw" in hits and len(
                 set(_DX_DDRAW_PATH_RE.findall(data))) >= 2):
             hits.add(b"@d7vk")
+        candidates.append((_DxSample(name, rss, ""), base, hits))
+
+    if not candidates:
+        return previous
+    best, base, hits = max(candidates, key=lambda item: item[0].rank(exe))
+    # Once the handoff is visible, the launcher's tentative result is invalid
+    # even if the new game has not yet started a recognizable renderer.
+    if previous and previous.launcher and not best.launcher:
+        previous = None
+    if sum(s.rank(exe) == best.rank(exe) for s, _, _ in candidates) > 1:
+        return previous
+    # A restart or in-process renderer switch can reduce the game's RSS.
+    if previous and best.name != previous.name and best.rank(exe) <= previous.rank(exe):
+        return previous
+
+    # Large games can have hundreds of threads. Only inspect the selected process.
+    try:
+        tids = os.listdir(f"{base}/task")
+    except OSError:
+        return previous
+    readable = False
+    for tid in tids:
         try:
-            tids = os.listdir(f"{proc_root}/{pid}/task")
+            with open(f"{base}/task/{tid}/comm", "rb") as f:
+                comm = f.read().lower()
         except OSError:
-            tids = ()
-        for tid in tids:
-            try:
-                with open(f"{proc_root}/{pid}/task/{tid}/comm", "rb") as f:
-                    comm = f.read()
-            except OSError:
-                continue
-            for prefix, mark in _DX_THREADS:
-                if comm.startswith(prefix):
-                    hits.add(mark)
-        acc.setdefault(pid, set()).update(hits)
-    return alive
+            continue
+        readable = True
+        for prefix, mark in _DX_THREADS:
+            if comm.startswith(prefix):
+                hits.add(mark)
+        if b"@vkd3d" in hits:
+            break  # Highest priority even when a video player also uses DXVK.
+    api = _dx_verdict(hits) if readable else ""
+    return _DxSample(best.name, best.rss, api) if api else previous
 
 
-def _dx_game_pid(acc: dict, alive=None, exe: bytes = b""):
-    """The game's process, of the non-helper processes (limited to `alive`
-    when given) that map a graphics DLL. By name first: the one running the
-    entry's own exe (`exe`, lowercase basename) — the biggest, if several.
-    Otherwise the biggest by resident memory, which also covers Steam (no
-    exe in NAGO) and entries whose exe is a launcher that hands off and
-    exits. None when nothing has a size."""
-    cand = [p for p, d in acc.items() if isinstance(p, int) and b"@helper" not in d
-            and (alive is None or p in alive)]
-    sizes = {p: acc.get(("rss", p), 0) for p in cand}
-    if exe:
-        named = [p for p in cand if acc.get(("exe", p)) == exe]
-        if named:
-            return max(named, key=lambda p: sizes[p])
-    if not cand or not any(sizes.values()):
-        return None
-    return max(cand, key=lambda p: sizes[p])
-
-
-def _dx_verdict(acc: dict, alive=None, exe: bytes = b"") -> str:
-    """Comma list of the APIs seen (stored keys, display order), or ''.
-
-    Read from the game's own process only: helpers (@helper) are skipped and,
-    of the rest, the biggest by resident memory is the game. Every process
-    in the tree used to count, so a launcher's Chromium pages put
-    "DirectX 11 | DirectX 10 | OpenGL" on a Vulkan / DirectX 12 game.
-    alive: limit to these processes (the ones the latest check saw), so a
-    process that already exited — the old renderer of a game that restarted
-    itself — can't decide it. exe: the entry's exe name (_dx_game_pid)."""
-    seen = set()
-    cand = {p: d for p, d in acc.items() if isinstance(p, int) and b"@helper" not in d
-            and (alive is None or p in alive)}
-    game = _dx_game_pid(acc, alive, exe)
-    if game is not None:
-        cand = {game: cand[game]}
-    for d in cand.values():
-        if b"@vkd3d" in d:
-            seen.add("dx12")
-        elif b"@d7vk" in d and b"d3d8" not in d:
-            # D7VK in this process (its idle D3D9 interface maps d3d9.dll
-            # even for 2D, so the generic rules below would say DX9).
-            seen.add("d3d7" if b"@dxvk" in d else "dd2d")
-        elif b"@dxvk" in d or b"@wined3d" in d:
-            # D3D11 first: D3D11 games often map the D3D10 DLLs as well.
-            if b"d3d11" in d:
-                seen.add("dx11")
-            elif b"d3d10" in d or b"d3d10_1" in d or b"d3d10core" in d:
-                seen.add("dx10")
-            elif b"d3d8" in d:
-                seen.add("dx8")
-            elif b"d3d9" in d:
-                seen.add("dx9")
-            elif b"ddraw" in d:
-                seen.add("dx7")
-        # Vulkan even with d3d12.dll mapped: a game that offers both
-        # renderers (RDR2) loads both; DirectX 12 is the vkd3d branch above,
-        # decided by vkd3d's threads actually running.
-        elif ((b"opengl32" in d and b"wined3d" not in d) or b"vulkan-1" in d):
-            _gl = b"opengl32" in d and b"wined3d" not in d
-            _vk = b"vulkan-1" in d
-            seen.add("glvk" if (_gl and _vk) else "gl" if _gl else "vk")
-        elif b"d3d8" in d:
-            seen.add("dx8")
-        elif b"ddraw" in d and not (d & _DX_MODERN):
-            seen.add("dx7")
-    if "glvk" in seen and (seen & {"gl", "vk"}):
-        seen.discard("glvk")        # another process settled it
-    return ",".join(k for k, _n in _DX_APIS if k in seen)
+def _dx_verdict(d: set) -> str:
+    """Infer the frontend API of one process. Vulkan can also be the D3D backend."""
+    if b"@vkd3d" in d:
+        return "dx12"
+    if b"@d7vk" in d and b"d3d8" not in d:
+        # D7VK maps d3d9 even for 2D. Only a 3D device starts DXVK threads.
+        return "d3d7" if b"@dxvk" in d else "dd2d"
+    if b"@dxvk" in d or b"@wined3d" in d:
+        if b"d3d11" in d:
+            return "dx11"
+        if d & {b"d3d10", b"d3d10_1", b"d3d10core"}:
+            return "dx10"
+        if b"d3d8" in d:
+            return "dx8"
+        if b"d3d9" in d:
+            return "dx9"
+        return "dx7" if b"ddraw" in d else ""
+    # RDR2 can load d3d12.dll even when running Vulkan.
+    gl = b"opengl32" in d and b"wined3d" not in d
+    if b"vulkan-1" in d:
+        return "glvk" if gl else "vk"
+    if gl:
+        return "gl"
+    if b"d3d8" in d:
+        return "dx8"
+    if b"ddraw" in d and not (d & _DX_MODERN):
+        return "dx7"
+    return ""
 
 
 def _kill_steam_appid_processes(appid: str) -> int:

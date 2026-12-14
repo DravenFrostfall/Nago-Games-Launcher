@@ -22,6 +22,7 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 14 Dec 2026 | Pruned dated comments and retained compatibility notes. Revised 71 tooltips and checked their Qt layouts in light and dark themes at 100% and 150% scaling. All 87 regression tests passed at both scales. |
 | 14 Dec 2026 | Centralized JSON settings and atomic updates, including umu timestamps. Added eight tests. All 95 passed at both scales, 32 offscreen views matched and the startup smoke benchmark completed with and without artwork. |
 | 14 Dec 2026 | Completed Phase 2 with 13 more tests, including a System Wine regression for disabled controls. All 108 tests passed at both scales. Compared 2,560 Steam launch lines and 32 offscreen views with the pre-step code. All matched. |
+| 14 Dec 2026 | Updated graphics API detection before Phase 3. Added [nine tests](tests/isolated/cases_graphics.py) for launcher handoffs, renderer changes and session history. Check Rockstar and Ubisoft games on real hardware. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 

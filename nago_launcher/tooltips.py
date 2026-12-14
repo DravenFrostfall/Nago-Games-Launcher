@@ -642,8 +642,8 @@ def dll_hint_bad(group: str) -> str:
 
 ADD_OVERRIDES = ("Add these DLLs to `WINEDLLOVERRIDES`. The `n,b` setting tells Wine to try "
                  "the game’s copy first and fall back to its own.")
-GAME_USES = ("These graphics APIs were detected while you played. Highlighted ones were "
-             "active during the last session.")
+GAME_USES = ("NAGO estimates which graphics API the game uses from its running processes. "
+             "The highlight shows the most recent result.")
 GAME_USES_DX7 = ("2D DirectDraw, or Direct3D 3 to 7.\n\n"
                  "Run the game once with Legacy DirectX on to find out which.")
 GAME_USES_DD2D = "Legacy DirectX doesn't help 2D games."
