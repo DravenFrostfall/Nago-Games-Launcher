@@ -37,7 +37,7 @@ from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothS
 from .prefix import (
     _norm_prefix_path, _set_pdeathsig_sigterm, _trash_or_delete_path,
     apply_user_env, derive_prefix_path, find_prefix_references, find_umu_run,
-    no_wine_menu_entries,
+    no_wine_menu_entries, no_xalia,
     prepare_prefix_for_run, resolve_prefix, slugify,
 )
 from .optiscaler import optiscaler_forget_game, optiscaler_sweep_stale
@@ -60,7 +60,8 @@ from .processes import (
     _steam_running_pid_map,
 )
 from .wine_reg import (
-    _prefix_service_images, _restore_tool_dpi, _SVC_GRACE_S, _SVC_KILL_AFTER_S,
+    _prefix_run_scale, _prefix_service_images, _restore_tool_dpi,
+    _SVC_GRACE_S, _SVC_KILL_AFTER_S,
     _wine_procs_by_prefix,
 )
 from .run_in_prefix import _fire_steam_exit_post_cmd_async, _RunInPrefixWorker
@@ -82,6 +83,9 @@ from . import theme  # live settings: read as theme.NAME so changes are seen
 # ── Library Page ───────────────────────────────────────────────────────────────
 class LibraryPage(QWidget):
     status_message = pyqtSignal(str)
+    status_warning = pyqtSignal(str)   # same bar, in amber: something to fix
+    launch_notes_changed = pyqtSignal()   # the Game log's head gained lines
+    _clash_result  = pyqtSignal(int, str, object)   # (token, game name, (root, result))
     game_launched  = pyqtSignal(str)   # emitted after a game process starts, carries log path
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
     running_changed = pyqtSignal()     # the set from running_ids() changed (sidebar dots)
@@ -190,6 +194,10 @@ class LibraryPage(QWidget):
         # gid -> monotonic time Play was pressed (see _launch_timing).
         self._launch_t0: dict = {}
         self._dx_result.connect(self._dx_store)
+        # Duplicate-name check (case_clash.py): one per launch, off the UI
+        # thread. The token drops a result that lands after a newer launch.
+        self._clash_token = 0
+        self._clash_result.connect(self._clash_store)
         # Maps game_id -> upscaler subprocess.Popen (killed when game exits).
         self._upscale_procs: dict[int, object] = {}
         self._upscaler_worker = None   # _UpscalerLaunchWorker, if one is running
@@ -896,6 +904,46 @@ class LibraryPage(QWidget):
                 return None
         return notes
 
+    def _clash_check(self, game: dict):
+        """Look for names in the game's folder that differ only by case —
+        BepInEx next to BepinEx. Windows sees one, Wine uses one and ignores
+        the other. Background thread; read-only; never delays the launch."""
+        from .case_clash import find_clashes, game_root
+        root = game_root(game.get("exe_path", ""))
+        if root is None:
+            return
+        self._clash_token += 1
+        token, name = self._clash_token, game.get("name", "Game")
+
+        def _run():
+            try:
+                res = find_clashes(root)
+            except Exception as e:      # never let a check break a launch
+                res = {"error": str(e)}
+            try:
+                self._clash_result.emit(token, name, (root, res))
+            except RuntimeError:
+                pass                    # page gone (app quitting)
+        threading.Thread(target=_run, name="nago-case-check", daemon=True).start()
+
+    def _clash_store(self, token: int, name: str, payload):
+        if token != self._clash_token:
+            return                      # a newer launch has its own record
+        from .case_clash import log_lines, status_line
+        root, res = payload
+        if "error" in res:
+            _NAGOLog.launch(f"name check     failed: {res['error']}")
+            self.launch_notes_changed.emit()
+            return
+        n = len(res["pairs"])
+        _NAGOLog.launch(f"name check     {res['entries']:,} names in {res['secs']:.2f} s"
+                        f" — {n or 'no'} duplicate{'' if n == 1 else 's'}"
+                        f"{' (partial)' if res['partial'] else ''}")
+        if n:
+            _NAGOLog.set_dupes(n, log_lines(root, res))
+            self.status_warning.emit(status_line(name, res))
+        self.launch_notes_changed.emit()
+
     def _launch_game_phase2(self, prep: dict):
         """Phase 2 of 2, on the main thread: build the command and env
         (launch_build.py), start the game and register it. Whatever way this
@@ -957,6 +1005,8 @@ class LibraryPage(QWidget):
             # search for a game that never started would run 90 s for nothing.
             self._ensure_poll_running()
             self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
+            if plan.gtype not in ("native", "steam"):
+                self._clash_check(game)
             for _step in (lambda: self._start_upscaler(plan),
                           self._notify_running,
                           lambda: self.game_launched.emit(str(log_path)),
@@ -3280,10 +3330,18 @@ class LibraryPage(QWidget):
                     f"Ignored {len(_blocked)} reserved env var(s): {', '.join(_blocked)}"
                 )
         no_wine_menu_entries(env)
+        no_xalia(env)
+        # Settings › Wine & Proton scaling rule, for this run only (see
+        # wine_reg._prefix_run_scale). Games pass their exe so picking the
+        # game itself is never scaled; a Utility's own exe is fair game.
+        _dpi_gen, _worker_dpi, _dpi_note = _prefix_run_scale(
+            pfx, exe_path, "" if game.get("is_tool") else (game.get("exe_path") or ""),
+            _busy_with, native_wine=_runner["native_wine"])
 
         cwd = str(Path(exe_path).parent)
         worker = _RunInPrefixWorker(umu_bin, exe_path, env, cwd,
-                                    native_wine=_runner["native_wine"])
+                                    native_wine=_runner["native_wine"],
+                                    pre_dpi=_worker_dpi, pfx=pfx)
         exe_name = Path(exe_path).name
         card = self._cards.get(gid)
 
@@ -3291,6 +3349,13 @@ class LibraryPage(QWidget):
             self._prefix_run_workers.pop(gid, None)
             if card is not None:
                 card.set_prefix_running(False)
+            if _dpi_gen is not None:
+                # Off the UI thread: waits for the prefix to go idle first.
+                threading.Thread(
+                    target=_restore_tool_dpi,
+                    args=(umu_bin, env, "", pfx, _dpi_gen),
+                    kwargs={"log_fn": _NAGOLog.prefix_run},
+                    daemon=True).start()
 
         def _on_done():
             _clear_running()
@@ -3325,6 +3390,10 @@ class LibraryPage(QWidget):
         _NAGOLog.launch(f"[run-in-prefix] {exe_name} → prefix={pfx}  proton={proton_arg}  runner={umu_bin}  game_id={gid}")
         _prefix_run_log_header(gname, exe_path, pfx, proton_arg, umu_bin, raw_env,
                                 share_paths=env.get("STEAM_COMPAT_LIBRARY_PATHS", ""))
+        if _dpi_note:
+            # Under the header, in Logs › Run in Prefix — where the dialog's
+            # run and the worker put their Scale lines too.
+            _NAGOLog.prefix_run(f"[run-in-prefix] {_dpi_note}")
 
     def _stop_prefix_run(self, game: dict):
         """Right-click 'Stop Run in Prefix' — force-terminate the worker

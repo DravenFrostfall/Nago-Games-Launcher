@@ -50,7 +50,11 @@ from .tools import (
     _per_game_shader_cache_on, _UMU_CHECK_EVERY_S, _umu_mark, _umu_since,
     build_umu_env,
 )
-from .wine_reg import _apply_tool_dpi_direct, _dpi_claim
+from .wine_reg import (
+    _apply_tool_dpi_direct, _dpi_claim, _prefix_busy, _scale_dpi, _scale_skip_reason,
+    _standin_font, _user_reg_path, _wine_path, _write_dpi_reg_file, _FONT_FILES,
+)
+from .assets import _nago_asset
 
 
 class LaunchAbort(Exception):
@@ -431,42 +435,58 @@ def _windows_command(host, plan: LaunchPlan) -> None:
 
 
 def _tool_dpi(plan: LaunchPlan) -> None:
-    """Tool UI Scale: LogPixels (both keys) for the run, put back on exit.
+    """Utility scaling: the global rule (Settings › Wine & Proton) — LogPixels
+    (both keys) for the run, put back on exit. Utilities only: games never
+    reach the write below. Skipped for Off/100%, winecfg, and a prefix with
+    its own DPI set in winecfg.
 
-    Idle prefix with a user.reg: written straight into the file. Otherwise a
-    `reg add` chain runs inside the child command (never synchronously here,
-    which would freeze the UI). System Wine also needs the AppCompatFlags
-    HIGHDPIAWARE flag to stretch a DPI-unaware app, and a fresh wineserver
-    (`wineserver -k`) so the tool doesn't join the warm session from the
-    `reg add` and miss the new DPI. Proton's Wine does both by itself."""
+    Idle prefix with a user.reg: written straight into the file. A busy one
+    is skipped — waiting for it here would freeze the UI, and changing it
+    under whatever runs there is what the rule avoids. Brand-new (or a
+    Steam/Heroic prefix with two registries): one `reg import` runs inside
+    the child command, before the tool. System Wine also needs the
+    AppCompatFlags HIGHDPIAWARE flag (in the same .reg file) to stretch a
+    DPI-unaware app, and a fresh wineserver (`wineserver -k`) so the tool
+    doesn't join the warm session from the import and miss the new DPI.
+    Proton's Wine does both by itself."""
     game = plan.game
-    dpi = int(game.get("tool_dpi", 0) or 0)
-    plan.tool_dpi_wrapped = bool(game.get("is_tool")) and dpi > 0
-    if not plan.tool_dpi_wrapped:
+    if not game.get("is_tool"):
         return
     pfx = plan.pfx
+    dpi = _scale_dpi()
+    _why = _scale_skip_reason(pfx, dpi, game.get("exe_path", ""))
+    _reg_file = _user_reg_path(pfx) if pfx else None
+    _has_reg = _reg_file is not None and _reg_file.is_file()
+    if not _why and _has_reg and _prefix_busy(pfx):
+        _why = "prefix in use — runs at its current size"
+    if _why:
+        _NAGOLog.launch(f"tool DPI       skipped — {_why}")
+        return
+    plan.tool_dpi_wrapped = True
     plan.win_exe_path = (_win_path_for_wine(game.get("exe_path", ""))
                          if plan.wine_native else "")
     # Claim first: it records the values in place, which the exit restore
     # (or an aborted launch) puts back.
-    plan.dpi_gen = _dpi_claim(pfx, plan.win_exe_path)
-    direct = _apply_tool_dpi_direct(pfx, dpi, plan.win_exe_path)
+    font = _standin_font(pfx, plan.wine_native)
+    plan.dpi_gen = _dpi_claim(pfx, plan.win_exe_path, dpi=dpi, font=font)
+    direct = _apply_tool_dpi_direct(pfx, dpi, plan.win_exe_path, font=font)
     how = {"written": "written to user.reg",
            "unchanged": "already set in user.reg"}.get(
-        direct, "via reg add chain (prefix busy or no user.reg yet)")
+        direct, "via one reg import before the tool (new prefix)")
     if not direct:
-        reg = plan.reg_bin
-        cmds = [shlex.join([reg, "reg", "add", key, "/v", "LogPixels", "/t", "REG_DWORD",
-                            "/d", str(dpi), "/f"]) + " >/dev/null 2>&1"
-                for key in (r"HKEY_CURRENT_USER\Control Panel\Desktop",
-                            r"HKEY_CURRENT_USER\Software\Wine\Fonts")]
-        if plan.win_exe_path:
-            cmds.append(shlex.join(
-                [reg, "reg", "add",
-                 r"HKEY_CURRENT_USER\Software\Microsoft\Windows NT"
-                 r"\CurrentVersion\AppCompatFlags\Layers",
-                 "/v", plan.win_exe_path, "/t", "REG_SZ",
-                 "/d", "~ HIGHDPIAWARE", "/f"]) + " >/dev/null 2>&1")
+        _rf = _write_dpi_reg_file(dpi, plan.win_exe_path, font)
+        if _rf is None:
+            _NAGOLog.launch("tool DPI       skipped — couldn't write the .reg file")
+            return
+        cmds = [shlex.join([plan.reg_bin, "reg", "import", _wine_path(_rf)]) + " >/dev/null 2>&1",
+                shlex.join(["rm", "-f", str(_rf)])]
+        # Inter backup for the stand-ins (no Arial expected), once the
+        # import has built the prefix.
+        if font == "Inter":
+            _fd = Path(pfx) / "drive_c" / "windows" / "Fonts"
+            for _src, _dst in _FONT_FILES:
+                cmds.append(shlex.join(["cp", "-n", str(_nago_asset("assets", _src)),
+                                        str(_fd / _dst)]) + " 2>/dev/null")
         if plan.wine_native:
             wsrv = shutil.which("wineserver")
             if wsrv:
@@ -480,7 +500,7 @@ def _tool_dpi(plan: LaunchPlan) -> None:
                 f"{game.get('exe_path', '?')!r})")
     else:
         flag = "HIGHDPIAWARE=n/a (Proton runtime)"
-    _NAGOLog.launch(f"tool DPI       LogPixels={dpi}  {flag}  {how}  (restored on exit)")
+    _NAGOLog.launch(f"tool DPI       LogPixels={dpi}  text: {font}  {flag}  {how}  (restored on exit)")
 
 
 # ── 3. Working folder ─────────────────────────────────────────────────────────
@@ -682,9 +702,15 @@ def _mangohud_env(plan: LaunchPlan) -> None:
         _NAGOLog.launch("mangohud       HUD hidden (FPS cap only — Right Shift+F12 shows it)")
     # Keep the HUD off store launchers that share the game's prefix.
     if plan.gtype in ("proton", "gog"):
-        env["MANGOHUD_CONFIG"] = mangohud_add_launcher_blacklist(
-            env.get("MANGOHUD_CONFIG", ""), game.get("exe_path", ""))
-        _NAGOLog.launch("mangohud       hidden on store launchers (Rockstar, Ubisoft, EA, …)")
+        _cfg, _labels, _dropped = mangohud_add_launcher_blacklist(
+            env.get("MANGOHUD_CONFIG", ""), game.get("exe_path", ""), plan.pfx)
+        if _labels:
+            env["MANGOHUD_CONFIG"] = _cfg
+            _NAGOLog.launch("mangohud       hidden on store launchers in this prefix: "
+                            + ", ".join(_labels))
+        if _dropped:
+            _NAGOLog.launch("mangohud       not hidden on (MangoHud's 255-character limit): "
+                            + ", ".join(_dropped))
 
 
 def _upscaler_env(plan: LaunchPlan) -> None:

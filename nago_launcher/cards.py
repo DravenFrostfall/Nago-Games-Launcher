@@ -1,5 +1,6 @@
 """Library card widgets: GameCard, hover overlay, star rating, category buttons."""
 
+import math
 import subprocess
 
 from PyQt6.QtCore import (
@@ -328,6 +329,68 @@ class _RunDot(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor((app.property("nagoAccent") if app else None) or DEFAULT_ACCENT))
         p.drawEllipse(QRectF(0.5, 0.5, self.SIZE - 1, self.SIZE - 1))
+        p.end()
+
+
+class _PrefixRunPill(QWidget):
+    """Card badge while Run File in Prefix is going: a round dark chip with a
+    Windows 11-style ring (an arc that spins while it stretches and shrinks).
+    No text, so it fits every card size next to the playtime badge. One
+    timer per badge, running only while it's shown."""
+    SIZE = 28      # chip diameter
+    RING = 16      # ring diameter
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self._t = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)          # ~60 fps, two arcs — cheap
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    def start(self):
+        self._t = 0
+        self.show()
+        self.raise_()
+        self._timer.start()
+
+    def stop(self):
+        self._timer.stop()
+        self.hide()
+
+    def _tick(self):
+        self._t += 16
+        self.update()
+
+    def paintEvent(self, _e):
+        app = QApplication.instance()
+        accent = QColor((app.property("nagoAccent") if app else None) or DEFAULT_ACCENT)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        border = QColor(accent)
+        border.setAlpha(115)
+        p.setPen(QPen(border, 1))
+        p.setBrush(QColor(12, 12, 18, 235))
+        p.drawEllipse(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
+        # Head spins at a steady speed; the tail lags and catches up, so the
+        # arc grows to ~260° and shrinks back to ~20° every 1.3 s.
+        phase = (self._t % 1300) / 1300.0
+        sweep = 20 + 240 * (0.5 - 0.5 * math.cos(phase * 2 * math.pi))
+        head = (self._t * 0.36) % 360            # one turn per second
+        o = (self.SIZE - self.RING) / 2
+        ring = QRectF(o, o, self.RING, self.RING)
+        track = QColor(accent)
+        track.setAlpha(45)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(track, 2.6))
+        p.drawEllipse(ring)
+        pen = QPen(accent.lighter(115), 2.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawArc(ring, int(-head * 16), int(sweep * 16))
         p.end()
 
 
@@ -858,7 +921,16 @@ class GameCard(QFrame):
             w = self.width() if self.width() > 0 else getattr(self, "_cover_w", theme.CARD_W)
             lbl.move(w - lbl.width() - 7, 7)
         lbl.setVisible(bool(show and pt and not self.game.get("is_tool")
-                            and not getattr(self, "is_running", False)))
+                            and not getattr(self, "is_running", False)
+                            and not self._pt_crowded()))
+
+    def _pt_crowded(self) -> bool:
+        """Small card + long playtime: no room beside the Run in Prefix ring,
+        so the playtime steps aside until the run ends."""
+        pill = getattr(self, "_prefix_pill", None)
+        if pill is None or not getattr(self, "is_prefix_running", False) or pill.y() > 7:
+            return False
+        return self._playtime_label.x() < pill.x() + pill.width() + 4
 
     def update_card_look(self, details_hover: bool):
         """Live-apply Settings › Library › Card details."""
@@ -964,6 +1036,10 @@ class GameCard(QFrame):
         self._running_dot.adjustSize()
         self._running_dot.move(7, 7)
         self._running_dot.hide()
+        # Run File in Prefix badge — same corner; drops below the Running
+        # badge if the game happens to be running too.
+        self._prefix_pill = _PrefixRunPill(self)
+        self._prefix_pill.move(7, 7)
 
         # ── Auto-backup pill — same position as running dot (appears after exit) ─
         self._backup_pill = QLabel("", self)
@@ -1356,6 +1432,8 @@ class GameCard(QFrame):
             self._running_dot.raise_()
         else:
             self._running_dot.hide()
+        if self.is_prefix_running:
+            self._place_prefix_pill()
         # Playtime badge: hidden while running, back afterwards with text
         # from the current dict (tools, zero and Card details respected).
         self._sync_details()
@@ -1364,11 +1442,22 @@ class GameCard(QFrame):
 
     def set_prefix_running(self, running: bool):
         """Flip the flag the context menu reads to swap 'Run File in Prefix'
-        for 'Stop Run in Prefix'. No badge/visual change on the card itself —
-        unlike the main game running state, this is a quick background
-        install/tool run, not something worth a persistent on-card
-        indicator."""
+        for 'Stop Run in Prefix', and show the spinning ring badge while it
+        lasts (it used to give no sign on the card at all)."""
         self.is_prefix_running = running
+        if running:
+            self._backup_pill.hide()
+            self._place_prefix_pill()
+            self._prefix_pill.start()
+        else:
+            self._prefix_pill.stop()
+        self._sync_details()      # playtime may need to step aside / come back
+
+    def _place_prefix_pill(self):
+        y = 7
+        if self._running_dot.isVisible():
+            y += self._running_dot.height() + 4
+        self._prefix_pill.move(7, y)
 
     def mouseDoubleClickEvent(self, event):
         if self.is_running:

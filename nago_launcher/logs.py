@@ -21,6 +21,11 @@ class _NAGOLog:
     # Winetricks and Run in Prefix in the order they happened — the logs
     # drawer's Proton tab. Each run already opens with its own banner.
     _proton_lines:     "collections.deque[str]" = None
+    # Names in the launched game's folder that differ only by case
+    # (case_clash.py). Filled by a background check after the launch starts;
+    # its own block in the Game tab, shown only when there is something.
+    _dupe_lines: list = []
+    _dupe_count: int = 0
 
     @classmethod
     def _ts(cls) -> str:
@@ -54,6 +59,13 @@ class _NAGOLog:
     @classmethod
     def clear_launch(cls):
         cls._launch_lines.clear()
+        cls._dupe_lines = []
+        cls._dupe_count = 0
+
+    @classmethod
+    def set_dupes(cls, count: int, lines: list):
+        cls._dupe_count = count
+        cls._dupe_lines = list(lines)
 
     @classmethod
     def clear_comet(cls):

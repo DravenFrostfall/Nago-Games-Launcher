@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import (
-    _fmt_stamp, _fmt_stamp_short, _human_size, _pil_image, _util, _utils, ART_PATH,
+    _fmt_stamp, _fmt_stamp_short, _human_size, _pil_image, _util, ART_PATH,
     NAGO_MANUAL_BACKUPS, PREFIXES_PATH, UTIL_NOUN, UTIL_NOUN_PLURAL,
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
@@ -46,7 +46,7 @@ from .prefix import (
     derive_prefix_path, find_proxy_dlls, find_umu_run, game_bin_folders,
     get_prefixes_root, host_locale_available, is_wine_prefix,
     mangohud_add_no_display, mangohud_fps_cycle, mangohud_uncapped_config,
-    merge_mangohud_fps_limit, nago_fps_cycle, name_from_path, no_wine_menu_entries,
+    merge_mangohud_fps_limit, nago_fps_cycle, name_from_path, no_wine_menu_entries, no_xalia,
     parse_dll_overrides,
     PREFIX_ID_SEP, prepare_prefix_for_run, resolve_prefix, slugify,
 )
@@ -84,7 +84,7 @@ from .processes import (
     _resolve_prefix_run_runner,
 )
 from .wine_reg import (
-    _apply_tool_dpi_direct, _dpi_claim, _installer_dpi, _restore_tool_dpi,
+    _prefix_run_scale, _restore_tool_dpi,
 )
 from .run_in_prefix import _RunInPrefixWorker
 from .stores import (
@@ -799,22 +799,16 @@ class GameDialog(_NAGODialog):
             _ior = QHBoxLayout(self._inst_options_row)
             _ior.setContentsMargins(0, 4, 0, 4)
             _ior.setSpacing(16)
-            self._inst_scale_cb = NAGOCheckBox("Scale")
-            self._inst_scale_cb.setChecked(True)
-            self._inst_scale_cb.setToolTip(
-                tips.INSTALLER_SCALE
-            )
             self._inst_jp_locale_cb = NAGOCheckBox("Japanese locale")
             self._inst_jp_locale_cb.setChecked(False)
             self._inst_jp_locale_cb.setToolTip(
                 tips.INSTALLER_JP
             )
-            self._inst_scale_cb.setSwitch("", label="Scale to display")
+            # Scaling is the global rule now (Settings › Wine & Proton).
             self._inst_jp_locale_cb.setSwitch("")
-            _ior.addWidget(self._inst_scale_cb, 1)
             _ior.addWidget(self._inst_jp_locale_cb, 1)
-            # NOTE: "Add as Tool" deliberately does NOT live here. Scale and
-            # Japanese locale are true install options (they only affect an
+            # NOTE: "Add as Tool" deliberately does NOT live here. Japanese
+            # locale is a true install option (they only affect an
             # installer run); "Add as Tool" is entry classification and applies
             # equally to a portable tool picked in Browse mode. This row is
             # Install-mode-only, so hosting it here made portable tools
@@ -964,7 +958,6 @@ class GameDialog(_NAGODialog):
             self._row2_stack        = None
             self._proton_install_mode = "browse"
             self._inst_options_row  = None
-            self._inst_scale_cb     = None
             self._inst_jp_locale_cb = None
 
             self.gog_combo.currentIndexChanged.connect(self._on_gog_game_picked)
@@ -1720,22 +1713,6 @@ class GameDialog(_NAGODialog):
                    self._no_esync_cb, self._no_fsync_cb, self._vn_jp_locale_cb):
             self._park_lay.addWidget(_w)
 
-        # Tool UI Scale (DPI) — tools only. Wine LogPixels override applied
-        # ONLY while this tool runs: set before launch, restored on exit
-        # (see the launch bracket in _launch_game). 0 = off, registry untouched.
-        # Exists because winecfg's "Screen resolution" (really DPI) is
-        # prefix-wide — a shared prefix would leak the setting into games.
-        self._tool_dpi_combo = NAGOComboBox()
-        for _lbl, _dpi in (("96 (default)", 0), ("120 (125%)", 120),
-                           ("144 (150%)", 144), ("168 (175%)", 168),
-                           ("192 (200%)", 192)):
-            self._tool_dpi_combo.addItem(_lbl, userData=_dpi)
-        _cur_dpi = int(self.game.get("tool_dpi", 0) or 0) if self.game else 0
-        _dpi_idx = self._tool_dpi_combo.findData(_cur_dpi)
-        self._tool_dpi_combo.setCurrentIndex(_dpi_idx if _dpi_idx != -1 else 0)
-        self._tool_dpi_combo.setToolTip(
-            tips.tool_dpi(_util, _utils))
-        self._park_lay.addWidget(self._tool_dpi_combo)
 
         # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
         # Detected upscaler line (filled by the off-thread FSR scan).
@@ -2189,8 +2166,6 @@ class GameDialog(_NAGODialog):
         # Import this box is hidden and the list below replaces the combos.
         _fv.addWidget(self._v2_take(self._row2_stack))
         _fv.addWidget(self._v2_take(self._inst_options_row))
-        if is_tool:
-            _fv.addWidget(self._v2_field("UI scale", self._tool_dpi_combo))
         # Found / not-found hint belongs right under the exe's Browse row.
         self._exe_card_layout.insertWidget(3, self._v2_take(self.exe_hint))
         _fv.addWidget(self._v2_take(self._use_nwjs_cb))
@@ -2631,20 +2606,35 @@ class GameDialog(_NAGODialog):
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(12)
-        # Sits in the field's label row (right of "Environment variables"):
-        # one line, ending in … with the full text on hover if it's long.
-        lbl = _ElideLabel("")
-        lbl.setObjectName("fieldHint")
-        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # Sits in the field's label row and takes the place of the
+        # "Environment variables" label while it shows: one line, ending in …
+        # with the full text on hover if it's still too long.
+        lbl = _ElideLabel("", tooltip=False)    # its own colour-coded tip, set in _sync
+        lbl.setObjectName("fieldHintSm")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         h.addWidget(lbl, 1)
         btn = QPushButton("Add overrides")
         btn.setObjectName("secondary")
-        _tight_btn(btn, 24)
+        # Link style: bold accent text and +, no fill or border; brighter and
+        # underlined on hover, hand cursor.
+        _app = QApplication.instance()
+        _acc = (_app.property("nagoAccent") if _app else None) or "#4f46e5"
+        _acc2 = (_app.property("nagoAccent2") if _app else None) or "#818cf8"
+        _fg = _t(_acc2, _acc)
+        _fg_hi = _t("#c7d2fe" if _acc2 == "#818cf8" else _acc2, _acc)
+        btn.setStyleSheet(
+            f"QPushButton#secondary {{ background: transparent; border: none; color: {_fg};"
+            f" font-weight: 700; font-size: 14px; padding: 0 2px; }}"
+            f"QPushButton#secondary:hover {{ background: transparent; border: none;"
+            f" color: {_fg_hi}; text-decoration: underline; }}")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setIcon(ph_icon("plus", 14, _fg))
+        _tight_btn(btn, 26)
         btn.setToolTip(tips.ADD_OVERRIDES)
         h.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
         st = {"found": find_proxy_dlls(folders()), "missing": []}
         _warn = _t("#fbbf24", "#b45309")
-        _hint = _t("#71717a", "#a1a1aa")
+        _hint = _t("#e4e4e7", "#27272a")
 
         def _sync(*_a):
             from .library_page import LibraryPage  # late import: library_page imports this module
@@ -2658,23 +2648,30 @@ class GameDialog(_NAGODialog):
             _op = (_op or "").lower()
             clash = _op if (_blocked and _op in st["found"]) else ""
             st["missing"] = [d for d in st["found"] if d not in covered and d != _op]
-            _has = ("Game folder has " + ", ".join(f"{d}.dll" for d in st["missing"])
+            _has = ("Custom DLLs: " + ", ".join(st["missing"])
                     if st["missing"] else "")
             if problems:
                 lbl.setStyleSheet(f"color: {_warn};")
                 lbl.setText(f"WINEDLLOVERRIDES: Wine ignores “{problems[0]}” — "
                             "a mode is n, b, n,b, b,n or empty")
+                lbl.setToolTip(tips.dll_hint_bad(problems[0]))
             elif clash:
                 lbl.setStyleSheet(f"color: {_warn};")
                 lbl.setText(f"{clash}.dll is already in the game folder, so OptiScaler is skipped"
                             + (" (see Display)" if isinstance(_o, tuple) else "")
                             + (" · also has " + ", ".join(f"{d}.dll" for d in st["missing"])
                                if st["missing"] else ""))
+                lbl.setToolTip(lbl._full)
             elif _has:
                 lbl.setStyleSheet(f"color: {_hint};")
                 lbl.setText(_has)
-            row.setVisible(bool(problems or clash or st["missing"]))
+                lbl.setToolTip(tips.dll_hint_found(st["missing"]))
+            show = bool(problems or clash or st["missing"])
+            row.setVisible(show)
             btn.setVisible(bool(st["missing"]))
+            fl = getattr(row, "_field_label", None)
+            if fl is not None:
+                fl.setVisible(not show)     # the hint replaces "Environment variables"
 
         def _add():
             if st["missing"]:
@@ -2703,8 +2700,13 @@ class GameDialog(_NAGODialog):
         lbl.setObjectName("fieldHintSm")
         head.addWidget(lbl)
         if right is not None and getattr(right, "_fill", False):
-            head.addSpacing(16)
+            # A filling widget (the DLL hint) takes the label's place while
+            # it shows: it hides the label itself (see _v2_dll_hint).
             head.addWidget(right, 1)
+            right._field_label = lbl
+            lbl.setMinimumHeight(26)    # the row keeps its height when they swap
+            if hasattr(right, "_sync"):
+                right._sync()
         else:
             head.addStretch(1)
             if right is not None:
@@ -2940,10 +2942,6 @@ class GameDialog(_NAGODialog):
                 v.addWidget(self._v2_field("Install folder", self._install_dir_widget))
             if getattr(self, "_prefix_dropdown_widget", None) is not None:
                 v.addWidget(self._v2_field("Wine prefix", self._prefix_dropdown_widget))
-            if is_tool:
-                # UI scale is a property of the tool's prefix run, so it sits
-                # with the prefix picker rather than under the Proton build.
-                v.addWidget(self._v2_field("UI scale", self._tool_dpi_combo))
             self._use_nwjs_cb.setSwitch("Runs RPG Maker MV/MZ without Wine",
                                         label="NW.js runtime")
             v.addWidget(self._v2_take(self._use_nwjs_cb))
@@ -4242,6 +4240,10 @@ class GameDialog(_NAGODialog):
         self._bk_vers = None            # engine.versions() for the current title
         self._bk_vers_title = None
         self._bk_vers_job = False
+        # Exact halves, like the tiles above: neither side's content may take
+        # room from the other.
+        for _w in (self._bk_source_bar, _sp_half):
+            _w.setSizePolicy(QSizePolicy.Policy.Ignored, _w.sizePolicy().verticalPolicy())
         _cb_row.addWidget(_sp_half, 1)
         btn_row.addWidget(self._bk_backup_btn)
         btn_row.addWidget(self._bk_restore_btn)
@@ -7129,6 +7131,7 @@ class GameDialog(_NAGODialog):
                 # tool at a prefix NAGO isn't tracking. See apply_user_env().
                 apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
             no_wine_menu_entries(env)
+            no_xalia(env)
             return env, _sw["wine"], ""
 
         umu_bin = find_umu_run()
@@ -7172,6 +7175,7 @@ class GameDialog(_NAGODialog):
             # send winetricks/winecfg at a different prefix than NAGO tracks.
             apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
         no_wine_menu_entries(env)
+        no_xalia(env)
 
         return env, umu_bin, ""
 
@@ -7289,6 +7293,14 @@ class GameDialog(_NAGODialog):
         self._winecfg_spinner = _ButtonSpinner(self._winecfg_btn)
         self._winecfg_spinner.start()
 
+        # Its output goes to Logs › Proton next to Winetricks, between a
+        # banner and a closing line. Not read, it fell through to the
+        # Terminal tab as unlabelled umu/Proton chatter.
+        _ts = _fmt_stamp(datetime.datetime.now())
+        for _hl in ["=" * 64, f"WINECFG  {_ts}", "=" * 64]:
+            _NAGOLog.winetricks(_hl)
+            _winetricks_bridge.line_ready.emit(_hl)
+
         class _WinecfgWorker(_NAGOThread):
             done = pyqtSignal(str)   # error string, "" on success
 
@@ -7299,7 +7311,14 @@ class GameDialog(_NAGODialog):
 
             def run(self):
                 try:
-                    proc = subprocess.Popen([self._umu_bin, "winecfg"], env=self._env)
+                    proc = subprocess.Popen(
+                        [self._umu_bin, "winecfg"], env=self._env,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, errors="replace")
+                    for line in proc.stdout:
+                        stripped = line.rstrip()
+                        _NAGOLog.winetricks(stripped)
+                        _winetricks_bridge.line_ready.emit(stripped)
                     proc.wait()
                     self.done.emit("")
                 except Exception as e:
@@ -7308,6 +7327,9 @@ class GameDialog(_NAGODialog):
         worker = _WinecfgWorker(umu_bin, env)
 
         def _on_done(err: str):
+            _footer = "--- winecfg closed ---" if not err else f"--- winecfg failed: {err} ---"
+            _NAGOLog.winetricks(_footer)
+            _winetricks_bridge.line_ready.emit(_footer)
             try:
                 self._winecfg_spinner.stop()
                 self._winecfg_btn.setEnabled(True)
@@ -7591,11 +7613,9 @@ class GameDialog(_NAGODialog):
             # prefix NAGO pinned, not one a stray env var redirects it to.
             apply_user_env(env, LibraryPage._parse_env_vars(raw_env))
         no_wine_menu_entries(env)
+        no_xalia(env)
 
         # ── Installer options ─────────────────────────────────────────────────
-        _inst_scale = (self._inst_scale_cb is not None and
-                       self._inst_scale_cb.isChecked() and
-                       self._exe_browse_is_install_mode())
         _inst_jp    = (self._inst_jp_locale_cb is not None and
                        self._inst_jp_locale_cb.isChecked() and
                        self._exe_browse_is_install_mode())
@@ -7625,26 +7645,21 @@ class GameDialog(_NAGODialog):
             else:
                 env["HOST_LC_ALL"] = "ja_JP.UTF-8"
 
-        # Scale: Wine LogPixels for this installer run only. Nothing to do at
-        # 100% (96 DPI is Wine's default) — that used to cost two full umu
-        # start-ups for nothing. An idle prefix with a user.reg is edited
-        # directly (milliseconds); a brand-new or busy prefix goes through
-        # the reg tool ON THE WORKER THREAD before the installer starts — it
-        # used to run twice, synchronously, on this thread, freezing the
-        # dialog for as long as the first run took to build the prefix.
-        _worker_dpi = 0
-        _direct_dpi_ok = False
-        _inst_dpi_gen = None
-        _logical_dpi = _installer_dpi() if _inst_scale else 96
-        if _inst_scale and _logical_dpi == 96:
-            _pre_lines.append("[installer] Scale: display is at 100% — nothing to change")
-        elif _inst_scale:
-            _inst_dpi_gen = _dpi_claim(pfx)
-            _direct_dpi_ok = bool(_apply_tool_dpi_direct(pfx, _logical_dpi))
-            if _direct_dpi_ok:
-                _pre_lines.append(f"[installer] Scale ON — set Wine LogPixels={_logical_dpi}")
-            else:
-                _worker_dpi = _logical_dpi
+        # Scale: the global rule (Settings › Wine & Proton) for this run only
+        # — see wine_reg._prefix_run_scale. An idle prefix is edited directly
+        # (milliseconds); a brand-new or busy one goes through the reg tool ON
+        # THE WORKER THREAD before the file starts. Restored by
+        # _restore_dpi_log below. A Utility's own exe isn't "the game", so
+        # only games pass their exe for the never-scale-the-game check.
+        _game_exe = ""
+        if self._entity != "tool":
+            _game_exe = ((self.exe_input.text().strip()
+                          if getattr(self, "exe_input", None) is not None else "")
+                         or self.game.get("exe_path") or "")
+        _inst_dpi_gen, _worker_dpi, _dpi_note = _prefix_run_scale(
+            pfx, exe_path, _game_exe, _busy_with, native_wine=_runner["native_wine"])
+        if _dpi_note:
+            _pre_lines.append(f"[run-in-prefix] {_dpi_note}")
         # Switch button into Stop mode — stays clickable so a hung installer
         # can be force-terminated (matches the wineserver -k + process-group
         # kill that Force Terminate uses for the main game launch).
@@ -7672,13 +7687,13 @@ class GameDialog(_NAGODialog):
         def _restore_dpi_log():
             # Off the UI thread: the restore waits for the prefix to go idle,
             # and its reg-tool fallback takes seconds — this runs from Qt slots.
-            if _direct_dpi_ok or worker.dpi_set_ok:
+            if _inst_dpi_gen is not None:
                 threading.Thread(
                     target=_restore_tool_dpi,
                     args=(umu_bin, env, "", pfx, _inst_dpi_gen),
                     kwargs={"log_fn": _NAGOLog.prefix_run},
                     daemon=True).start()
-                self._prefix_log_line("[installer] Scale OFF — restoring Wine LogPixels")
+                self._prefix_log_line("[run-in-prefix] Scale OFF — restoring Wine LogPixels")
 
         def _on_done():
             self._run_in_prefix_worker = None
@@ -8374,9 +8389,7 @@ class GameDialog(_NAGODialog):
             "umu_gameid":          umu_vals["gameid"],
             "umu_store":           umu_vals["store"],
             "launch_args":         self.launch_args_input.text().strip(),
-            "tool_dpi":            (self._tool_dpi_combo.currentData() or 0)
-                                   if (hasattr(self, "_tool_dpi_combo")
-                                       and self._entity == "tool") else 0,
+            "tool_dpi":            0,   # retired: the global scaling rule replaced it
             "env_vars":            _raw_env,
             "vn_jp_locale":        _vn_jp_locale,
             "use_wined3d":         _use_wined3d,

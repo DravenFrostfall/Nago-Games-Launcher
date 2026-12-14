@@ -8,6 +8,8 @@ How a tip is written (tip_html turns it into the styled box):
   - `backticks` mark technical text (variables, commands, file names),
     shown in a monospace amber.
   - A single "\n" is a plain line break, for short lists.
+  - Paths are shown as breadcrumbs (~ › .cache › nago-launcher), wherever
+    they appear — see crumbs(). Write them as plain paths.
 Plain text only: < and > are shown as typed.
 """
 
@@ -30,9 +32,93 @@ _COLORS = {   # (dark, light)
     "head":  ("#ffffff", "#09090b"),
     "label": ("#c4b5fd", "#6d28d9"),
     "code":  ("#fcd34d", "#b45309"),
+    # Breadcrumb arrows: the text colour 25% of the way to the box's own
+    # background (#1f1f24 / #ffffff), so folder names read as separate
+    # words without the arrows going faint.
+    "arrow": ("#b3b3b6", "#5d5d5f"),
 }
 _LABEL_RE = re.compile(r"^([A-Z0-9][^:\n`']{0,19}):\s+")
 _CODE_RE = re.compile(r"`([^`]+)`")
+# A path inside a sentence: starts with / or ~/ (or a drive letter, C:\),
+# has at least two parts, and stops at a space or punctuation. Not a URL
+# (no word character or ":" right before it). A line that is nothing but a
+# path may contain spaces (_WHOLE_PATH_RE).
+_PATH_RE = re.compile(r"(?<![\w:/~])(?:~/|/|[A-Za-z]:\\)[^\s,;()`'\"<>]*[/\\][^\s,;()`'\"<>]*")
+_WHOLE_PATH_RE = re.compile(r"^\s*(?:~/|/|[A-Za-z]:\\)\S.*[/\\].*$")
+_CRUMB = "\u00a0› "
+
+
+def crumbs(path: str) -> str:
+    """A path as breadcrumbs: /home/me/.cache/nago → ~ › .cache › nago.
+    No-break spaces inside each folder name, so a long path only wraps
+    after a "›". Trailing punctuation of a sentence stays outside."""
+    import os
+    tail = ""
+    while path and path[-1] in ".:!?":
+        tail = path[-1] + tail
+        path = path[:-1]
+    home = os.path.expanduser("~").rstrip("/")
+    if home and (path == home or path.startswith(home + "/")):
+        path = "~" + path[len(home):]
+    parts = [x.replace(" ", "\u00a0") for x in re.split(r"[/\\]+", path) if x]
+    return _CRUMB.join(parts) + tail
+
+
+def _is_path_tip(text: str) -> bool:
+    """The tip's first paragraph is nothing but paths, one per line (raw
+    or already as breadcrumbs). Only those get the wider box: prose keeps
+    its usual width, so ordinary tooltips look exactly as before."""
+    first = (text or "").strip().split("\n\n", 1)[0]
+    lines = [ln.strip() for ln in first.split("\n") if ln.strip()]
+    if not lines or text.lstrip().startswith("<"):
+        return False
+    return all((_WHOLE_PATH_RE.match(ln) and "  " not in ln)
+               or ("›" in ln and ". " not in ln) for ln in lines)
+
+
+_INLINE_PATH_RE = re.compile(r"`?(" + _PATH_RE.pattern + r")`?")
+_LABEL_ONLY_RE = re.compile(r"^[A-Z0-9][^:\n`']{0,19}:$")
+
+
+def _crumb_paths(text: str) -> str:
+    """Every path in a tip's text as breadcrumbs (see crumbs), each on a
+    line of its own: text before it moves up, text after it moves down
+    (", one subfolder per game." → "One subfolder per game."). Only a
+    paragraph's "Label:" may share the path's line. Backticks around a
+    path are dropped — breadcrumbs are prose, not code."""
+    out = []
+    for line in text.split("\n"):
+        if _WHOLE_PATH_RE.match(line) and "  " not in line.strip():
+            out.append(crumbs(line.strip()))
+            continue
+        if not _INLINE_PATH_RE.search(line):
+            out.append(line)
+            continue
+        parts = _INLINE_PATH_RE.sub(lambda m: "\n\x00" + crumbs(m.group(1)).rstrip(".:!?") + "\n",
+                                    line).split("\n")
+        pieces = []
+        for piece in parts:
+            if piece.startswith("\x00"):
+                pieces.append(piece[1:])
+                continue
+            raw = piece.strip()
+            piece = raw.lstrip(",;—–-").strip()
+            if not piece or piece in ".:!?":
+                continue
+            # A clause cut loose from its comma reads as a new sentence;
+            # a plain continuation ("to …") stays lowercase.
+            if piece != raw:
+                piece = piece[:1].upper() + piece[1:]
+            pieces.append(piece)
+        # "Folder:" stays in front of its path, on the same line.
+        merged = []
+        for piece in pieces:
+            if merged and _LABEL_ONLY_RE.match(merged[-1]):
+                merged[-1] = merged[-1] + " " + piece
+            else:
+                merged.append(piece)
+        out.extend(merged)
+    return "\n".join(out)
 
 
 def tip_html(text: str, light: bool = False) -> str:
@@ -43,6 +129,7 @@ def tip_html(text: str, light: bool = False) -> str:
     if text.lstrip().startswith("<"):
         return text
     c = {k: v[1 if light else 0] for k, v in _COLORS.items()}
+    text = _crumb_paths(text)
     paras = [p.strip("\n") for p in text.split("\n\n") if p.strip()]
     out = []
     for i, para in enumerate(paras):
@@ -57,6 +144,7 @@ def tip_html(text: str, light: bool = False) -> str:
         body = _CODE_RE.sub(
             lambda mm: f'<span style="font-family:monospace; color:{c["code"]};">'
                        f'{mm.group(1)}</span>', body)
+        body = body.replace(_CRUMB, f'<span style="color:{c["arrow"]};">\u00a0›</span> ')
         body = body.replace("\n", "<br>")
         if i == 0 and len(paras) > 1 and not label:
             body = f'<span style="font-weight:600; color:{c["head"]};">{body}</span>'
@@ -80,6 +168,9 @@ class NAGOToolTip(QWidget):
     """
 
     _MAX_W = 470  # popup max width; label wraps inside (420 at 14 px, scaled with the font)
+    # A tip that is just a path (or a list of them) may grow wider, so most
+    # paths sit on one line; a very long one still wraps after a "›".
+    _MAX_W_PATH = 820
     # THE tooltip text size — every tooltip in the app is this widget. History:
     # 14 → 16 (May) → 14 → 15 (Nov).
     _FONT_PX = 15
@@ -167,7 +258,7 @@ class NAGOToolTip(QWidget):
         # with the render, so no off-by-a-few-pixels orphaning. Floor at the
         # widest unbreakable word (minimumSizeHint) so single-word tips don't
         # collapse toward 1px. Result: balanced, gap-free wrapping.
-        _budget = self._MAX_W - 2 * self._H_PAD
+        _budget = (self._MAX_W_PATH if _is_path_tip(text) else self._MAX_W) - 2 * self._H_PAD
         _h_full = self._lbl.heightForWidth(_budget)
         _lo = max(1, self._lbl.minimumSizeHint().width())
         _hi = _budget
@@ -364,8 +455,18 @@ USE_NWJS = ("Runs this RPG Maker MV/MZ game on the Linux NW.js runtime instead o
             "this off if you get a black screen or \"Failed to load: img/...\".")
 STORE_URL = ("Link to the game's store page.\n\n"
              "Adds \"Open Store Page\" to the game's right-click menu.")
-INSTALLER_SCALE = ("Matches Wine's DPI to your display for this installer only, so its "
-                   "window isn't tiny. Put back when the installer closes.")
+PREFIX_SCALE = ("Makes programs NAGO runs in a prefix match your screen, so they "
+                "aren't tiny.\n\n"
+                "Text: Windows fonts the prefix lacks show as Arial (or Inter if "
+                "there's no Arial), smoothed, instead of a blocky serif.\n\n"
+                "Applies to: Run in prefix, installers and Utilities. Games are never "
+                "scaled, and neither is winecfg.\n\n"
+                "Put back: as soon as the program closes. If NAGO crashes first, it's "
+                "put back at the next start.\n\n"
+                "Skipped: a prefix with its own DPI set in winecfg, or one where a "
+                "game is already running.\n\n"
+                "Launchers: a game started from inside a scaled launcher runs scaled "
+                "too, until the launcher closes.")
 INSTALLER_JP = ("Runs the installer with a Japanese locale, the same one a launch uses. "
                 "Also saved as the game's launch locale.\n\n"
                 "Sets `LANG=ja_JP.UTF-8`, `HOST_LC_ALL=ja_JP.UTF-8` and `LANGUAGE=ja_JP`.")
@@ -430,13 +531,6 @@ NO_NTSYNC = ("Turns off ntsync.\n\n"
              "and newer the other), so NAGO sets both. Proton-CachyOS has no ntsync "
              "switch, so this does nothing there.\n\n"
              "Sets `PROTON_NO_NTSYNC=1` and `PROTON_USE_NTSYNC=0`.")
-
-
-def tool_dpi(util: str, utils: str) -> str:
-    return (f"Wine's DPI (text and interface size) while this {util} runs. Set at "
-            f"launch, put back when the {util} closes.\n\n"
-            f"Games sharing this prefix aren't affected. Use it for {utils} whose "
-            "interface is too small.")
 
 
 def prefix_own(util: str) -> str:
@@ -560,6 +654,25 @@ ENV_VARS = ("Environment variables for this game, like `DXVK_HUD=fps`.\n\n"
             "quotes around values with spaces.")
 PRE_LAUNCH = "A command that runs once before the game starts."
 POST_EXIT = "A command that runs once after the game closes."
+def dll_hint_found(dlls: list) -> str:
+    """The Launch tab's DLL line: mod-loader DLLs Wine would skip."""
+    names = ", ".join(f"`{d}.dll`" for d in dlls)
+    return ("Mod-loader DLLs in the game folder\n\n"
+            f"{names}\n\n"
+            "Not overridden: Wine loads its own copy of these, so the mod they "
+            "belong to won't start.\n\n"
+            "Add overrides: lists them in `WINEDLLOVERRIDES` as `n,b`, the game "
+            "folder's copy first, Wine's own if that fails.")
+
+
+def dll_hint_bad(group: str) -> str:
+    """The Launch tab's DLL line: a WINEDLLOVERRIDES group Wine ignores."""
+    return ("Wine ignores part of WINEDLLOVERRIDES\n\n"
+            f"`{group}`\n\n"
+            "Modes: `n` (the game's copy), `b` (Wine's own), `n,b`, `b,n`, or "
+            "empty to turn the DLL off.")
+
+
 ADD_OVERRIDES = ("Adds them to `WINEDLLOVERRIDES` as `n,b`: the game folder's copy "
                  "first, Wine's own if that fails.")
 GAME_USES = "Seen while the game ran. In colour: from the last run."
@@ -575,7 +688,9 @@ SHADER_CACHE_PER_GAME = ("Games build shaders (the code that draws their effects
                          "longer loads and stutter.\n\n"
                          "On: each game keeps its own cache. You can see its size and clear it "
                          "in Edit Game → Launch.\n\n"
-                         "If you've raised MESA_SHADER_CACHE_MAX_SIZE, leave this off.")
+                         "Folder: ~/.cache/nago-launcher/shadercache, one subfolder per "
+                         "game.\n\n"
+                         "If you've raised `MESA_SHADER_CACHE_MAX_SIZE`, you can leave this off.")
 SHADERS_CLEAR = ("Deletes this game's shader cache.\n\n"
                  "Shaders get built again on the next launch, so expect some stutter at "
                  "first.")

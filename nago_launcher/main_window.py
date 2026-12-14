@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .licenses import ensure_tool_licenses
+from .wine_reg import restore_stale_dpi
 from .common import (
     APP_NAME, ART_PATH, build_display, UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
 )
@@ -57,6 +58,12 @@ from . import tooltips as tips
 
 
 # ── Main Window ────────────────────────────────────────────────────────────────
+
+# The tray menu is drawn by the desktop, which sets the icon-to-text gap
+# itself (KDE's is tight). A leading en space is the one gap every desktop
+# shows the same way.
+_TRAY_GAP = "\u2002"
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -109,6 +116,7 @@ class MainWindow(QMainWindow):
         self._install_edge_filter()
         self._setup_tray()
         ensure_tool_licenses()      # any installed tool's missing license
+        restore_stale_dpi()         # DPI a crash left scaled (no-op without the file)
 
     def _setup_tray(self):
         """Create system tray icon. Used by both tray-on-close and tray-on-game-run."""
@@ -122,11 +130,11 @@ class MainWindow(QMainWindow):
         # Structure: [recent games] | sep | Show NAGO | Quit
         # Recent games are inserted at the top on demand via aboutToShow.
         tray_menu = QMenu()
-        show_act = tray_menu.addAction("Show NAGO")
+        show_act = tray_menu.addAction(_TRAY_GAP + "Show NAGO")
         if LOGO_PATH.exists():
             show_act.setIcon(QIcon(str(LOGO_PATH)))
         show_act.triggered.connect(self._tray_restore)
-        quit_act = tray_menu.addAction("Quit")
+        quit_act = tray_menu.addAction(_TRAY_GAP + "Quit")
         # Neutral grey: the desktop draws this menu, light or dark.
         quit_act.setIcon(ph_icon("sign-out", 16, "#a1a1aa"))
         quit_act.triggered.connect(self._tray_quit)
@@ -211,7 +219,7 @@ class MainWindow(QMainWindow):
             return
         # Find Show NAGO action to insert before it.
         show_act = next((a for a in self._tray_menu.actions()
-                         if a.text() == "Show NAGO"), None)
+                         if a.text() == _TRAY_GAP + "Show NAGO"), None)
         if show_act is None:
             return
 
@@ -224,7 +232,7 @@ class MainWindow(QMainWindow):
         # Insert recent games above the separator, newest first
         for row in rows:
             game = dict(zip(cols_desc, row))
-            act = QAction(game["name"], self._tray_menu)
+            act = QAction(_TRAY_GAP + game["name"], self._tray_menu)
             act.setIcon(self._tray_game_icon(game))
             act.triggered.connect(lambda checked, g=game: self._tray_launch(g))
             self._tray_menu.insertAction(sep, act)
@@ -710,8 +718,12 @@ class MainWindow(QMainWindow):
         # frame, for a page that only shows when Settings is opened.
         self.logs_page     = LogsPage()
         self.library_page.status_message.connect(self._set_status)
+        self.library_page.status_warning.connect(lambda m: self._set_status(m, warn=True))
+        self.library_page.launch_notes_changed.connect(self._refresh_game_log_head)
         self.library_page.game_launched.connect(self._on_game_launched)
         self.tools_page.status_message.connect(self._set_status)
+        self.tools_page.status_warning.connect(lambda m: self._set_status(m, warn=True))
+        self.tools_page.launch_notes_changed.connect(self._refresh_game_log_head)
         self.tools_page.game_launched.connect(self._on_game_launched)
         for _pg in (self.library_page, self.tools_page):
             _pg.game_exited.connect(self._on_game_exited)
@@ -2405,16 +2417,30 @@ class MainWindow(QMainWindow):
             self.history_page.v2_restyle()
         self._set_status("Settings saved")
 
-    def _set_status(self, msg: str):
+    def _set_status(self, msg: str, warn: bool = False):
         self.status_lbl.setText(f"  {msg}")
+        # Amber for something the user should fix; it stays up longer too.
+        self._status_color(_t("#fbbf24", "#d97706") if warn else "")
         # One restartable timer: a stack of singleShots let an older message's
         # timer wipe a newer message early.
-        self._status_timer.start(8000)
+        self._status_timer.start(20000 if warn else 8000)
+
+    def _status_color(self, color: str):
+        ss = "QLabel#statusBar { padding-right: 100px; %s}" % (
+            f"color: {color}; " if color else "")
+        if self.status_lbl.styleSheet() != ss:
+            self.status_lbl.setStyleSheet(ss)
+
+    def _refresh_game_log_head(self):
+        _lp = getattr(self, "logs_page", None)
+        if _lp is not None and _lp.isVisible() and _lp._tabs.currentIndex() == _lp.TAB_GAME:
+            _lp._read_gamelog(full=True)
 
     def _idle_status_text(self) -> str:
         return f"  Ready \u00b7 {self._prefix_stats.summary()}"
 
     def _show_idle_status(self):
+        self._status_color("")
         self.status_lbl.setText(self._idle_status_text())
 
     def _on_prefix_stats(self):
