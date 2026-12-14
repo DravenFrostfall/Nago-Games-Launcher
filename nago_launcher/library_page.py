@@ -36,7 +36,7 @@ from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothScroller
 from .prefix import (
     _norm_prefix_path, _set_pdeathsig_sigterm, _trash_or_delete_path,
-    apply_user_env, derive_prefix_path, find_prefix_references, find_umu_run,
+    apply_user_env, derive_prefix_path, find_umu_run,
     locked_folder_warnings, no_wine_menu_entries, no_xalia,
     prepare_prefix_for_run, resolve_prefix, slugify,
 )
@@ -52,7 +52,7 @@ from .proton import resolve_proton_value
 from .processes import (
     _any_pid_alive, _count_wineprefix_processes, _DX_APIS, _DX_DDRAW_SETTLED,
     _dx_game_pid, _DX_RULES, _DX_SCAN_AT, _dx_scan_maps, _dx_verdict,
-    _kill_steam_appid_processes, _kill_wineprefix_processes,
+    _kill_steam_appid_processes,
     _kill_wineserver_for_prefix, _kill_wineserver_for_prefix_async,
     _nago_entries_running_in_prefix, _prefix_run_env, _prefix_run_exit_status,
     _prefix_run_log_footer, _prefix_run_log_header, _proc_tree_pids,
@@ -67,10 +67,10 @@ from .wine_reg import (
 from .run_in_prefix import _fire_steam_exit_post_cmd_async, _RunInPrefixWorker
 from .library_grid import _LibraryGrid
 from .removal import (
-    _comet_gameplay_dirs, _db_rows, _game_backup_dirs, _install_delete_target,
-    _install_inside, _move_to_trash, _pending_wipes, _prefix_wipe_target,
-    _rmtree_checked, _set_pending_wipes, _shader_cache_target, _wipe_entry_data,
-    _wipe_paths, history_add, history_keep_icon, RemoveEntryDialog,
+    _install_delete_target,
+    _move_to_trash, _identity, _prefix_wipe_target,
+    _rmtree_checked, remove_row, _wipe_entry_data,
+    _wipe_paths, history_add, RemoveEntryDialog,
 )
 from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
 from .cards import GameCard
@@ -94,9 +94,9 @@ class LibraryPage(QWidget):
     # Graphics API hint: a scan thread's final answer (gid, dx_seen, dx_key).
     _dx_result     = pyqtSignal(int, str, str)
     prefixes_changed = pyqtSignal()
-    view_count = pyqtSignal(int)      # entries in this view, search ignored (-1 = loading)    # a prefix folder was deleted from here
+    view_count = pyqtSignal(int)      # entries in this view, search ignored (-1 = loading)
     history_changed  = pyqtSignal()    # a game moved to History from here
-    _wipes_done      = pyqtSignal(list, list)   # (attempted, left) — UI thread
+
     converted      = pyqtSignal()      # emitted when an entry flips is_tool (Library<->Tools)
 
     def __init__(self, config: dict, parent=None, is_tool: int = 0):
@@ -170,7 +170,6 @@ class LibraryPage(QWidget):
         # independently of whether the game itself is running.
         self._prefix_run_workers: dict[int, "_RunInPrefixWorker"] = {}
         self._auto_bk_workers: dict[int, list] = {}  # gid → [worker, ...] kept alive until done
-        self._wipes_done.connect(self._on_wipes_done)
         # Track Steam-type games separately. Popen exits immediately after handing
         # off the steam:// URL, so we watch registry.vdf instead.
         # Maps appid_str -> (game_id, post_exit_cmd_string, launched_at_monotonic).
@@ -2533,33 +2532,16 @@ class LibraryPage(QWidget):
         self.prefixes_changed.emit()
         self._notify_running()
 
-    def _on_wipes_done(self, attempted: list, left: list):
-        _set_pending_wipes([p for p in _pending_wipes()
-                            if p not in attempted or p in left])
-
-    def _wipe_in_background(self, name: str, heavy: list, prefix: "Path | None",
-                            install: "Path | None", install_trash: bool,
-                            game: dict, after=None) -> None:
-        """Delete the big leftovers off the UI thread. `heavy` are NAGO-made
-        folders (_wipe_paths); `install` is the game folder, re-vetted by
-        _install_delete_target just before it goes."""
-        pend = [str(p) for p in heavy]
-        if pend:
-            _set_pending_wipes(_pending_wipes() + pend)
-
+    def _wipe_in_background(self, name, heavy, install, install_trash, game, identities):
+        # Only this live job has proof of the approved directories. Never retry
+        # a bare path after restart, when it may belong to another entry.
         def _work():
             notes = []
-            if prefix is not None:
-                try:
-                    _kill_wineprefix_processes(str(prefix))
-                except Exception:
-                    pass
-            # Game folder first: when it lives inside the prefix, the prefix
-            # wipe below would otherwise take it permanently instead of to
-            # the Trash.
+            # The install folder may itself be inside the prefix.
             if install is not None:
                 tgt, why = _install_delete_target(game)
-                if tgt is None or str(tgt) != str(install):
+                if (tgt != install or not identities.get(str(install))
+                        or _identity(install) != identities[str(install)]):
                     notes.append(f"game folder kept ({why or 'changed since'})")
                     _NAGOLog.session(f"[remove] game folder refused at delete time: {install} — {why}")
                 elif install_trash:
@@ -2569,21 +2551,15 @@ class LibraryPage(QWidget):
                     else:
                         notes.append("game folder couldn't go to Trash — left in place")
                 else:
-                    if _rmtree_checked(tgt):
+                    if _rmtree_checked(tgt, lambda rp: _identity(tgt) == identities[str(tgt)]):
                         notes.append("game folder deleted")
                         _NAGOLog.session(f"[remove] deleted game folder {tgt}")
                     else:
                         notes.append("game folder couldn't be deleted")
-            left = _wipe_paths(pend)
+            left = _wipe_paths(heavy, game, identities)
             if left:
-                notes.append("some files couldn't be deleted (see the session log)")
-            try:
-                self._wipes_done.emit(pend, left)
-            except RuntimeError:
-                pass
-            if after is not None:
-                after(notes)
-            elif notes:
+                notes.append("some folders were kept because deletion was unsafe or failed")
+            if notes:
                 try:
                     self.status_message.emit(f"Removed {name} — " + "; ".join(notes))
                 except RuntimeError:
@@ -2601,30 +2577,35 @@ class LibraryPage(QWidget):
         game = self._entry_row(gid)
         if not game:
             return
-        dlg = RemoveEntryDialog(game, bool(self._is_tool), self)
+        try:
+            dlg = RemoveEntryDialog(game, bool(self._is_tool), self)
+        except Exception as exc:
+            NAGOMessageBox.critical(self, "Remove", str(exc))
+            return
         dlg.exec()
         if not dlg._accepted:
             return
         ch = dlg.choice()
         name = game.get("name") or ""
-        prefix = Path(ch["prefix"][0]) if ch.get("prefix") else None
         heavy = []
         for k in ("prefix", "shader", "comet", "backups"):
             heavy += [Path(p) for p in ch.get(k, [])]
         install = Path(ch["install"][0]) if ch.get("install") else None
+        try:
+            remove_row(game)
+        except Exception as exc:
+            NAGOMessageBox.critical(self, "Remove", f"Nothing was removed. {exc}")
+            return
         self._drop_entry(game)
         self.status_message.emit(f"Removed {name}")
         _NAGOLog.session(f"[remove] {name} (id {gid}): " +
                          (", ".join(k for k in ch if k != "install_trash") or "entry only"))
         if heavy or install:
-            self._wipe_in_background(name, heavy, prefix, install,
-                                     bool(ch.get("install_trash")), game)
+            self._wipe_in_background(name, heavy, install,
+                                     bool(ch.get("install_trash")), game, dlg.identities)
 
     def _move_to_history(self, gid: int):
-        """Game → History: keep the shell (name, playtime, paths, store id,
-        launch args, env vars), back up its saves, wipe everything else —
-        prefix included. Steam's own prefix and the game folder are never
-        touched."""
+        """Archive the entry atomically. Save detection cannot prove a prefix is disposable."""
         if self._is_tool or self._refuse_if_running(gid, "move"):
             return
         game = self._entry_row(gid)
@@ -2632,79 +2613,39 @@ class LibraryPage(QWidget):
             return
         import html
         name = game.get("name") or ""
-        others = _db_rows(exclude_id=gid)
-        prefix = _prefix_wipe_target(game)
-        # The game installed inside its own prefix: wiping it would delete the
-        # game, which Move to History never does. The prefix stays.
-        pfx_has_game = _install_inside(game, prefix)
-        if pfx_has_game:
-            _NAGOLog.session(f"[history] {name}: installed inside its prefix — prefix kept: {prefix}")
-            prefix = None
-        # Ask only when something can't come back: the Wine prefix (saves the
-        # backup might miss). Everything else either rebuilds itself or is a
-        # minute to redo after Restore, so a Steam or native game just goes.
-        if prefix is not None:
+        if game.get("game_type") in ("proton", "gog"):
             box = NAGOMessageBox(
                 "question", "Move to History",
                 f"Move <b>{html.escape(name)}</b> to History?<br><br>"
-                f"NAGO keeps its name, playtime and paths, backs up its saves, and "
-                f"wipes everything else, including its Wine prefix.",
+                "NAGO will keep the Wine prefix and try to back up your saves.",
                 parent=self, buttons=("Cancel", "Move"), default_button="Cancel")
             box.exec()
             if box.result_label() != "Move":
                 return
-        heavy = [p for p in (prefix, _shader_cache_target(game)) if p]
-        heavy += _comet_gameplay_dirs(game, others)
         try:
-            hid = history_add(game)
+            hid = history_add(game, remove=True)
         except Exception as e:
             _NAGOLog.session(f"[history] couldn't write the shell for {name}: {e}")
             NAGOMessageBox.critical(self, "Move to History",
                                     f"Couldn't save {name} to History, so nothing was changed.\n\n{e}")
             return
-        if history_keep_icon(game, hid):
-            game = dict(game, icon_path="")      # History's now — the wipe must not see it
-        self._drop_entry(game)
+        self._drop_entry(dict(game, icon_path=""))
         self.status_message.emit(f"Moved {name} to History — backing up saves…")
         self.history_changed.emit()
         _NAGOLog.session(f"[history] moved {name} (id {gid}) → history row {hid}")
 
         def _after_backup(result: str):
-            dirs = [str(p) for p in _game_backup_dirs(game, others)]
-            try:
-                con = db_con()
-                con.execute("UPDATE history SET backups=? WHERE id=?",
-                            (json.dumps(dirs), hid))
-                con.commit()
-                con.close()
-            except Exception as e:
-                _NAGOLog.session(f"[history] backups column for {hid}: {e}")
             self.history_changed.emit()
-            keep_prefix = result == "failed" and prefix is not None
-            todo = [p for p in heavy if not (keep_prefix and p == prefix)]
-            msg = {"ok": "saves backed up", "none": "no saves to back up",
-                   "failed": "save backup failed" +
-                             (" — prefix kept" if keep_prefix else "")}[result]
-            if pfx_has_game and result != "failed":
-                msg += " — prefix kept (the game is installed inside it)"
-            if keep_prefix:
-                _NAGOLog.session(f"[history] backup failed for {name}; kept prefix {prefix}")
-
-            def _done(notes, msg=msg):
-                try:
-                    self.status_message.emit(f"Moved {name} to History — {msg}")
-                except RuntimeError:
-                    pass
-            if todo:
-                self._wipe_in_background(name, todo, None if keep_prefix else prefix,
-                                         None, False, game, after=_done)
-            else:
-                _done([])
+            msg = {"ok": "saves backed up", "none": "no backup verified",
+                   "failed": "save backup failed"}[result]
+            if game.get("game_type") in ("proton", "gog"):
+                msg += " — prefix kept"
+            self.status_message.emit(f"Moved {name} to History — {msg}")
 
         self._history_backup(game, _after_backup)
 
     def _history_backup(self, game: dict, on_done) -> None:
-        """Back up a game's saves before it moves to History: ludusavi when it
+        """Back up a game's saves after it moves to History: ludusavi when it
         knows the game, else the save paths set for it, else nothing.
         on_done('ok' | 'none' | 'failed') runs on the UI thread."""
         if not hasattr(self, "_hist_workers"):
@@ -2726,7 +2667,6 @@ class LibraryPage(QWidget):
                         paths = [str(p) for p in data if str(p).strip()]
                 except Exception:
                     paths = []
-            paths = [p for p in paths if os.path.exists(os.path.expanduser(p))]
             if not paths:
                 return False
             w = ManualBackupWorker(game, paths)
@@ -2747,8 +2687,7 @@ class LibraryPage(QWidget):
             return
 
         def _job(game=game):
-            # The stored match, confirmed or not: the prefix is about to go,
-            # so a likely guess beats no backup. No match yet → find one now.
+            # Try the stored match first. The original prefix stays on disk.
             title = (game.get("ludusavi_title") or "").strip()
             if not title:
                 m = _engine.match(game)
@@ -2758,6 +2697,9 @@ class LibraryPage(QWidget):
             return _engine.backup(game, title, "manual")
 
         def _done(r: dict):
+            if r.get("anyFailed"):
+                on_done("failed")
+                return
             n = int(r.get("fileCount", 0) or 0)
             if n < 1:
                 _nothing(f"ludusavi found no files ({r.get('title') or 'no match'})")
@@ -2768,7 +2710,7 @@ class LibraryPage(QWidget):
 
         def _failed(msg: str):
             # Ludusavi knows something here but couldn't back it up: the
-            # stored save paths, or count it as failed so the prefix is kept.
+            # stored save paths, or count it as failed.
             _NAGOLog.session(f"[history] ludusavi backup failed for {name}: {msg}")
             if not _manual():
                 on_done("failed")
@@ -3149,27 +3091,15 @@ class LibraryPage(QWidget):
         self.status_message.emit(f"Killing leftover processes in {gname}'s prefix…")
 
     def _delete_prefix(self, game: dict):
-        """Delete the WINEPREFIX for a game or tool after confirmation.
-
-        Games: unchanged behaviour — a game always owns and deletes its own
-        prefix directly.
-
-        Tools: never hard-blocked, but the warning always names who actually
-        owns the prefix about to be removed, since a tool's prefix may be a
-        reference to another Tool's or Game's prefix (see the Wine Prefix
-        dropdown in Add/Edit Tool). That correctly-named warning is the
-        safety mechanism — there's no separate backup step.
-
-        Deletion itself always goes through the desktop's real trash (gio),
-        not a hard rmtree — restorable like any other delete, for games and
-        tools alike.
-        """
-        gid   = game["id"]
+        """Only offer Trash for a verified, exclusively owned prefix."""
+        gid = game["id"]
         gname = game.get("name", "Game")
-        is_tool = bool(game.get("is_tool"))
-        # Resolve the exact prefix this row uses — id-anchored, never a
-        # slug-prefix guess, so a sibling's prefix can't be targeted.
-        pfx = resolve_prefix(game, persist=False)
+        pfx = _prefix_wipe_target(game)
+        if pfx is None:
+            NAGOMessageBox.warning(self, "Prefix kept",
+                                   "This prefix is shared, missing or cannot be safely removed.")
+            return
+        identity = _identity(pfx)
         pfx_str = str(pfx)
 
         # Never delete a prefix something is still running in.
@@ -3196,83 +3126,12 @@ class LibraryPage(QWidget):
                 parent=self).exec()
             return
 
-        if not is_tool:
-            # A Utility may be set to use this game's prefix — name it.
-            _sharers = find_prefix_references(pfx_str, exclude_id=gid)
-            _share_note = ""
-            if _sharers:
-                _sn = ", ".join(r.get("name", "another entry") for r in _sharers[:3])
-                if len(_sharers) > 3:
-                    _sn += f", and {len(_sharers) - 3} more"
-                _share_note = (f"This prefix is also used by <b>{_sn}</b> — "
-                               f"deleting it removes their files too.<br><br>")
-            warn_html = (
-                f"Delete the Wine prefix for <b>{gname}</b>?<br><br>"
-                f"This removes all Wine configuration, "
-                f"installed runtime files, and any "
-                f"<span style='color:#ef4444;font-weight:600;'>save files</span> "
-                f"stored inside the prefix.<br><br>"
-                f"{_share_note}"
-                f"<code>{pfx_str}</code><br><br>"
-                f"The folder goes to your trash when the system allows it; otherwise it is deleted for good."
-            )
-        else:
-            owned = bool(int(game.get("prefix_owned", 1) or 0)) if game.get("prefix_owned") is not None else True
-            if not owned:
-                # This tool is a reference — find who it actually points at.
-                # One message regardless of whether the owner is a Game or
-                # another Tool: naming it correctly is what matters.
-                owners = find_prefix_references(pfx_str, exclude_id=gid)
-                owner = owners[0] if owners else None
-                if owner is None:
-                    warn_html = (
-                        f"Delete the Wine prefix used by <b>{gname}</b>?<br><br>"
-                        f"This prefix isn't tracked as belonging to any other {UTIL_NOUN} "
-                        f"or Game in NAGO — deleting it removes it "
-                        f"<span style='color:#ef4444;font-weight:600;'>entirely</span>."
-                        f"<br><br><code>{pfx_str}</code><br><br>"
-                        f"The folder goes to your trash when the system allows it; otherwise it is deleted for good."
-                    )
-                else:
-                    warn_html = (
-                        f"<b>{gname}</b> doesn't have its own prefix — it uses "
-                        f"<b>{owner.get('name','another entry')}</b>'s prefix.<br><br>"
-                        f"Deleting it will delete "
-                        f"<b>{owner.get('name','that entry')}</b>'s prefix too, "
-                        f"including any files or "
-                        f"<span style='color:#ef4444;font-weight:600;'>saves</span> "
-                        f"stored there."
-                        f"<br><br><code>{pfx_str}</code><br><br>"
-                        f"The folder goes to your trash when the system allows it; otherwise it is deleted for good."
-                    )
-            else:
-                # Owned by this tool — but another row may still be pointing
-                # at it (a Tool-chain: Tool B configured to use Tool A's
-                # prefix). Games can never reference a Tool's prefix, so any
-                # referencer found here is necessarily another Tool.
-                referencers = find_prefix_references(pfx_str, exclude_id=gid)
-                if referencers:
-                    names = ", ".join(r.get("name", f"another {UTIL_NOUN}") for r in referencers[:3])
-                    if len(referencers) > 3:
-                        names += f", and {len(referencers) - 3} more"
-                    warn_html = (
-                        f"Delete the Wine prefix for <b>{gname}</b>?<br><br>"
-                        f"This prefix is also used by <b>{names}</b> — deleting it "
-                        f"removes their shared files too."
-                        f"<br><br><code>{pfx_str}</code><br><br>"
-                        f"The folder goes to your trash when the system allows it; otherwise it is deleted for good."
-                    )
-                else:
-                    warn_html = (
-                        f"Delete the Wine prefix for <b>{gname}</b>?<br><br>"
-                        f"This will permanently remove all Wine configuration and "
-                        f"installed runtime files inside the prefix."
-                        f"<br><br><code>{pfx_str}</code><br><br>"
-                        f"The folder goes to your trash when the system allows it; otherwise it is deleted for good."
-                    )
-
-        # Delete is also the reset: umu / Wine build a new prefix on first run.
-        warn_html += "<br><br>Nago creates a fresh prefix the next time you play."
+        import html
+        warn_html = (
+            f"Move the Wine prefix for <b>{html.escape(gname)}</b> to the Trash?"
+            "<br><br>This includes any installed games and saves inside it."
+            f"<br><br><code>{html.escape(pfx_str)}</code>"
+            "<br><br>NAGO will keep it if Trash is unavailable.")
         box = NAGOMessageBox(
             "warning", "Delete Prefix", warn_html,
             parent=self, buttons=("Delete", "Cancel"), default_button="Cancel",
@@ -3282,9 +3141,13 @@ class LibraryPage(QWidget):
             return
 
         try:
-            _how = _trash_or_delete_path(pfx)
+            current = self._entry_row(gid)
+            if (not identity or not current or _prefix_wipe_target(current) != pfx
+                    or _identity(pfx) != identity or self._refuse_if_running(gid, "delete")):
+                return
+            _how = _trash_or_delete_path(pfx, exclude_id=gid)
             if _how == "failed":
-                raise RuntimeError("neither trash nor hard-delete succeeded")
+                raise RuntimeError("Could not move the prefix to the Trash. The folder was kept.")
             self.status_message.emit(f"Prefix deleted: {gname}")
             self.prefixes_changed.emit()
         except Exception as e:

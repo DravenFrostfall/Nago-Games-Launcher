@@ -1051,31 +1051,24 @@ def is_wine_prefix(path) -> bool:
         return False
 
 
-def _trash_or_delete_path(path) -> str:
-    """Move `path` to the desktop's real trash (Delete-key equivalent) instead
-    of a hard rmtree — restorable from the user's own file manager, no NAGO
-    trash management needed. Tries gio (DE-agnostic, gvfs); falls back to a
-    genuine hard-delete if gio isn't available. Returns which path was used,
-    for logging: "gio" | "rmtree" | "failed"."""
-    import shutil as _shutil
+def _trash_or_delete_path(path, *, exclude_id=None) -> str:
+    """Trash a prefix only if still safe. Never fall back to permanent deletion."""
+    from .removal import _safe_prefix_folder
+    from .processes import _count_wineprefix_processes
+    if not _safe_prefix_folder(path, exclude_id) or _count_wineprefix_processes(str(path)):
+        return "failed"
     p = str(path)
     gio_bin = shutil.which("gio")
     if gio_bin:
         try:
             r = subprocess.run([gio_bin, "trash", "-f", p],
                                 capture_output=True, text=True, timeout=30)
-            if r.returncode == 0:
+            if r.returncode == 0 and not os.path.lexists(p):
                 return "gio"
             _NAGOLog.session(f"[trash] gio trash failed ({r.returncode}): {r.stderr.strip()}")
         except Exception as e:
             _NAGOLog.session(f"[trash] gio trash raised: {e}")
-    try:
-        _shutil.rmtree(p)
-        _NAGOLog.session(f"[trash] gio unavailable — hard-deleted {p}")
-        return "rmtree"
-    except Exception as e:
-        _NAGOLog.session(f"[trash] hard-delete also failed for {p}: {e}")
-        return "failed"
+    return "failed"
 
 
 # ── Locked folders ──────────────────────────────────────────────────────────

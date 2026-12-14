@@ -1,0 +1,289 @@
+"""Reproduce the data-loss audit in a disposable profile only."""
+import json
+import sqlite3
+from unittest.mock import patch
+
+from nago_launcher import backup_engine as engine, db, library_page, main_window
+from nago_launcher import prefix, removal, save_safety, saves_ui
+from profile_case import DesktopCase
+
+
+class RemovalSafety(DesktopCase):
+    def setUp(self):
+        super().setUp()
+        self.con = self.connect()
+        self.pfx = self.root / "Demo@1"
+        self.pfx.mkdir()
+        (self.pfx / "drive_c").mkdir()
+        (self.pfx / "system.reg").touch()
+        self.save = self.pfx / "drive_c" / "only.save"
+        self.save.write_bytes(b"only copy")
+        self.con.execute("INSERT INTO games(name,game_type,exe_path,prefix_path) "
+                         "VALUES ('Demo','proton','demo.exe',?)", (str(self.pfx),))
+        self.con.commit()
+        self.page = library_page.LibraryPage(db.load_config())
+        self.game = self.page._entry_row(1)
+        self.wipe = self.replace(self.page, "_wipe_in_background")
+        self.box = self.replace(library_page, "NAGOMessageBox")
+
+    def test_delete_prefix_rejects_personal_and_unverified_folders(self):
+        self.box.return_value.result_label.return_value = "Delete"
+        trash = self.replace(library_page, "_trash_or_delete_path")
+        docs = self.root / "Documents"
+        docs.mkdir()
+        self.page._delete_prefix(dict(self.game, prefix_path=str(docs)))
+        trash.assert_not_called()
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.assertIsNone(removal._prefix_wipe_target(dict(self.game, prefix_path=str(docs))))
+
+    def test_no_trash_never_means_hard_delete(self):
+        with patch.object(removal, "_unsafe_delete_target", return_value=""), \
+             patch.object(prefix.shutil, "which", return_value=None):
+            self.assertTrue(removal._safe_prefix_folder(self.pfx, 1))
+            self.assertEqual(prefix._trash_or_delete_path(self.pfx, exclude_id=1), "failed")
+        self.assertEqual(self.save.read_bytes(), b"only copy")
+
+    def test_use_old_failed_commit_preserves_new_install(self):
+        old = self.root / "old"
+        old.mkdir()
+        dialog = self.replace(main_window, "NAGOMessageBox")
+        dialog.return_value.result_label.return_value = "Use Old"
+        trash = self.replace(main_window, "_trash_or_delete_path")
+        self.con.execute("CREATE TRIGGER stop BEFORE UPDATE ON games "
+                         "BEGIN SELECT RAISE(ABORT,'write failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            main_window.MainWindow._settle_prefix_conflict(
+                self.page, self.con, 1, "Demo", str(self.pfx), str(old), "", "", "test")
+        trash.assert_not_called()
+        self.assertTrue(self.save.exists())
+
+    def test_missing_engine_keeps_prefix_and_history_location(self):
+        self.box.return_value.result_label.return_value = "Move"
+        self.replace(engine, "available", return_value=False)
+        self.page._move_to_history(1)
+        self.assertIsNone(self.page._entry_row(1))
+        self.assertEqual(removal.history_rows()[0]["prefix_path"], str(self.pfx))
+        self.wipe.assert_not_called()
+        self.assertTrue(self.save.exists())
+
+    def test_partial_engine_result_is_failure(self):
+        self.replace(engine, "available", return_value=True)
+        self.replace(library_page, "run_job", side_effect=lambda fn, on_done, **kw:
+                     on_done(dict(fileCount=1, anyFailed=True)))
+        results = []
+        self.page._history_backup(self.game, results.append)
+        self.assertEqual(results, ["failed"])
+
+    def test_failed_delete_rolls_back_history_and_stops_cleanup(self):
+        self.con.execute("CREATE TRIGGER stop BEFORE DELETE ON games "
+                         "BEGIN SELECT RAISE(ABORT,'locked'); END")
+        cleanup = self.replace(library_page, "_wipe_entry_data")
+        self.box.return_value.result_label.return_value = "Move"
+        self.page._move_to_history(1)
+        self.assertEqual(removal.history_rows(), [])
+        dlg = self.replace(library_page, "RemoveEntryDialog")
+        dlg.return_value.choice.return_value = {"prefix": [self.pfx]}
+        self.page._delete_game(1)
+        self.assertIsNotNone(self.page._entry_row(1))
+        cleanup.assert_not_called()
+        self.wipe.assert_not_called()
+        self.assertEqual(self.con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertFalse(self.con.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_ownership_read_failure_blocks_deletion(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        self.replace(removal, "db_con", side_effect=sqlite3.OperationalError("locked"))
+        self.assertIsNone(removal._prefix_wipe_target(self.game))
+        install = self.root / "install"
+        install.mkdir()
+        game = dict(self.game, install_dir=str(install), exe_path=str(install / "demo.exe"))
+        self.assertIsNone(removal._install_delete_target(game)[0])
+
+    def test_install_deletion_cannot_bypass_prefix_protection(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        game = dict(self.game, install_dir=str(self.pfx), exe_path=str(self.save))
+        self.assertIsNone(removal._install_delete_target(game, [])[0])
+
+    def test_pending_wipes_are_quarantined(self):
+        paths = [str(self.pfx)]
+        db.merge_save_config({"pending_wipes": paths})
+        db.init_db()
+        self.assertEqual(db.load_config()["quarantined_wipes"], paths)
+        self.assertFalse(db.load_config()["pending_wipes"])
+        self.assertEqual(removal._wipe_paths(paths), paths)
+        self.assertTrue(self.save.exists())
+
+    def test_reclaimed_replaced_and_linked_folders_are_kept(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        delete = self.replace(removal, "_trash_or_delete_path", return_value="gio")
+        ids = {str(self.pfx): removal._identity(self.pfx)}
+        removal.remove_row(self.game)
+        def wipe():
+            return removal._wipe_paths([self.pfx], self.game, ids)
+        self.assertEqual(wipe(), [])
+        delete.assert_called_once()
+        delete.reset_mock()
+        self.con.execute("INSERT INTO games(name,exe_path,prefix_path) VALUES ('Other','x',?)",
+                         (str(self.pfx),))
+        self.con.commit()
+        self.assertEqual(wipe(), [self.pfx])
+        self.con.execute("DELETE FROM games")
+        self.con.commit()
+        moved = self.root / "moved"
+        self.pfx.rename(moved)
+        self.pfx.mkdir()
+        self.assertEqual(wipe(), [self.pfx])
+        self.pfx.rmdir()
+        self.pfx.symlink_to(moved)
+        self.assertEqual(wipe(), [self.pfx])
+        delete.assert_not_called()
+
+    def test_history_remaps_only_known_prefix_paths(self):
+        new = self.root / "new"
+        external = str(self.root / "Demo@11" / "save")
+        paths = json.dumps([str(self.save), external])
+        self.con.execute("UPDATE games SET prefix_path=?", (str(new),))
+        removal.history_saves_to_game(self.con, dict(prefix_path=str(self.pfx),
+                                                     custom_save_paths=paths), 1)
+        saved = self.con.execute("SELECT custom_save_paths FROM games").fetchone()[0]
+        self.assertEqual(json.loads(saved), [str(new / "drive_c" / "only.save"), external])
+
+    def test_upgrade_archives_legacy_records_once(self):
+        self.con.execute("INSERT INTO playtime_archive(exe_filename,game_name,game_type,"
+                         "archived_at,playtime_minutes) VALUES ('old','Old','native','2020',500)")
+        self.con.commit()
+        db.init_db()
+        db.init_db()
+        self.assertEqual(self.con.execute("SELECT game_name, playtime_minutes "
+                                          "FROM legacy_playtime_archive").fetchall(), [("Old", 500)])
+        self.assertEqual(removal.history_rows(), [])
+
+
+class SaveSafety(DesktopCase):
+    def setUp(self):
+        super().setUp()
+        self.replace(engine, "GAME_BACKUPS", self.root / "games")
+        self.replace(saves_ui, "NAGO_MANUAL_BACKUPS", self.root / "legacy")
+        self.game = dict(id=1, name="Demo")
+        self.a, self.b = self.root / "a", self.root / "b"
+        self.a.write_bytes(b"first")
+        self.b.write_bytes(b"second")
+
+    def test_identity_survives_title_collisions_and_readd(self):
+        for gid, name in enumerate(("Demo", "Demo", "Demo.", "Demo.old", "Demo.staging"), 1):
+            self.a.write_text(str(gid))
+            saves_ui.raw_backup(dict(id=gid, name=name), [self.a])
+        saves_ui.raw_restore(dict(id=99, name="Renamed", backup_key="1"), [self.a])
+        self.assertEqual(self.a.read_text(), "1")
+        self.assertIs(engine._lock_for(self.game), engine._lock_for(dict(id=99, backup_key="1")))
+
+    def test_missing_source_preserves_complete_snapshot_and_rotation(self):
+        saves_ui.raw_backup(self.game, [self.a, self.b])
+        self.b.unlink()
+        self.a.write_text("changed")
+        with self.assertRaises(ValueError):
+            saves_ui.raw_backup(self.game, [self.a, self.b])
+        self.assertEqual((saves_ui.raw_source(self.game) / "b").read_text(), "second")
+        saves_ui.raw_backup(self.game, [self.a])
+        self.assertEqual((saves_ui.raw_root(self.game) / "previous" / "b").read_text(), "second")
+
+    def test_interrupted_manual_restore_rolls_back(self):
+        saves_ui.raw_backup(self.game, [self.a, self.b])
+        self.a.write_text("live")
+        self.b.write_text("newer")
+        copy = save_safety.atomic_copy
+        def fail_second(src, dst):
+            if src.name == "b":
+                raise OSError("disk full")
+            copy(src, dst)
+        with patch.object(save_safety, "atomic_copy", fail_second), self.assertRaises(OSError):
+            saves_ui.raw_restore(self.game, [self.a, self.b])
+        self.assertEqual([self.a.read_text(), self.b.read_text()], ["live", "newer"])
+
+    def test_redirected_same_file_requires_new_confirmation_on_change(self):
+        dst = self.root / "current" / "drive_c" / "save"
+        dst.parent.mkdir(parents=True)
+        dst.write_text("newer")
+        game = dict(self.game, game_type="proton", prefix_path=str(dst.parent.parent))
+        data = {"games": {"Demo": {"files": {"/old/drive_c/save": {"change": "Same"}}}}}
+        with patch.object(engine, "_Session") as session:
+            api = session.return_value.__enter__.return_value
+            api.run.return_value = data
+            plan = engine.restore_plan(game, "Demo")
+            self.assertEqual(plan["overwrite"], 1)
+            dst.write_text("changed")
+            with self.assertRaises(engine.EngineError):
+                engine.restore(game, "Demo", approved=plan)
+            self.assertTrue(all("--preview" in c.args[0] for c in api.run.call_args_list))
+
+    def test_failed_ludusavi_restore_recovers_live_file(self):
+        data = {"games": {"Demo": {"files": {str(self.a): {}}}}}
+        def run(args, **kw):
+            if "--force" in args:
+                self.a.write_text("partial")
+                return dict(data, errors={"someGamesFailed": True})
+            return data
+        with patch.object(engine, "_Session") as session:
+            session.return_value.__enter__.return_value.run.side_effect = run
+            plan = engine.restore_plan(self.game, "Demo")
+            with self.assertRaises(engine.EngineError):
+                engine.restore(self.game, "Demo", approved=plan)
+        self.assertEqual(self.a.read_text(), "first")
+
+    def test_legacy_snapshot_requires_confirmation_and_survives_new_backup(self):
+        old = saves_ui.NAGO_MANUAL_BACKUPS / "Demo"
+        old.mkdir(parents=True)
+        (old / "a").write_text("legacy")
+        with self.assertRaises(ValueError):
+            saves_ui.raw_restore(self.game, [self.a])
+        approval = saves_ui.raw_approval(old, [self.a])
+        saves_ui.raw_restore(self.game, [self.a], approval)
+        self.assertEqual(self.a.read_text(), "legacy")
+        self.a.write_text("recent")
+        saves_ui.raw_backup(self.game, [self.a])
+        self.assertEqual((old / "a").read_text(), "legacy")
+
+    def test_raw_restore_refuses_snapshot_swapped_after_preview(self):
+        saves_ui.raw_backup(self.game, [self.a])
+        approved = saves_ui.raw_approval(saves_ui.raw_source(self.game), [self.a])
+        saves_ui.raw_backup(self.game, [self.a])
+        with self.assertRaises(ValueError):
+            saves_ui.raw_restore(self.game, [self.a], approved)
+
+    def test_version_picker_previews_selected_snapshot_before_force(self):
+        from nago_launcher import game_dialog
+        from PyQt6.QtWidgets import QDialog, QMessageBox
+        from unittest.mock import Mock
+        ui = Mock()
+        ui.game = self.game
+        ui._restore_blocked_by_running.return_value = False
+        versions = [dict(name=n, root="/fixture", kind="manual", legacy=False)
+                    for n in ("newest", "older")]
+        picker = self.replace(game_dialog, "RestoreVersionPickerDialog").return_value
+        picker.exec.return_value = QDialog.DialogCode.Accepted
+        picker.chosen.return_value = ("/fixture", "older", "Demo")
+        picker.deleted_any = False
+        jobs = self.replace(game_dialog, "run_job")
+        self.replace(game_dialog.NAGOMessageBox, "question", return_value=QMessageBox.StandardButton.No)
+        game_dialog.GameDialog._bk_show_versions(ui, "Demo", versions, -1)
+        self.assertEqual(jobs.call_args.args, (engine.restore_plan, self.game, "Demo", versions[1]))
+        jobs.call_args.kwargs["on_done"]({"files": [str(self.a)], "overwrite": 1})
+        jobs.assert_called_once()
+
+    def test_manual_backup_empty_source_never_rotates_good_copy(self):
+        saves_ui.raw_backup(self.game, [self.a])
+        folder = self.root / "empty"
+        folder.mkdir()
+        with self.assertRaises(ValueError):
+            saves_ui.raw_backup(self.game, [self.a, folder])
+        self.assertEqual((saves_ui.raw_source(self.game) / "a").read_bytes(), b"first")
+        self.assertFalse((saves_ui.raw_root(self.game) / "previous").exists())
+
+    def test_same_version_name_distinguishes_earlier_match(self):
+        picker = saves_ui.RestoreVersionPickerDialog
+        self.replace(picker, "_start_sizing")
+        versions = [dict(root="/fixture", name=".", title=title) for title in ("Old", "Demo")]
+        dialog = picker(None, "Game", "Demo", versions)
+        self.assertEqual(dialog.chosen(), ("/fixture", ".", "Old"))
+        dialog._list.setCurrentRow(1)
+        self.assertEqual(dialog.chosen(), ("/fixture", ".", "Demo"))

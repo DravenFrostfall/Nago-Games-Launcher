@@ -41,9 +41,9 @@ from .prefix import (
 )
 from .keepawake import _ControllerKeepAwake
 from .removal import (
-    _archive_store_key, _containing_prefix, history_cats_to_game,
+    _archive_store_key, _containing_prefix, _identity, history_cats_to_game,
     history_find_library_match, history_icon_to_game, history_saves_to_game,
-    restore_from_history,
+    restore_from_history, remap_saved_paths,
 )
 from .art_workers import _prune_thumb_cache
 from .cards import _CatDropContainer, _RunDot, _RunDotPlacer, DraggableCategoryButton
@@ -1476,13 +1476,14 @@ class MainWindow(QMainWindow):
                 # Installed inside a prefix (kept when it moved to History):
                 # run it from that prefix again, not a new empty one.
                 _pfx = str(derive_prefix_path(name, new_id))
-                _home_pfx = _containing_prefix(h.get("exe_path") or "")
+                _home_pfx = h.get("prefix_path") or _containing_prefix(h.get("exe_path") or "")
                 if _home_pfx:
                     _ids, _paths = _live_prefix_claims(new_id)
                     if not _prefix_is_claimed(_home_pfx, _ids, _paths):
                         _pfx = _home_pfx
-                con.execute("UPDATE games SET prefix_path=?, prefix_owned=1 WHERE id=?",
-                            (_pfx, new_id))
+                owned = int(h.get("prefix_owned") or 0) if _pfx == h.get("prefix_path") else 1
+                con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
+                            (_pfx, owned, new_id))
             history_icon_to_game(con, h, new_id, name)
             if float(h.get("rating") or 0):
                 con.execute("UPDATE games SET rating=? WHERE id=?", (float(h["rating"]), new_id))
@@ -1782,6 +1783,13 @@ class MainWindow(QMainWindow):
                 exe_in_old = _cand
         can_use_old = (not exe_in_new) or bool(exe_in_old)
 
+        identities = {p: _identity(p) for p in (new_pfx, old_pfx)}
+
+        def trash_unused(path):
+            if not identities[path] or _identity(path) != identities[path]:
+                return "failed"
+            return _trash_or_delete_path(path)
+
         _head = (f"<b>{gname}</b> has two Wine prefixes:<br><br>"
                  f"<b>New</b> — fresh install (game files):<br>"
                  f"<code>{new_pfx}</code><br><br>"
@@ -1808,9 +1816,12 @@ class MainWindow(QMainWindow):
         choice = box.result_label()
 
         if choice == "Use Old":
-            how = _trash_or_delete_path(new_pfx)
-            _NAGOLog.session(f"[add-game] {tag}: chose old prefix, removed new ({how}): {new_pfx}")
-            con.execute("UPDATE games SET prefix_path=? WHERE id=?", (old_pfx, new_id))
+            if not identities[old_pfx] or identities[old_pfx] != _identity(old_pfx):
+                return "Prefix changed. Both folders kept."
+            updated = con.execute("UPDATE games SET prefix_path=? WHERE id=?", (old_pfx, new_id))
+            if updated.rowcount != 1:
+                con.rollback()
+                return "Entry changed. Both folders kept."
             if exe_in_old:
                 con.execute("UPDATE games SET exe_path=? WHERE id=?", (exe_in_old, new_id))
                 _NAGOLog.session(f"[add-game] {tag}: exe_path remapped into old prefix: {exe_in_old}")
@@ -1819,11 +1830,15 @@ class MainWindow(QMainWindow):
                 if _inst_old and Path(_inst_old).is_dir():
                     con.execute("UPDATE games SET install_dir=? WHERE id=?", (_inst_old, new_id))
             con.commit()
+            if trash_unused(new_pfx) == "failed":
+                return "Using the old prefix. New folder kept on disk."
             return f"Kept old prefix for {gname}"
 
         if choice in ("Use New", "Trash Old"):
-            how = _trash_or_delete_path(old_pfx)
-            _NAGOLog.session(f"[add-game] {tag}: chose new prefix, removed old ({how}): {old_pfx}")
+            how = trash_unused(old_pfx)
+            if how == "failed":
+                return "Using the new prefix. Old folder kept on disk."
+            _NAGOLog.session(f"[add-game] {tag}: moved old prefix to Trash: {old_pfx}")
         else:
             _NAGOLog.session(f"[add-game] {tag}: kept new prefix, left old on disk: {old_pfx}")
 
@@ -2319,6 +2334,9 @@ class MainWindow(QMainWindow):
                                 )
                                 _prefix_restore_msg = f"Prefix restored for {_gname}"
 
+                if _restore and _restore.get("save_prefix"):
+                    remap_saved_paths(con, new_id, _restore["save_prefix"])
+                    con.commit()
             finally:
                 con.close()
             # Insert the new card in-place — no full rebuild, no flash.

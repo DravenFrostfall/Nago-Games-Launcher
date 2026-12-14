@@ -89,7 +89,7 @@ class RestoreVersionPickerDialog(_NAGODialog):
     VersionSizeWorker returns them.
 
     versions: dicts with name / when / locked / root. root_labels: root →
-    "Manual" / "Auto". After exec: chosen() is (root, backup id) when
+    "Manual" / "Auto". After exec: chosen() is (root, backup id, title) when
     accepted; deleted_any says whether anything went to the Trash.
     """
 
@@ -101,10 +101,6 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self._overwrite_count = int(overwrite_count)
         self._game_name = game_name
         self._title = title
-        # Each backup's own Ludusavi title: the game's folder can hold
-        # backups made under an earlier match.
-        self._vtitle = {(v.get("root", ""), v["name"]): (v.get("title") or title)
-                        for v in versions}
         self._versions = list(versions)
         self._labels = dict(root_labels or {})
         self._tagged = len({v.get("root", "") for v in self._versions}) > 1
@@ -139,7 +135,7 @@ class RestoreVersionPickerDialog(_NAGODialog):
         elif self._overwrite_count == 0:
             _sub_txt = "No save files exist yet, so restoring overwrites nothing."
         else:
-            _sub_txt = "Restoring one overwrites the current save files."
+            _sub_txt = "NAGO checks for existing saves after you choose a version."
         sub = QLabel(_sub_txt + " Deleted backups go to the Trash.")
         sub.setWordWrap(True)
         lay.addWidget(sub)
@@ -212,13 +208,15 @@ class RestoreVersionPickerDialog(_NAGODialog):
             tag = (f"{self._labels.get(v.get('root', ''), '')}   ·   "
                    if self._tagged else "")
             base = tag + self._base_text(v)
-            vt = self._vtitle.get((v.get("root", ""), v["name"]), self._title)
+            vt = v.get("title") or self._title
             if vt != self._title:
                 base += f"   ·   as {vt}"
             it = QListWidgetItem(f"{base}      …")
-            it.setData(Qt.ItemDataRole.UserRole, (v.get("root", ""), v["name"]))
+            # Different matches can both have an initial backup named ".".
+            key = (v.get("root", ""), v["name"], vt)
+            it.setData(Qt.ItemDataRole.UserRole, key)
             self._list.addItem(it)
-            self._row_base[(v.get("root", ""), v["name"])] = base
+            self._row_base[key] = base
         if self._list.count():
             self._list.setCurrentRow(0)
 
@@ -279,20 +277,20 @@ class RestoreVersionPickerDialog(_NAGODialog):
     def _start_sizing(self):
         by_root: dict = {}
         for v in self._versions:
-            key = (v.get("root", ""), self._vtitle.get((v.get("root", ""), v["name"]), self._title))
+            key = (v.get("root", ""), v.get("title") or self._title)
             by_root.setdefault(key, []).append(v["name"])
         for (root, vt), names in by_root.items():
             w = VersionSizeWorker(self._game, vt, root, names)
-            w.sized.connect(lambda n, c, b, r=root: self._on_sized(r, n, c, b))
+            w.sized.connect(lambda n, c, b, r=root, t=vt: self._on_sized((r, n, t), c, b))
             w.finished.connect(w.deleteLater)
             self._size_workers.append(w)
             w.start()
 
-    def _on_sized(self, root: str, name: str, count: int, total_bytes: int):
-        it = self._row_of((root, name))
+    def _on_sized(self, key, count: int, total_bytes: int):
+        it = self._row_of(key)
         if it is None:
             return
-        base = self._row_base.get((root, name), "")
+        base = self._row_base.get(key, "")
         if count < 0 or total_bytes < 0:
             tail = "size unavailable"
         else:
@@ -309,8 +307,10 @@ class RestoreVersionPickerDialog(_NAGODialog):
         key = self._selected()
         if not key:
             return
-        root, name = key
-        vt = self._vtitle.get(key, self._title)
+        root, name, vt = key
+        if any(v.get("legacy") and v["root"] == root for v in self._versions):
+            NAGOMessageBox.warning(self, "Shared Backup", "Legacy backups may belong to another game.")
+            return
         plan = backup_delete_plan(root, vt, name)
         if plan.get("error"):
             NAGOMessageBox.warning(self, "Delete Backup", plan["error"])
@@ -337,10 +337,11 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self.deleted_any = True
         gone = set(plan["names"])
         self._versions = [v for v in self._versions
-                          if not (v.get("root", "") == root and v["name"] in gone)]
+                          if not (v.get("root", "") == root and v["name"] in gone
+                                  and (v.get("title") or self._title) == vt)]
         row = self._list.row(it) if it is not None else 0
         for n in gone:
-            r = self._row_of((root, n))
+            r = self._row_of((root, n, vt))
             if r is not None:
                 self._list.takeItem(self._list.row(r))
         if not self._list.count():
@@ -349,7 +350,11 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self._list.setCurrentRow(min(row, self._list.count() - 1))
 
     def _on_delete_all(self):
-        pairs = sorted({(v.get("root", ""), self._vtitle.get((v.get("root", ""), v["name"]), self._title))
+        if any(v.get("legacy") for v in self._versions):
+            NAGOMessageBox.warning(self, "Shared Backups",
+                                   "This list includes legacy backups. Delete individual game backups instead.")
+            return
+        pairs = sorted({(v.get("root", ""), v.get("title") or self._title)
                         for v in self._versions})
         folders = [f for f in (ludusavi_backup_folder(r, t) for r, t in pairs) if f is not None]
         if not folders:
@@ -372,8 +377,7 @@ class RestoreVersionPickerDialog(_NAGODialog):
         self.reject()
 
     def chosen(self) -> tuple:
-        """(root, backup id) of the selected row, or ('', '')."""
-        return self._selected() or ("", "")
+        return self._selected() or ("", "", "")
 
     def chosen_backup_id(self) -> str:
         return self.chosen()[1]
@@ -518,6 +522,8 @@ def backup_delete_plan(root: str, title: str, name: str) -> dict:
         return {"error": f"Backup {name} isn't in the index."}
     e = entries[idx]
     names = [name] + [entries[c]["name"] for c in e["children"]]
+    if any(n != "." and (not n or n == ".." or Path(n).name != n) for n in names):
+        return {"error": "The index contains an unsafe backup path."}
     if e["locked"] or any(entries[c]["locked"] for c in e["children"]):
         return {"error": "This backup is locked in ludusavi (or one built on it "
                          "is), so it isn't deleted. Unlock it in ludusavi first."}
@@ -616,146 +622,151 @@ def delete_all_backups(folders: list) -> str:
     return ""
 
 
-class ManualBackupWorker(_NAGOThread):
-    """Raw-copy fallback backup when ludusavi finds nothing.
-    Copies each stored path (file or directory) into
-    NAGO_MANUAL_BACKUPS/<sanitized_title>/, replacing the destination."""
-    done   = pyqtSignal(dict)
-    failed = pyqtSignal(str)
+def raw_root(game):
+    from .backup_engine import backup_root
+    return backup_root(game).parent / "raw"
 
-    def __init__(self, game: dict, paths: list):
-        super().__init__()
-        self._game  = game
-        self._paths = paths
 
-    def run(self):
-        import datetime as _dt
-        title   = (self._game.get("name") or "game").strip()
-        safe    = _ludusavi_sanitize_title(title)
-        dest    = NAGO_MANUAL_BACKUPS / safe
-        staging = NAGO_MANUAL_BACKUPS / (safe + ".staging")
-        old     = NAGO_MANUAL_BACKUPS / (safe + ".old")
-        # Each path is stored under its last component, so two entries with the
-        # same one (…/Game/saves and …/Profile/saves) used to be merged into a
-        # single folder — and a restore then wrote that mix back to both.
-        _names = [Path(p).name for p in self._paths]
-        _dupes = sorted({n for n in _names if _names.count(n) > 1})
-        if _dupes:
-            self.failed.emit(
-                "Two save paths end in the same name ("
-                + ", ".join(f'"{d}"' for d in _dupes)
-                + ") and would overwrite each other in the backup.\n\n"
-                "Open Save Paths and remove one, or pick their parent folder."
-            )
-            return
-        try:
-            # Copy into a staging folder first. The existing backup is NOT
-            # touched until we've confirmed there's something to replace it with,
-            # so backing up a game with no save files can never wipe a good backup.
-            if staging.exists():
-                shutil.rmtree(staging)
-            staging.mkdir(parents=True, exist_ok=True)
-            copied_files = 0
-            copied_bytes = 0
-            for p in self._paths:
-                src_path = Path(p)
-                if not src_path.exists():
-                    _NAGOLog.session(f"[manual-backup] skip missing: {p}")
-                    continue
-                if src_path.is_dir():
-                    dst = staging / src_path.name
-                    shutil.copytree(str(src_path), str(dst), dirs_exist_ok=True)
-                    for f in dst.rglob("*"):
-                        if f.is_file():
-                            copied_files += 1
-                            copied_bytes += f.stat().st_size
-                else:
-                    shutil.copy2(str(src_path), str(staging / src_path.name))
-                    copied_files += 1
-                    copied_bytes += src_path.stat().st_size
+def raw_source(game):
+    root = raw_root(game)
+    if root.is_symlink():
+        raise OSError("Unsafe backup folder.")
+    for name in ("current", "previous"):
+        candidate = root / name
+        if candidate.is_dir() and not candidate.is_symlink():
+            return candidate
+    # Title-only copies are read-only and require explicit confirmation.
+    title = _ludusavi_sanitize_title((game.get("name") or "").strip())
+    legacy = NAGO_MANUAL_BACKUPS / title
+    if title and legacy.is_dir() and not legacy.is_symlink():
+        return legacy
+    return root / "current"
 
-            if copied_files == 0:
-                # Nothing to back up — discard staging, leave the old backup as-is.
-                shutil.rmtree(staging, ignore_errors=True)
-                _NAGOLog.session(
-                    f"[manual-backup] no files found for '{title}' — "
-                    f"existing backup left untouched"
-                )
-                self.failed.emit(
-                    "No save files were found to back up.\n\n"
-                    "Your existing backup was left untouched."
-                )
-                return
 
-            # Swap staging into place: move the current backup aside, move
-            # staging in, then drop the old one. Renames are within one folder
-            # (same filesystem), so each step is atomic.
+def _save_paths(paths):
+    paths = [Path(p).expanduser() for p in paths]
+    if not paths or any(not p.is_absolute() or not p.name or ".." in p.parts for p in paths):
+        raise ValueError("Choose absolute save paths.")
+    if len({p.name for p in paths}) != len(paths):
+        raise ValueError("Two save paths end in the same name.")
+    return paths
+
+
+def _files(path):
+    if path.is_symlink():
+        raise ValueError(f"Linked save item requires an explicit path: {path}")
+    if path.is_file():
+        yield path
+    elif path.is_dir():
+        for child in path.iterdir():
+            yield from _files(child)
+    else:
+        raise ValueError(f"Missing or unsupported save path: {path}")
+
+
+def raw_backup(game, paths):
+    import datetime
+    import tempfile
+    from .backup_engine import _lock_for
+    if not (game.get("backup_key") or game.get("id")):
+        raise ValueError("Save the library entry before backing up.")
+    root = raw_root(game)
+    with _lock_for(game):
+        root.mkdir(parents=True, exist_ok=True)
+        dest, previous = root / "current", root / "previous"
+        if root.is_symlink() or dest.is_symlink() or previous.is_symlink():
+            raise ValueError("Unsafe backup folder.")
+        count = size = 0
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            stage = Path(tmp) / "snapshot"
+            for src in _save_paths(paths):
+                if root.resolve().is_relative_to(src.resolve()) or src.resolve().is_relative_to(root.resolve()):
+                    raise ValueError("Save paths must be separate from the backup folder.")
+                before = count
+                for item in _files(src):
+                    target = stage / src.name / item.relative_to(src)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, target)
+                    size += target.stat().st_size
+                    count += 1
+                if before == count:
+                    raise ValueError(f"No save files found in {src}. Existing backup kept.")
             if dest.exists():
-                if old.exists():
-                    shutil.rmtree(old, ignore_errors=True)
-                dest.rename(old)
-            staging.rename(dest)
-            if old.exists():
-                shutil.rmtree(old, ignore_errors=True)
-
-            self.done.emit({
-                "fileCount":  copied_files,
-                "totalBytes": copied_bytes,
-                "dest":       str(dest),
-                "stamp":      _fmt_stamp_short(_dt.datetime.now()),
-            })
-        except Exception as e:
-            # If we'd already moved the old backup aside, put it back so a
-            # failed swap never leaves the user with no backup.
+                if previous.exists():
+                    shutil.rmtree(previous)
+                dest.rename(previous)
             try:
-                if not dest.exists() and old.exists():
-                    old.rename(dest)
+                stage.rename(dest)
             except Exception:
-                pass
-            shutil.rmtree(staging, ignore_errors=True)
-            self.failed.emit(str(e))
+                if previous.exists() and not dest.exists():
+                    previous.rename(dest)
+                raise
+        return dict(fileCount=count, totalBytes=size, dest=str(dest),
+                    stamp=_fmt_stamp_short(datetime.datetime.now()))
 
 
-class ManualRestoreWorker(_NAGOThread):
-    """Reverse of ManualBackupWorker — copies backed-up files from
-    NAGO_MANUAL_BACKUPS/<title>/<basename> back to their original locations
-    stored in custom_save_paths. Overwrites live files (caller has confirmed)."""
-    done   = pyqtSignal(dict)
+def raw_approval(source, paths):
+    """Bind the confirmation to the snapshot and the chosen live locations."""
+    def stamp(p):
+        try:
+            st = p.stat()
+        except FileNotFoundError:
+            return None
+        return p.resolve(), st.st_dev, st.st_ino, st.st_ctime_ns
+    return stamp(source), [stamp(p) for p in _save_paths(paths)]
+
+
+def raw_restore(game, paths, approved=None):
+    from .backup_engine import _lock_for
+    from .save_safety import atomic_copy, rollback_files
+    with _lock_for(game):
+        source = raw_source(game)
+        if approved is not None and raw_approval(source, paths) != approved:
+            raise ValueError("The backup changed. Review it again.")
+        if source.parent == NAGO_MANUAL_BACKUPS and approved is None:
+            raise ValueError("Confirm the legacy backup first.")
+        copies = []
+        for dst in _save_paths(paths):
+            src = source / dst.name
+            if (dst.resolve().is_relative_to(source.resolve())
+                    or source.resolve().is_relative_to(dst.resolve())):
+                raise ValueError("Restore destination overlaps the backup.")
+            for item in _files(src):
+                target = dst / item.relative_to(src)
+                if not target.resolve().is_relative_to(dst.resolve()):
+                    raise ValueError(f"Save path escapes the selected folder: {target}")
+                copies.append((item, target))
+        with rollback_files([target for _, target in copies]):
+            for item, target in copies:
+                atomic_copy(item, target)
+        return {"restored": len(copies)}
+
+
+class ManualBackupWorker(_NAGOThread):
+    done = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
-    def __init__(self, game: dict, paths: list):
+    def __init__(self, game, paths):
         super().__init__()
-        self._game  = game
-        self._paths = paths
+        self._game, self._paths = game, paths
 
     def run(self):
-        title = (self._game.get("name") or "game").strip()
-        safe  = _ludusavi_sanitize_title(title)
-        src_root = NAGO_MANUAL_BACKUPS / safe
-        if not src_root.is_dir():
-            self.failed.emit("No manual backup found on disk.")
-            return
         try:
-            restored = 0
-            for orig in self._paths:
-                orig_path = Path(orig)
-                basename  = orig_path.name
-                backup_item = src_root / basename
-                if not backup_item.exists():
-                    _NAGOLog.session(f"[manual-restore] backup missing for: {basename}")
-                    continue
-                if backup_item.is_dir():
-                    # Restore directory contents back into the original location
-                    orig_path.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(str(backup_item), str(orig_path), dirs_exist_ok=True)
-                    restored += sum(1 for f in backup_item.rglob("*") if f.is_file())
-                else:
-                    orig_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(str(backup_item), str(orig_path))
-                    restored += 1
-            self.done.emit({"restored": restored})
-        except Exception as e:
-            self.failed.emit(str(e))
+            self.done.emit(raw_backup(self._game, self._paths))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ManualRestoreWorker(ManualBackupWorker):
+    def __init__(self, game, paths, approved=None):
+        super().__init__(game, paths)
+        self._approved = approved
+
+    def run(self):
+        try:
+            self.done.emit(raw_restore(self._game, self._paths, self._approved))
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 # ── Save locations list (Save backups tab) ────────────────────────────────────

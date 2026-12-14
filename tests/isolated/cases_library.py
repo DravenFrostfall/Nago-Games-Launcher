@@ -1,0 +1,82 @@
+"""Regression coverage for library views, session cleanup and shared settings."""
+import json
+from unittest.mock import Mock
+
+from nago_launcher import db, library_page
+from nago_launcher.settings_page import SettingsPage
+from profile_case import DesktopCase
+
+
+class LibraryTests(DesktopCase):
+    def setUp(self):
+        super().setUp()
+        self.page = library_page.LibraryPage(db.load_config())
+        self.page._initial_done = True
+
+    def test_filtered_reordering_preserves_hidden_and_unmatched_slots(self):
+        con = self.connect()
+        con.executemany("INSERT INTO games(name,exe_path,hidden,sort_pos) VALUES (?,?,?,?)",
+                        [(name, str(i), i == 2, i) for i, name in
+                         enumerate(["Cat A", "Dog", "Cat B", "Cat C"])])
+        con.commit()
+        cat = db.db_add_category("Animals")
+        con.executemany("INSERT INTO game_categories(game_id,category_id,sort_pos) VALUES (?,?,?)",
+                        [(i, cat, 4-i) for i in range(1, 5)])
+        con.commit()
+        self.page.reload("Cat")
+        self.page.container.reorder_requested.emit(1, -1)
+        self.page.reload("Cat", cat)
+        self.assertEqual([g["id"] for g in self.page._games], [4, 1])
+        self.page.container.reorder_requested.emit(1, 4)
+        self.assertEqual(con.execute("SELECT id,sort_pos FROM games ORDER BY sort_pos").fetchall(),
+                         [(4, 0), (2, 1), (3, 2), (1, 3)])
+        self.assertEqual(con.execute("SELECT game_id,sort_pos FROM game_categories "
+                                     "ORDER BY sort_pos").fetchall(),
+                         [(1, 0), (3, 1), (2, 2), (4, 3)])
+        self.page._apply_filter("missing", cat)
+        self.assertEqual(self.page.last_count, 3)
+        self.assertEqual(self.page._empty_lbl_e.text(), "No matches found")
+
+    def test_last_hdr_game_restores_display_once(self):
+        self.page._hdr_games = {1: "restore", 2: ""}
+        self.assertEqual(self.page._release_hdr(1), "")
+        self.assertEqual(self.page._release_hdr(2), "restore")
+        self.assertEqual(self.page._release_hdr(2), "")
+
+    def test_failed_playtime_write_still_cleans_up_and_backs_up_before_post_exit(self):
+        page = self.page
+        page._hdr_games = {1: "restore"}
+        upscaler = Mock()
+        page._upscale_procs[1] = upscaler
+        self.replace(page, "_flush_playtime", side_effect=OSError("locked"))
+        log = self.replace(library_page._NAGOLog, "session")
+        self.replace(page, "_set_last_played")
+        self.replace(page, "_stop_comet")
+        restore = self.replace(page, "_run_hdr_restore")
+        backup = self.replace(page, "_auto_backup_game")
+        post = self.replace(page, "_run_post_exit")
+        page._finish_game(1, "sync", True, 1)
+        upscaler.terminate.assert_called_once()
+        self.assertIn("playtime failed", log.call_args.args[0])
+        self.assertEqual(restore.call_args.args[0], "restore")
+        post.assert_not_called()
+        backup.call_args.kwargs["on_finished"]()
+        post.assert_called_once_with("sync")
+
+
+class SettingsTests(DesktopCase):
+    def test_save_merges_background_changes_and_revert_drops_unsaved_edits(self):
+        settings = SettingsPage(db.load_config())
+        settings._add_env_row("WINEDLLOVERRIDES", "dinput8=n,b")
+        settings._pg_shader_cache_chk.setChecked(True)
+        db.merge_save_config({"umu_checked": {"runtime": 123}})
+        settings._save()
+        saved = json.loads(db.CFG_PATH.read_text())
+        self.assertEqual(saved["umu_checked"], {"runtime": 123})
+        self.assertTrue(saved["per_game_shader_cache"])
+        self.assertEqual(saved["global_env"], "WINEDLLOVERRIDES=dinput8=n,b")
+        settings._pg_shader_cache_chk.setChecked(False)
+        settings._add_env_row("DEBUG", "1")
+        settings.revert()
+        self.assertTrue(settings._pg_shader_cache_chk.isChecked())
+        self.assertEqual(settings._collect_global_env(), saved["global_env"])

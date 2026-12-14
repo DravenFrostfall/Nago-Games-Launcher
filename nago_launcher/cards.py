@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
 
 from .common import (
     _human_size, LUDUSAVI_AUTO_BACKUPS, LUDUSAVI_BACKUPS, LUDUSAVI_MANUAL_BACKUPS,
-    NAGO_MANUAL_BACKUPS, NAGO_SAVE_BACKUPS, UTIL_NOUN,
+    NAGO_SAVE_BACKUPS, UTIL_NOUN,
 )
 from .logs import _NAGOLog
 from .db import db_con, format_playtime, load_config
@@ -27,7 +27,7 @@ from .theme import _current_theme, _pill_sizes, _t, _tint, DEFAULT_ACCENT
 from .icons import _load_phosphor_font, _ph_family, _ph_fill_family
 from .menus import _make_menu_row, _make_submenu_row, _menu_stylesheet, _MenuHoverSync
 from .prefix import resolve_prefix
-from .saves_ui import _db_load_game, _ludusavi_sanitize_title
+from .saves_ui import _db_load_game, _ludusavi_sanitize_title, raw_source
 from .proton import _resolve_game_folder
 from .processes import _count_wineprefix_processes
 from . import theme  # live settings: read as theme.NAME so changes are seen
@@ -1528,18 +1528,16 @@ class GameCard(QFrame):
         # Open Saves Backup — only shown when a backup folder exists on disk.
         open_bk_act = None
         _bk_title = (self.game.get("ludusavi_title") or self.game.get("name") or "").strip()
-        _bk_name  = (self.game.get("name") or "").strip()
         _manual_bk = LUDUSAVI_MANUAL_BACKUPS / _ludusavi_sanitize_title(_bk_title) if _bk_title else None
         _auto_bk   = LUDUSAVI_AUTO_BACKUPS   / _ludusavi_sanitize_title(_bk_title) if _bk_title else None
-        # Raw-copy fallback backups live in a SEPARATE root (NAGO_MANUAL_BACKUPS),
-        # keyed on the game NAME, with NO mapping.yaml (ludusavi never touched
-        # them). The two ludusavi checks below would never see them — that's why
-        # "Open Saves Backup" was missing for manual (raw-copy) saves.
-        _raw_bk    = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title(_bk_name) if _bk_name else None
+        try:
+            _raw_bk = raw_source(self.game)
+            _raw_ok = _raw_bk.is_dir() and any(_raw_bk.iterdir())
+        except (OSError, ValueError):
+            _raw_bk, _raw_ok = None, False
         _bk_folder = None
         _manual_ok = bool(_manual_bk and _manual_bk.is_dir() and (_manual_bk / "mapping.yaml").exists())
         _auto_ok   = bool(_auto_bk   and _auto_bk.is_dir()   and (_auto_bk   / "mapping.yaml").exists())
-        _raw_ok    = bool(_raw_bk    and _raw_bk.is_dir()    and any(_raw_bk.iterdir()))
         # The rewrite's own folder: games/<backup_key or id>/{manual,auto}.
         _key = str(self.game.get("backup_key") or self.game.get("id") or "")
         _own_bk = NAGO_SAVE_BACKUPS / "games" / _key if _key else None

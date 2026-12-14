@@ -1,0 +1,21 @@
+# Regression tests
+
+From the repository root, use a Python environment with NAGO's dependencies installed.
+
+```sh
+python3 -m unittest discover -s tests -v
+QT_SCALE_FACTOR=1.5 python3 -m unittest discover -s tests -v
+```
+
+The outer run includes the launch tests and one entry for the isolated suite.
+The isolated suite prints its own results. To run just that suite, use
+`python3 -m unittest discover -s tests -p test_profiles.py -v`.
+
+NAGO resolves profile paths during import. The wrapper starts a fresh Python
+process with a temporary home, an empty executable search path and offscreen Qt
+before importing the launcher. Keep tests that open dialogs, migrate databases
+or inspect deletion targets in `isolated/cases_*.py` and use the wrapper.
+
+These tests exercise Qt control state, SQLite saves and launch plans. They
+simulate external runners, display capabilities and the backup tool. A passing
+run cannot verify monitor switching, visual layout or real game startup time.

@@ -1,0 +1,160 @@
+"""Use real SQLite migrations and filesystem fixtures. Never delete a game."""
+from unittest.mock import patch
+
+from nago_launcher import backup_engine as backups, db, prefix, removal
+from profile_case import ProfileCase
+
+
+class StorageTests(ProfileCase):
+    def setUp(self):
+        super().setUp()
+        self.replace(backups, "GAME_BACKUPS", self.root / "backups" / "games")
+        self.replace(removal, "NAGO_SAVE_BACKUPS", self.root / "backups")
+
+    def test_existing_database_migrates_twice_without_resetting_hdr_or_options(self):
+        con = self.connect()
+        con.executescript("""
+            CREATE TABLE games(id INTEGER PRIMARY KEY, name TEXT, exe_path TEXT,
+                game_type TEXT, env_vars TEXT, hdr_enabled INTEGER, gamescope_enabled INTEGER,
+                mangohud_enabled INTEGER, upscale_enabled INTEGER, playtime_minutes INTEGER, cover_path TEXT);
+            INSERT INTO games VALUES (1,'Demo','123','steam','A=B',1,1,1,1,42,'');
+            INSERT INTO games VALUES (2,'Demo','demo.exe','proton','A=C',1,1,1,1,15,'');
+        """)
+        for _ in range(2):
+            db.init_db()
+            rows = con.execute("SELECT id,env_vars,hdr_enabled,gamescope_enabled,"
+                               "mangohud_enabled,upscale_enabled,playtime_minutes,"
+                               "prefix_owned,steam_opts FROM games ORDER BY id").fetchall()
+            self.assertEqual(rows, [(1, "A=B", 1, 0, 0, 0, 42, 1, ""),
+                                    (2, "A=C", 1, 1, 1, 1, 15, 1, "")])
+            self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_history_restores_categories_and_backup_identity_without_overriding_args(self):
+        db.init_db()
+        con = self.connect()
+        con.execute("INSERT INTO games(name,game_type,exe_path,playtime_minutes,env_vars,"
+                    "launch_args,ludusavi_title,ludusavi_confirmed) "
+                    "VALUES ('Demo','proton','demo.exe',42,'KEY=old','--old','Demo Saves',1)")
+        con.commit()
+        cat = db.db_add_category("RPG")
+        db.db_set_game_categories(1, [cat])
+        cursor = con.execute("SELECT * FROM games WHERE id=1")
+        game = dict(zip([c[0] for c in cursor.description], cursor.fetchone()))
+        removal.history_add(game)
+        db.db_rename_category(cat, "Role Playing")
+        con.execute("DELETE FROM games WHERE id=1")
+        self.assertEqual(con.execute("SELECT * FROM game_categories").fetchall(), [])
+        con.execute("INSERT INTO games(name,game_type,exe_path,launch_args) "
+                    "VALUES ('Demo','proton','demo.exe','--new')")
+        removal.restore_from_history(con, 2, "proton", "", "demo.exe", "Demo", {"launch_args": "--new"})
+        row = con.execute("SELECT playtime_minutes,env_vars,launch_args,ludusavi_title,"
+                          "ludusavi_confirmed,backup_key FROM games WHERE id=2").fetchone()
+        self.assertEqual(row, (42, "KEY=old", "--new", "Demo Saves", 1, "1"))
+        self.assertEqual(db.db_get_game_categories(2), [cat])
+        self.assertEqual(removal.history_rows(), [])
+        self.assertEqual(backups.backup_root(dict(id=2, backup_key=row[-1])), backups.backup_root(game))
+
+    def test_same_title_and_manual_auto_backups_do_not_collide(self):
+        a = dict(id=1, name="Demo", game_type="steam")
+        b = dict(id=2, name="Demo", game_type="gog")
+        roots = {backups.backup_root(g, kind) for g in (a, b) for kind in ("manual", "auto")}
+        self.assertEqual(len(roots), 4)
+        for folder in roots:
+            folder.mkdir(parents=True)
+        self.assertEqual(removal._game_backup_dirs(a, [b]), [backups.backup_root(a).parent])
+
+    def test_restore_previews_selected_version_and_redirects_before_writing(self):
+        current = self.root / "current"
+        (current / "pfx" / "drive_c").mkdir(parents=True)
+        game = dict(id=4, game_type="proton", prefix_path=str(current))
+        version = dict(name="snapshot-1", title="Original title", root=str(backups.backup_root(game)))
+        old = self.root / "old"
+        save = str(old / "drive_c" / "save.dat")
+        data = {"games": {"Original title": {"files": {save: {"change": "Different"}}}}}
+        with patch.object(backups, "_Session") as session:
+            api = session.return_value.__enter__.return_value
+            api.run.return_value = data
+            result = backups.restore(game, "Renamed", version)
+            self.assertEqual([c[0] for c in api.method_calls], ["run", "rewrite", "run"])
+            preview, write = [c.args[0] for c in api.run.call_args_list]
+            self.assertIn("--preview", preview)
+            self.assertNotIn("--force", preview)
+            self.assertIn("--force", write)
+            for args in (preview, write):
+                self.assertEqual(args[-3:], ["--backup", "snapshot-1", "Original title"])
+            api.rewrite.assert_called_once_with(redirects=[{"source": str(old),
+                                                           "target": str(current / "pfx")}])
+            self.assertTrue(result["redirected"])
+            self.assertEqual(result["fileCount"], 1)
+
+    def test_empty_restore_never_writes(self):
+        with patch.object(backups, "_Session") as session:
+            api = session.return_value.__enter__.return_value
+            api.run.return_value = {"games": {}}
+            with self.assertRaises(backups.EngineError):
+                backups.restore(dict(id=3, game_type="native"), "Demo")
+            api.run.assert_called_once()
+            self.assertIn("--preview", api.run.call_args.args[0])
+            api.rewrite.assert_not_called()
+
+
+class PrefixTests(ProfileCase):
+    def setUp(self):
+        super().setUp()
+        db.init_db()
+        self.con = self.connect()
+        self.con.execute("INSERT INTO games(name,game_type,exe_path) VALUES ('Demo','proton','a.exe')")
+        self.con.commit()
+        self.prefixes = self.root / "prefixes"
+        self.prefixes.mkdir()
+        db.merge_save_config({"prefixes_path": str(self.prefixes)})
+        self.game = dict(id=1, game_type="proton", name="Demo", prefix_owned=1)
+
+    def test_legacy_recovery_prefers_exact_id_and_pins_across_rename(self):
+        for name in ("Other@11", "Old_1", "Original@1"):
+            (self.prefixes / name).mkdir()
+        chosen = prefix.resolve_prefix(self.game)
+        self.assertEqual(chosen, self.prefixes / "Original@1")
+        stored, = self.con.execute("SELECT prefix_path FROM games WHERE id=1").fetchone()
+        self.assertEqual(stored, str(chosen))
+        chosen.rename(self.prefixes / "moved")
+        self.assertEqual(prefix.resolve_prefix(dict(self.game, name="New", prefix_path=stored)), chosen)
+        self.assertFalse(chosen.exists())
+
+    def test_missing_custom_drive_aborts_without_creating_parent(self):
+        missing = self.root / "unmounted" / "Game"
+        path, error = prefix.prepare_prefix_for_run(dict(self.game, prefix_path=str(missing)))
+        self.assertTrue(error)
+        self.assertFalse(missing.parent.exists())
+
+    def test_prefix_wipe_excludes_borrowed_shared_and_linked_prefixes(self):
+        pfx = self.prefixes / "Demo@1"
+        pfx.mkdir()
+        game = dict(self.game, prefix_path=str(pfx))
+        link = self.root / "alias"
+        link.symlink_to(pfx)
+        # Production rejects everything under /tmp. Isolate that one location
+        # rule so the positive control actually exercises ownership checks.
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.assertEqual(removal._prefix_wipe_target(game), pfx)
+            self.assertIsNone(removal._prefix_wipe_target(dict(game, prefix_owned=0)))
+            self.assertIsNone(removal._prefix_wipe_target(dict(game, prefix_path=str(link))))
+            self.assertIsNone(removal._prefix_wipe_target(dict(game, game_type="steam")))
+            self.con.execute("INSERT INTO games(name,exe_path,is_tool,prefix_path) "
+                             "VALUES ('Helper','tool.exe',1,?)", (str(link / "pfx"),))
+            self.con.commit()
+            self.assertIsNone(removal._prefix_wipe_target(game))
+
+    def test_install_deletion_rejects_other_entries_and_sibling_path_prefixes(self):
+        folder = self.root / "Game"
+        folder.mkdir()
+        game = dict(self.game, install_dir=str(folder), exe_path=str(folder / "game.exe"))
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            sibling = dict(install_dir=str(self.root / "Game2"))
+            self.assertEqual(removal._install_delete_target(game, [sibling]), (folder, ""))
+            for key in ("exe_path", "prefix_path", "install_dir"):
+                target, reason = removal._install_delete_target(game, [{key: str(folder / "Other")}])
+                self.assertIsNone(target)
+                self.assertTrue(reason)
+            outside = dict(game, exe_path=str(self.root / "Game2" / "game.exe"))
+            self.assertIsNone(removal._install_delete_target(outside, [])[0])

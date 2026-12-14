@@ -1,5 +1,6 @@
 """Removing entries: what to delete and how, pending wipes, and the play history archive."""
 
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -15,8 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import (
-    _home_short, _human_size, _MONTH_ABBR, ART_PATH, LUDUSAVI_AUTO_BACKUPS,
-    LUDUSAVI_MANUAL_BACKUPS, NAGO_HOME, NAGO_MANUAL_BACKUPS, NAGO_SAVE_BACKUPS,
+    _home_short, _human_size, _MONTH_ABBR, ART_PATH, NAGO_HOME, NAGO_SAVE_BACKUPS,
     PREFIXES_PATH, THUMB_CACHE, TOOLS_HOME, UMU_HOME, UTIL_NOUN, UTIL_NOUN_PLURAL,
     XDG_DATA,
 )
@@ -26,12 +26,10 @@ from .gog import COMET_XDG_DATA
 from .icons import ph_label
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox
 from .prefix import (
-    _live_prefix_claims, _norm_prefix_path, _prefix_is_claimed,
-    find_prefix_references, get_prefixes_root, is_wine_prefix, resolve_prefix,
-    slugify,
+    _norm_prefix_path, _trash_or_delete_path, get_prefixes_root, is_wine_prefix, resolve_prefix,
+    slugify, _prefix_folder_id,
 )
 from .tools import _game_shader_cache_dir
-from .saves_ui import _ludusavi_sanitize_title
 from .stores import _load_gog_title_cache, _save_gog_title_cache
 from . import theme  # live settings: read as theme.NAME so changes are seen
 
@@ -140,7 +138,7 @@ _HISTORY_COLS = ("name", "game_type", "exe_path", "install_dir", "store_key",
                  "umu_store", "gog_id", "store_url", "launch_args", "env_vars",
                  "playtime_minutes", "last_session_minutes", "last_played",
                  "rating", "categories", "backup_key", "ludusavi_title",
-                 "ludusavi_confirmed", "use_ludusavi", "custom_save_paths")
+                 "ludusavi_confirmed", "use_ludusavi", "custom_save_paths", "prefix_path", "prefix_owned")
 
 
 def _real(p) -> str:
@@ -215,17 +213,61 @@ def _unsafe_delete_target(rp: str) -> str:
     return ""
 
 
-def _db_rows(exclude_id=None) -> list:
+def _db_rows(exclude_id=None, *, include_history=True) -> list | None:
+    """A failed ownership query must never look like an empty library."""
     try:
-        con = db_con()
-        cur = con.execute("SELECT * FROM games")
-        cols = [d[0] for d in cur.description]
-        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-        con.close()
+        with closing(db_con()) as con:
+            cur = con.execute("SELECT * FROM games")
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r)) for r in cur if r[0] != exclude_id]
+            if include_history:
+                cur = con.execute("SELECT 'history-' || id AS id, name, game_type, exe_path, "
+                                  "install_dir, prefix_path, backup_key, gog_id FROM history")
+                cols = [d[0] for d in cur.description]
+                rows.extend(dict(zip(cols, r)) for r in cur)
+            return rows
     except Exception as e:
         _NAGOLog.session(f"[warn] _db_rows: {e}")
-        return []
-    return [r for r in rows if r.get("id") != exclude_id]
+        return None
+
+
+def _identity(path):
+    """Capture a directory before asking for consent. Reject link traversal."""
+    try:
+        p = Path(path)
+        if not p.is_absolute() or p.resolve(strict=True) != p or not p.is_dir():
+            return None
+        st = p.lstat()
+        return (st.st_dev, st.st_ino, st.st_ctime_ns)
+    except (OSError, RuntimeError):
+        return None
+
+
+def _safe_prefix_folder(path, exclude_id=None):
+    if not _identity(path) or _unsafe_delete_target(str(path)):
+        return False
+    p = Path(path)
+    if {"steamapps", "compatdata"} & set(p.parts):
+        return False
+    managed = p.parent in (get_prefixes_root(), PREFIXES_PATH) and _prefix_folder_id(p.name)
+    if not (managed or is_wine_prefix(p) or is_wine_prefix(p / "pfx")):
+        return False
+    rows = _db_rows(exclude_id)
+    if rows is None:
+        return False
+    for row in rows:
+        other = (row.get("prefix_path") or "").strip()
+        if not other and isinstance(row["id"], int) and row.get("game_type") in ("proton", "gog"):
+            other = resolve_prefix(row, persist=False)
+        other = _norm_prefix_path(other) if other else ""
+        if (_prefix_folder_id(p.name) == str(row["id"]) or
+                (other and (_is_within(other, str(p)) or _is_within(str(p), other)))):
+            return False
+        for key in ("exe_path", "install_dir"):
+            value = row.get(key)
+            if value and _is_within(_real(value), str(p)):
+                return False
+    return True
 
 
 def _prefix_wipe_target(game: dict) -> "Path | None":
@@ -235,38 +277,15 @@ def _prefix_wipe_target(game: dict) -> "Path | None":
     prefix or inside NAGO's prefixes folder."""
     if (game.get("game_type") or "") not in ("proton", "gog"):
         return None
-    if game.get("prefix_owned") is not None and not int(game.get("prefix_owned") or 0):
+    if game.get("prefix_owned") not in (1, "1"):
         return None
     try:
         pfx = resolve_prefix(game, persist=False)
     except Exception:
         return None
-    rp = _norm_prefix_path(pfx)
-    if not os.path.isdir(rp) or os.path.islink(str(pfx).rstrip("/")):
+    if not _safe_prefix_folder(pfx, game.get("id")):
         return None
-    parts = Path(rp).parts
-    if "steamapps" in parts or "compatdata" in parts:
-        return None
-    gid = game.get("id")
-    if find_prefix_references(str(pfx), gid):
-        return None
-    ids, paths = _live_prefix_claims(gid)
-    if _prefix_is_claimed(rp, ids, paths):
-        return None
-    if _unsafe_delete_target(rp):
-        return None
-    # Another entry installed into this prefix (Run File in Prefix does that)
-    # would lose its game files with it.
-    for r in _db_rows(exclude_id=gid):
-        for k in ("exe_path", "install_dir"):
-            v = (r.get(k) or "").strip()
-            if v and not (k == "exe_path" and r.get("game_type") == "steam") \
-                    and _is_within(_real(v), rp):
-                return None
-    if not (is_wine_prefix(rp) or _is_within(rp, _real(get_prefixes_root()))
-            or _is_within(rp, _real(PREFIXES_PATH))):
-        return None
-    return Path(rp)
+    return Path(pfx)
 
 
 def _install_inside(game: dict, folder) -> bool:
@@ -304,42 +323,18 @@ def _shader_cache_target(game: dict) -> "Path | None":
 
 
 def _game_backup_dirs(game: dict, others: "list | None" = None) -> list:
-    """Save backups NAGO made for this game (its own per-game folder, the old
-    shared ludusavi manual and auto folders, raw copies), skipping any folder another entry's name or title maps to."""
-    title = (game.get("ludusavi_title") or game.get("name") or "").strip()
-    name = (game.get("name") or "").strip()
-    cands = []
-    if title:
-        t = _ludusavi_sanitize_title(title)
-        cands += [LUDUSAVI_MANUAL_BACKUPS / t, LUDUSAVI_AUTO_BACKUPS / t]
-    if name:
-        n = _ludusavi_sanitize_title(name)
-        cands += [NAGO_MANUAL_BACKUPS / n, NAGO_MANUAL_BACKUPS / (n + ".old"),
-                  NAGO_MANUAL_BACKUPS / (n + ".staging")]
+    """Only keyed backups have provable ownership. Preserve legacy title folders."""
+    key = str(game.get("backup_key") or game.get("id") or "")
+    if not key.isdecimal():
+        return []
     if others is None:
         others = _db_rows(exclude_id=game.get("id"))
-    taken = set()
-    for r in others:
-        for v in ((r.get("ludusavi_title") or r.get("name") or "").strip(),
-                  (r.get("name") or "").strip()):
-            if v:
-                taken.add(_ludusavi_sanitize_title(v))
-    out, seen = [], set()
-    # The rewrite's per-game folder (backup_engine.backup_root): this game's
-    # alone, so no name clash to check.
-    own = NAGO_SAVE_BACKUPS / "games" / str(game.get("backup_key") or game.get("id") or "")
-    if (game.get("backup_key") or game.get("id")) and own.is_dir() and not own.is_symlink():
-        out.append(own)
-        seen.add(str(own))
-    for c in cands:
-        base = c.name[:-4] if c.name.endswith(".old") else (
-            c.name[:-8] if c.name.endswith(".staging") else c.name)
-        if base in taken or str(c) in seen:
-            continue
-        seen.add(str(c))
-        if c.is_dir() and not c.is_symlink():
-            out.append(c)
-    return out
+        if others is not None and game.get("history_id"):
+            others = [r for r in others if r["id"] != f"history-{game['history_id']}"]
+    if others is None or any(str(r.get("backup_key") or r["id"]) == key for r in others):
+        return []
+    own = NAGO_SAVE_BACKUPS / "games" / key
+    return [own] if _identity(own) else []
 
 
 def _comet_gameplay_dirs(game: dict, others: "list | None" = None) -> list:
@@ -357,6 +352,8 @@ def _comet_gameplay_dirs(game: dict, others: "list | None" = None) -> list:
     gog_id = (game.get("gog_id") or "").strip()
     if others is None:
         others = _db_rows(exclude_id=game.get("id"))
+    if others is None:
+        return []
     if gog_id and any((r.get("gog_id") or "").strip() == gog_id for r in others):
         return []
     out = []
@@ -401,6 +398,10 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
     exe = (game.get("exe_path") or "").strip()
     if not exe or not _is_within(_real(exe), rp) or _real(exe) == rp:
         return None, "Refused: the game's exe isn't inside it"
+    if is_wine_prefix(rp) or is_wine_prefix(Path(rp) / "pfx"):
+        return None, "Use the Wine prefix option for this folder"
+    if game.get("prefix_path") and _is_within(_real(game["prefix_path"]), rp):
+        return None, "This folder contains the Wine prefix"
     if "steamapps" in Path(rp).parts:
         return None, "Refused: inside a Steam library"
     try:
@@ -410,6 +411,8 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
         return None, "Refused: can't be checked"
     if others is None:
         others = _db_rows(exclude_id=game.get("id"))
+    if others is None:
+        return None, "Could not verify ownership"
     for r in others:
         for k in ("exe_path", "install_dir", "prefix_path"):
             v = (r.get(k) or "").strip()
@@ -422,6 +425,8 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
                 return None, f"Refused: inside {r.get('name') or 'another entry'}'s folder"
     # Stored prefix paths (custom locations) are checked above. An entry with
     # none uses <prefixes folder>/<slug>@<id>, covered by this check:
+    if _is_within(rp, _real(NAGO_SAVE_BACKUPS)):
+        return None, "This is a save backup folder"
     for prot in (NAGO_HOME, get_prefixes_root()):
         if _is_within(_real(prot), rp):
             return None, "Refused: holds NAGO's own files"
@@ -497,6 +502,8 @@ def _rmtree_checked(path, also_ok=None) -> bool:
     """Permanent delete after a last safety re-check. also_ok: extra
     predicate the real path must pass (ownership test of the caller)."""
     rp = _real(path)
+    if rp != str(path):
+        return False
     if not os.path.lexists(rp):
         return True
     why = _unsafe_delete_target(rp)
@@ -512,16 +519,6 @@ def _rmtree_checked(path, also_ok=None) -> bool:
     except Exception as e:
         _NAGOLog.session(f"[wipe] couldn't delete {rp}: {e}")
         return False
-
-
-def _nago_owned_path(rp: str) -> bool:
-    """Inside a folder NAGO creates things in (its data, cache, prefixes)."""
-    roots = [_real(NAGO_HOME), _real(THUMB_CACHE.parent), _real(PREFIXES_PATH)]
-    try:
-        roots.append(_real(get_prefixes_root()))
-    except Exception:
-        pass
-    return any(_is_within(rp, r) and rp != r for r in roots)
 
 
 def _hero_cache_files(hero_path: str) -> list:
@@ -549,8 +546,7 @@ def _hero_cache_files(hero_path: str) -> list:
 
 
 def _wipe_entry_data(game: dict) -> None:
-    """Everything NAGO keeps about an entry in its own files: the database
-    row and its categories, cover, banner art and their caches, the game's
+    """Post-commit cleanup of cover, banner art and their caches, the game's
     log file, its GOG title cache line. Fast — runs on the UI thread. The
     big on-disk things (prefix, caches, backups, game folder) are separate."""
     from .art_workers import _thumb_cache_path  # late import: art_workers imports this module
@@ -559,7 +555,7 @@ def _wipe_entry_data(game: dict) -> None:
     if _ic:
         try:
             _ip = Path(_ic)
-            if _ip.exists() and ART_PATH in _ip.parents:
+            if _ip.exists() and ART_PATH.resolve() in _ip.resolve().parents:
                 _ip.unlink()
         except Exception as e:
             _NAGOLog.session(f"[wipe] icon for {gid}: {e}")
@@ -582,7 +578,7 @@ def _wipe_entry_data(game: dict) -> None:
                         cp = _thumb_cache_path(v, theme.CARD_W, theme.COVER_H, theme.COVER_RADIUS, d, scrim)
                         if cp is not None:
                             cp.unlink(missing_ok=True)
-            if p.exists() and ART_PATH in p.parents:
+            if p.exists() and ART_PATH.resolve() in p.resolve().parents:
                 p.unlink()
         except Exception as e:
             _NAGOLog.session(f"[wipe] {k} for {gid}: {e}")
@@ -603,53 +599,61 @@ def _wipe_entry_data(game: dict) -> None:
                 _save_gog_title_cache()
         except Exception:
             pass
-    try:
-        con = db_con()
-        con.execute("DELETE FROM game_categories WHERE game_id=?", (gid,))
-        con.execute("DELETE FROM games WHERE id=?", (gid,))
-        con.commit()
-        con.close()
-    except Exception as e:
-        _NAGOLog.session(f"[wipe] DB delete for {gid}: {e}")
 
 
-def _pending_wipes() -> list:
-    return [str(p) for p in (load_config().get("pending_wipes") or []) if p]
+def _delete_row(con, game):
+    fields = ("id", "game_type", "exe_path", "prefix_path", "prefix_owned", "install_dir", "backup_key")
+    where = " AND ".join(f"{key} IS ?" for key in fields)
+    values = tuple(game[key] for key in fields)
+    if con.execute(f"DELETE FROM games WHERE {where}", values).rowcount != 1:
+        raise RuntimeError("The library entry has changed.")
 
 
-def _set_pending_wipes(paths: list) -> None:
-    merge_save_config({"pending_wipes": sorted(set(paths))})
+def remove_row(game):
+    with closing(db_con()) as con, con:
+        _delete_row(con, game)
 
 
-def _wipe_paths(paths: list) -> list:
-    """Permanently delete NAGO-created leftovers (prefix, shader cache, comet
-    cache, backups). Each must still pass the safety check and sit somewhere
-    NAGO creates things, or be a Wine prefix. Returns what's left."""
+def _finish_pending_wipes():
+    # Path-only jobs from prior builds have no durable proof of identity.
+    cfg = load_config()
+    pending = cfg.get("pending_wipes")
+    if pending:
+        merge_save_config({"pending_wipes": [],
+                           "quarantined_wipes": (cfg.get("quarantined_wipes") or []) + pending})
+        _NAGOLog.session("[wipe] Interrupted deletions preserved for manual review.")
+
+
+def _wipe_paths(paths, game=None, identities=None):
+    """Revalidate each approved resource. Never replay bare paths."""
+    from .backup_engine import _lock_for
+
+    def remove_one(p, expected):
+        if not expected or _identity(p) != expected:
+            return False
+        rows = _db_rows()
+        if rows is None or any(r["id"] == game.get("id") for r in rows):
+            return False
+        allowed = _game_backup_dirs(game, rows)
+        if game.get("id"):
+            if p == _prefix_wipe_target(game):
+                return _identity(p) == expected and _trash_or_delete_path(p) != "failed"
+            allowed.extend(_comet_gameplay_dirs(game, rows))
+            allowed.append(_shader_cache_target(game))
+        return p in allowed and _rmtree_checked(p, lambda rp: _identity(p) == expected)
+
+    if not game or not identities:
+        return list(paths)
     left = []
-    for p in paths:
-        rp = _real(p)
-        ok = _rmtree_checked(
-            rp, lambda r: _nago_owned_path(r) or is_wine_prefix(r))
-        if not ok:
-            left.append(p)
+    with _lock_for(game):
+        for path in paths:
+            try:
+                if not remove_one(Path(path), identities.get(str(path))):
+                    left.append(path)
+            except Exception as exc:
+                _NAGOLog.session(f"[wipe] kept {path}: {exc}")
+                left.append(path)
     return left
-
-
-def _finish_pending_wipes() -> None:
-    """Startup: finish wipes NAGO was quit in the middle of."""
-    pend = _pending_wipes()
-    if not pend:
-        return
-    # One retry only: the list is cleared now, on the UI thread (config writes
-    # stay single-threaded), and the deleting happens off it so a big prefix
-    # can't hold up the window. Anything refused or failing is logged.
-    _set_pending_wipes([])
-
-    def _work():
-        left = _wipe_paths(pend)
-        if left:
-            _NAGOLog.session(f"[wipe] couldn't finish after a restart, left in place: {left}")
-    threading.Thread(target=_work, daemon=True).start()
 
 
 def _history_shell(game: dict) -> dict:
@@ -677,18 +681,17 @@ def _history_shell(game: dict) -> dict:
         "ludusavi_confirmed": int(game.get("ludusavi_confirmed") or 0),
         "use_ludusavi": int(game.get("use_ludusavi", 1) if game.get("use_ludusavi") is not None else 1),
         "custom_save_paths": game.get("custom_save_paths") or "",
+        "prefix_path": str(resolve_prefix(game, persist=False)) if gt in ("proton", "gog") else "",
+        "prefix_owned": int(game.get("prefix_owned", 1) or 0),
     }
 
 
 def _game_category_pairs(con, gid) -> list:
     """[[id, name], …] for a game's categories — the id survives a rename,
     the name covers a category deleted and made again."""
-    try:
-        return [[cid, name] for cid, name in con.execute(
+    return [[cid, name] for cid, name in con.execute(
             "SELECT c.id, c.name FROM categories c JOIN game_categories gc "
             "ON gc.category_id = c.id WHERE gc.game_id=? ORDER BY c.name", (gid,))]
-    except Exception:
-        return []
 
 
 def _history_cat_pairs(row: dict) -> list:
@@ -737,7 +740,32 @@ def _history_match_sql(shell: dict) -> "tuple[str, tuple] | None":
     return None
 
 
-def history_saves_to_game(con, h: dict, gid: int) -> None:
+def remap_saved_paths(con, gid, old):
+    """Only rewrite explicit descendants of the archived prefix."""
+    if not old or not Path(old).is_absolute() or Path(old) == Path("/"):
+        return
+    row = con.execute("SELECT game_type, prefix_path, custom_save_paths FROM games WHERE id=?",
+                      (gid,)).fetchone()
+    if not row or row[0] not in ("proton", "gog") or not row[1] or not row[2]:
+        return
+    try:
+        paths = json.loads(row[2])
+    except ValueError:
+        return
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        return
+    adjusted = []
+    for value in paths:
+        path = Path(value)
+        if path.is_relative_to(old) and ".." not in path.parts:
+            value = str(Path(row[1]) / path.relative_to(old))
+        adjusted.append(value)
+    if adjusted != paths:
+        con.execute("UPDATE games SET custom_save_paths=? WHERE id=?",
+                    (json.dumps(adjusted), gid))
+
+
+def history_saves_to_game(con, h: dict, gid: int) -> str | None:
     """Give a game back from History its save backups: the old folder key
     when the game has no backups of its own yet, and the save setup (match,
     mode, custom paths) when it has none of its own."""
@@ -748,7 +776,7 @@ def history_saves_to_game(con, h: dict, gid: int) -> None:
         return
     cur_key, cur_title, cur_paths = row
     own = NAGO_SAVE_BACKUPS / "games" / str(cur_key or gid)
-    if key and key != str(gid) and not cur_key and not own.exists():
+    if key.isdecimal() and key != str(gid) and not cur_key and not own.exists():
         con.execute("UPDATE games SET backup_key=? WHERE id=?", (key, gid))
     if not (cur_title or "").strip() and not (cur_paths or "").strip() and (
             (h.get("ludusavi_title") or "").strip() or (h.get("custom_save_paths") or "").strip()):
@@ -758,15 +786,19 @@ def history_saves_to_game(con, h: dict, gid: int) -> None:
                      int(h.get("ludusavi_confirmed") or 0),
                      int(h.get("use_ludusavi") if h.get("use_ludusavi") is not None else 1),
                      h.get("custom_save_paths") or "", gid))
+        remap_saved_paths(con, gid, h.get("prefix_path"))
+        return con.execute("SELECT prefix_path FROM games WHERE id=?", (gid,)).fetchone()[0] or h.get("prefix_path")
+    return None
 
 
-def history_add(game: dict) -> int:
+def history_add(game: dict, *, remove=False) -> int:
     """Write the shell for `game`. A History row for the same game merges
     into it (playtime adds up — the two can only coexist if the game came
     back without being restored)."""
     sh = _history_shell(game)
     con = db_con()
     try:
+        con.execute("BEGIN IMMEDIATE")
         cats = _game_category_pairs(con, game.get("id")) if game.get("id") else []
         m = _history_match_sql(sh)
         old = con.execute("SELECT id, playtime_minutes, last_played, icon_path, rating, "
@@ -781,11 +813,8 @@ def history_add(game: dict) -> int:
             sh["playtime_minutes"] += int(opt or 0)
             if (olp or "") > (sh["last_played"] or ""):
                 sh["last_played"] = olp
-            if oic and Path(oic).is_file():
-                if keep_icon:
-                    Path(oic).unlink(missing_ok=True)
-                else:
-                    keep_icon = oic
+            if oic and Path(oic).is_file() and not keep_icon:
+                keep_icon = oic
             con.execute("DELETE FROM history WHERE id=?", (oid,))
         sh["categories"] = json.dumps(cats)
         cols = list(_HISTORY_COLS)
@@ -794,6 +823,9 @@ def history_add(game: dict) -> int:
             f"({', '.join('?' for _ in cols)}, datetime('now'))",
             tuple(sh[c] for c in cols))
         hid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+        if remove:
+            _delete_row(con, game)
+            keep_icon = game.get("icon_path") or keep_icon
         if keep_icon:
             con.execute("UPDATE history SET icon_path=? WHERE id=?", (keep_icon, hid))
         con.commit()
@@ -831,28 +863,6 @@ def history_icon_file(path: str) -> str:
         return p
     alt = _ICONS_DIR / Path(p).name
     return str(alt) if alt.is_file() else ""
-
-
-def history_keep_icon(game: dict, hid: int) -> str:
-    """Hand the game's icon to its new History entry. The file stays where it
-    is (covers/icons/ — Library numbers are never reused, so its name stays
-    unique); the caller keeps it out of the entry wipe. '' when there is none."""
-    ic = (game.get("icon_path") or "").strip()
-    if not ic or not Path(ic).is_file():
-        return ""
-    try:
-        con = db_con()
-        prev = con.execute("SELECT icon_path FROM history WHERE id=?", (hid,)).fetchone()
-        old = history_icon_file(prev[0]) if prev else ""
-        if old and Path(old) != Path(ic):
-            Path(old).unlink(missing_ok=True)   # a merged entry's older icon
-        con.execute("UPDATE history SET icon_path=? WHERE id=?", (ic, hid))
-        con.commit()
-        con.close()
-        return ic
-    except Exception as e:
-        _NAGOLog.session(f"[history] keeping icon for {hid}: {e}")
-        return ""
 
 
 def history_icon_to_game(con, h: dict, gid: int, name: str) -> None:
@@ -895,19 +905,12 @@ def history_rows() -> list:
         return []
 
 
-def history_backup_dirs(row: dict) -> list:
-    try:
-        return [Path(p) for p in json.loads(row.get("backups") or "[]") if p]
-    except Exception:
-        return []
-
-
 def history_find_library_match(row: dict) -> "dict | None":
     """A Library/Tools entry that is the same game as History row `row`."""
     gt = row.get("game_type") or ""
     key = row.get("store_key") or ""
     exe = row.get("exe_path") or ""
-    for r in _db_rows():
+    for r in _db_rows(include_history=False) or []:
         if r.get("is_tool"):
             continue
         if gt == "steam" or r.get("game_type") == "steam":
@@ -972,11 +975,11 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
         con.execute("UPDATE games SET rating=? WHERE id=? AND COALESCE(rating, 0)=0",
                     (float(h["rating"]), new_id))
     history_cats_to_game(con, h, new_id)
-    history_saves_to_game(con, h, new_id)
+    source_prefix = history_saves_to_game(con, h, new_id)
     con.execute("DELETE FROM history WHERE id=?", (h["id"],))
     con.commit()
     return {"archived_type": h.get("game_type") or "", "category_names": "",
-            "runtime_settings": same}
+            "runtime_settings": same, "save_prefix": source_prefix}
 
 
 class RemoveEntryDialog(_NAGODialog):
@@ -997,6 +1000,8 @@ class RemoveEntryDialog(_NAGODialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedWidth(520 + self._SHADOW * 2)
         others = _db_rows(exclude_id=game.get("id"))
+        if others is None:
+            raise RuntimeError("Could not verify file ownership.")
         self.t_prefix = _prefix_wipe_target(game)
         self.t_shader = _shader_cache_target(game)
         self.t_backups = _game_backup_dirs(game, others)
@@ -1039,7 +1044,7 @@ class RemoveEntryDialog(_NAGODialog):
         rows = []
         self._pfx_has_game = _install_inside(game, self.t_prefix)
         if self.t_prefix:
-            rows.append(("prefix", "Wine prefix", not self._pfx_has_game, [self.t_prefix]))
+            rows.append(("prefix", "Wine prefix", False, [self.t_prefix]))
         if self.t_shader:
             rows.append(("shader", "Shader cache", True, [self.t_shader]))
         if self.t_backups:
@@ -1060,6 +1065,7 @@ class RemoveEntryDialog(_NAGODialog):
             sub = QLabel("ALSO DELETE")
             sub.setObjectName("sectionLabel")
             v.addWidget(sub)
+        self.identities = {str(p): _identity(p) for _, _, _, paths in rows for p in paths}
         self._paths = {}
         for key, label, on, paths in rows:
             cb = NAGOCheckBox(label)
@@ -1115,8 +1121,9 @@ class RemoveEntryDialog(_NAGODialog):
             return f"{how} · {sz} · {_home_short(self.t_install)}"
         paths = self._paths.get(key) or []
         where = _home_short(paths[0]) if len(paths) == 1 else f"{len(paths)} folders"
-        if key == "prefix" and self._pfx_has_game:
-            return f"The game is installed inside it · {sz} · {where}"
+        if key == "prefix":
+            note = " · Includes the game" if self._pfx_has_game else ""
+            return f"Moves to Trash{note} · {sz} · {where}"
         return f"{sz} · {where}"
 
     def _on_sized(self, key, n):

@@ -1,0 +1,202 @@
+"""Drive real Qt controls, save through LibraryPage and build a launch plan."""
+import json
+import shutil
+from unittest.mock import patch
+
+from PyQt6.QtWidgets import QDialog
+
+from nago_launcher import db, game_dialog, launch, launch_build
+from nago_launcher.game_dialog import GameDialog
+from nago_launcher.library_page import LibraryPage
+from profile_case import DesktopCase
+
+
+class DialogTests(DesktopCase):
+    def setUp(self):
+        super().setUp()
+        self.binaries = {"gamescope", "upscale", "mangohud", "umu-run", "steam"}
+        self.replace(shutil, "which", lambda name: "/fixture/" + name if name in self.binaries else None)
+        self.replace(game_dialog._HDRScanWorker, "start", lambda worker: worker.finished.emit())
+        self.replace(game_dialog.NAGOMessageBox, "warning", side_effect=AssertionError)
+        self.replace(game_dialog, "find_steam_games", return_value=[dict(name="Demo", appid="123")])
+        self.config = db.load_config()
+        self.page = LibraryPage(self.config)
+        self.exe = self.root / "Demo Game.exe"
+        self.exe.touch()
+        self.con = self.connect()
+        self.con.execute("INSERT INTO games(name,game_type,exe_path,playtime_minutes) "
+                         "VALUES ('Demo','proton',?,42)", (str(self.exe),))
+        self.con.commit()
+        self.game_id = 1
+
+    def row(self):
+        return self.page._entry_row(self.game_id)
+
+    def edit(self, change):
+        # Replace only the modal event loop. Keep the dialog's real validation,
+        # result_data, SQL UPDATE and follow-up reads.
+        def interact(dialog):
+            change(dialog)
+            dialog._save()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            return dialog.result()
+
+        with patch.object(GameDialog, "exec", interact):
+            self.page._edit_game(self.row())
+        return self.row()
+
+    def plan(self):
+        game = self.row()
+        worker = launch._LaunchPrepWorker(game, self.config)
+        results = []
+        worker.ready.connect(results.append)
+        # No physical displays or subprocesses needed.
+        with (patch.object(launch, "_hdr_tool_choice", return_value=(False, False)),
+              patch.object(launch, "_gamescope_resolution", return_value=(1920, 1080, 60)),
+              patch.object(launch, "_gamescope_supports_hdr", return_value=True)):
+            worker.run()
+        plan = launch_build.new_plan(self.page, game, results[0])
+        launch_build.fill_plan(self.page, plan)
+        return plan
+
+    def test_hdr_forces_wayland_without_overwriting_user_choice(self):
+        def enable(d):
+            d._hdr_cb.setChecked(True)
+            self.assertTrue(d._use_wayland_cb.isChecked())
+            self.assertFalse(d._use_wayland_cb.isEnabled())
+        row = self.edit(enable)
+        self.assertEqual(row["use_wayland"], 0)
+        env = self.plan().env
+        for key in ("PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND",
+                    "PROTON_ENABLE_HDR", "PROTON_USE_HDR"):
+            self.assertEqual(env[key], "1", key)
+        self.edit(lambda d: d._hdr_cb.setChecked(False))
+        self.assertNotIn("PROTON_ENABLE_WAYLAND", self.plan().env)
+
+    def test_upscale_off_restores_hdr_wayland_constraint(self):
+        def toggle(d):
+            d._hdr_cb.setChecked(True)
+            d._upscale_cb.setChecked(True)
+            d._upscale_cb.setChecked(False)
+            self.assertTrue(d._hdr_cb.isChecked())
+            self.assertTrue(d._use_wayland_cb.isChecked())
+            self.assertFalse(d._use_wayland_cb.isEnabled())
+        self.assertEqual(self.edit(toggle)["use_wayland"], 0)
+
+    def test_upscale_round_trip_preserves_gamescope_and_hdr(self):
+        def enable(d):
+            d._use_wayland_cb.setChecked(True)
+            d._gamescope_cb.setChecked(True)
+            d._hdr_cb.setChecked(True)
+            d._upscale_cb.setChecked(True)
+            for cb in (d._hdr_cb, d._gamescope_cb, d._use_wayland_cb):
+                self.assertFalse(cb.isChecked())
+                self.assertFalse(cb.isEnabled())
+        row = self.edit(enable)
+        for key in ("hdr_enabled", "use_wayland", "gamescope_enabled", "upscale_enabled"):
+            self.assertEqual(row[key], 1, key)
+        p = self.plan()
+        self.assertFalse(p.gamescope_active)
+        self.assertFalse(p.prep["hdr_will_fire"])
+        self.assertEqual(p.env["PROTON_ENABLE_WAYLAND"], "0")
+        self.assertNotIn("DXVK_HDR", p.env)
+        self.assertNotIn("PROTON_ENABLE_HDR", p.env)
+
+        def restore(d):
+            d._upscale_cb.setChecked(False)
+            for cb in (d._gamescope_cb, d._hdr_cb, d._use_wayland_cb):
+                self.assertTrue(cb.isChecked())
+                self.assertTrue(cb.isEnabled())
+        self.edit(restore)
+        p = self.plan()
+        self.assertEqual(p.cmd[0], "/fixture/gamescope")
+        self.assertIn("--hdr-enabled", p.cmd)
+        self.assertEqual(p.env["DXVK_HDR"], "1")
+        self.assertEqual(p.env["PROTON_USE_WAYLAND"], "0")
+
+    def test_missing_tools_preserve_disabled_preferences(self):
+        self.con.execute("UPDATE games SET mangohud_enabled=1, gamescope_enabled=1, "
+                         "upscale_enabled=1, fps_limit=60")
+        self.con.commit()
+        self.binaries.difference_update({"mangohud", "upscale", "gamescope"})
+
+        def inspect(d):
+            for cb in (d._gamescope_cb, d._upscale_cb, d._mangohud_cb):
+                self.assertFalse(cb.isEnabled())
+                self.assertFalse(cb.isChecked())
+        row = self.edit(inspect)
+        for key in ("mangohud_enabled", "gamescope_enabled", "upscale_enabled"):
+            self.assertEqual(row[key], 1, key)
+        self.assertEqual(row["fps_limit"], 60)
+
+    def test_saved_switches_global_and_game_overrides(self):
+        self.config["global_env"] = "CUSTOM=global\nPROTON_NO_FSYNC=0\nWINEPREFIX=/wrong"
+        def change(d):
+            d._no_esync_cb.setChecked(True)
+            d._no_fsync_cb.setChecked(True)
+            d._no_ntsync_cb.setChecked(True)
+            d._use_wow64_cb.setChecked(True)
+            d._use_gstreamer_cb.setChecked(True)
+            d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(60))
+            d.env_vars_input.setText('CUSTOM="two words" PROTON_NO_FSYNC=1 PROTONPATH=/wrong')
+            d.launch_args_input.setText('--name "Game Name"')
+        row = self.edit(change)
+        self.assertEqual(row["playtime_minutes"], 42)
+        self.assertEqual(row["video_decode_mode"], "winegstreamer")
+        p = self.plan()
+        self.assertEqual(p.cmd[-2:], ["--name", "Game Name"])
+        self.assertCountEqual(p.blocked, ["WINEPREFIX", "PROTONPATH"])
+        self.assertEqual(p.env["CUSTOM"], "two words")
+        for key in ("PROTON_NO_ESYNC", "PROTON_NO_FSYNC", "PROTON_NO_NTSYNC",
+                    "PROTON_USE_WOW64", "PROTON_MEDIA_FORCE_GST", "MANGOHUD"):
+            self.assertEqual(p.env[key], "1", key)
+        self.assertEqual(p.env["PROTON_USE_NTSYNC"], "0")
+        self.assertIn("fps_limit=60", p.env["MANGOHUD_CONFIG"])
+        self.assertIn("no_display", p.env["MANGOHUD_CONFIG"])
+
+    def test_steam_options_are_saved_separately_from_handoff(self):
+        self.con.execute("UPDATE games SET game_type='steam', exe_path='123'")
+        self.con.commit()
+        def configure(d):
+            d._st_gamescope.setChecked(True)
+            d._st_hdr.setChecked(True)
+            d._st_mangohud.setChecked(True)
+            d._st_fps_combo.setCurrentIndex(d._st_fps_combo.findData(60))
+            d._st_env_input.setText("MANGOHUD_CONFIG=gpu_temp CUSTOM=1")
+            d._st_args_input.setText("-windowed")
+        row = self.edit(configure)
+        self.assertEqual(json.loads(row["steam_opts"])["fps_limit"], 60)
+        reopened = GameDialog(self.config, row)
+        line = reopened._st_output.toPlainText()
+        self.assertEqual(line.count("%command%"), 1)
+        self.assertEqual(line.count("MANGOHUD_CONFIG="), 1)
+        for text in ("DXVK_HDR=1", "PROTON_ENABLE_WAYLAND=0", "gpu_temp", "fps_limit=60",
+                     "CUSTOM=1", "--hdr-enabled -- mangohud %command% -windowed"):
+            self.assertIn(text, line)
+        self.assertEqual(self.plan().cmd, ["/fixture/steam", "steam://rungameid/123"])
+
+    def test_new_game_umu_default_survives_reopen(self):
+        exe = self.root / "New.exe"
+        exe.touch()
+        d = GameDialog(self.config)
+        d.type_combo.setCurrentIndex(d.type_combo.findData("proton"))
+        d._install_dir_input.setText(str(self.root))
+        d.exe_input.setText(str(exe))
+        d.name_input.setPlainText("New")
+        selector = d.proton_selector.combo
+        selector.setCurrentIndex(selector.findData(launch_build.UMU_DEFAULT_SENTINEL))
+        d._save()
+        self.assertEqual(d.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(d.result_data["proton_path"], launch_build.UMU_DEFAULT_SENTINEL)
+        # Persist only the fields needed to reopen the new profile. MainWindow's
+        # artwork and install workflows are outside this test.
+        self.game_id = self.con.execute(
+            "INSERT INTO games(name,exe_path,game_type,proton_path) "
+            "VALUES (:name,:exe_path,:game_type,:proton_path)", d.result_data
+        ).lastrowid
+        self.con.commit()
+        self.edit(lambda dialog: self.assertEqual(
+            dialog.proton_selector.selected_path(), launch_build.UMU_DEFAULT_SENTINEL))
+        plan = self.plan()
+        self.assertIn(str(exe), plan.cmd)
+        self.assertNotIn("PROTONPATH", plan.env)

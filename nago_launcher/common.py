@@ -136,7 +136,7 @@ sys.excepthook = _safe_excepthook
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_NAME = "NAGO"
 VERSION  = "1.1.0"
-BUILD    = "14-12-2026 07:35"
+BUILD    = "14-12-2026 08:29"
 
 def build_display(build: str = None) -> str:
     """BUILD for people: "08-11-2026 07:40" → "08 Nov 2026 07:40". The month
@@ -206,7 +206,8 @@ LUDUSAVI_CONFIG_DIR     = LUDUSAVI_HOME / "config"      # --config target dir
 # All save backups live under one root so they're not scattered across the tree.
 #   gamesaves/ludusavi/        ← ludusavi backups (manual + auto)
 #   gamesaves/ludusavi/_auto/  ← ludusavi auto-backups (sorts to top)
-#   gamesaves/manual/          ← raw-copy fallback backups
+#   gamesaves/manual/          ← legacy title-based raw copies
+#   gamesaves/games/<key>/     ← manual, auto and raw snapshots
 NAGO_SAVE_BACKUPS       = NAGO_HOME / "gamesaves"          # single root for everything
 LUDUSAVI_BACKUPS        = NAGO_SAVE_BACKUPS / "ludusavi"   # default ludusavi destination
 LUDUSAVI_MANUAL_BACKUPS = LUDUSAVI_BACKUPS                 # manual: same root, no --path needed

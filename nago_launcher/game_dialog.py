@@ -67,7 +67,7 @@ from .optiscaler import (
     parse_opti_setting,
 )
 from .saves_ui import (
-    _ludusavi_sanitize_title, _SAVE_LIST_CACHE,
+    raw_approval, raw_source, _SAVE_LIST_CACHE,
     _SaveListDelegate, _WholeRowsBox, ManualBackupWorker, ManualPathsDialog,
     ManualRestoreWorker, RestoreVersionPickerDialog, SaveListView, SaveListWorker,
     _save_list_group,
@@ -4643,11 +4643,10 @@ class GameDialog(_NAGODialog):
         installed = bool(find_ludusavi())
         lud = self._bk_lud_mode()
         self._bk_sync_slot()
-        _raw = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title(
-            (self.game.get("name") or "").strip())
         try:
+            _raw = raw_source(self.game)
             raw_ok = _raw.is_dir() and any(_raw.iterdir())
-        except OSError:
+        except (OSError, ValueError):
             raw_ok = False
         if not installed and lud:
             self._bk_lud_pill.setText("Not installed")
@@ -5046,8 +5045,19 @@ class GameDialog(_NAGODialog):
                 "No save paths are stored for this game.")
             return
         title = (self.game.get("name") or "").strip()
-        safe  = _ludusavi_sanitize_title(title)
-        src_root = NAGO_MANUAL_BACKUPS / safe
+        try:
+            paths = [str(Path(p).expanduser()) for p in paths]
+            src_root = raw_source(self.game)
+            approved = raw_approval(src_root, paths)
+        except (ValueError, OSError, _engine.EngineError) as exc:
+            NAGOMessageBox.warning(self, "Restore Failed", str(exc))
+            return
+        if src_root.parent == NAGO_MANUAL_BACKUPS:
+            if NAGOMessageBox.question(
+                    self, "Legacy Backup",
+                    f"This backup is identified by title only and may belong to another game.\n"
+                    f"{src_root}\n\nUse this backup?") != QMessageBox.StandardButton.Yes:
+                return
 
         # Build a conflict report: live files that already exist and would be
         # overwritten, with backup vs live modification times.
@@ -5106,7 +5116,7 @@ class GameDialog(_NAGODialog):
         if self._restore_blocked_by_running():
             return
         self._bk_set_busy(True, "Restoring (manual)...")
-        self._manual_restore_worker = ManualRestoreWorker(self.game, paths)
+        self._manual_restore_worker = ManualRestoreWorker(self.game, paths, approved)
         self._manual_restore_worker.done.connect(self._on_manual_restore_done)
         self._manual_restore_worker.failed.connect(self._on_manual_restore_failed)
         self._manual_restore_worker.finished.connect(
@@ -5148,10 +5158,10 @@ class GameDialog(_NAGODialog):
         if live_exe:
             self.game = dict(self.game, exe_path=live_exe)
         title, _c = self._bk_match_state()
-        _raw = NAGO_MANUAL_BACKUPS / _ludusavi_sanitize_title((self.game.get("name") or "").strip())
         try:
+            _raw = raw_source(self.game)
             raw_ok = _raw.is_dir() and any(_raw.iterdir())
-        except OSError:
+        except (OSError, ValueError):
             raw_ok = False
         if raw_ok and (not self._bk_lud_mode() or not title or not find_ludusavi()):
             self._restore_manual()
@@ -5175,9 +5185,7 @@ class GameDialog(_NAGODialog):
                 NAGOMessageBox.warning(self, "No Backup Found",
                     "No backups were found on disk for this game.")
                 return
-            run_job(_engine.restore_plan, game, title, vs[0],
-                    on_done=lambda plan: self._bk_show_versions(title, vs, plan.get("overwrite", -1)),
-                    on_failed=lambda _m: self._bk_show_versions(title, vs, -1))
+            self._bk_show_versions(title, vs, -1)
         run_job(_engine.versions, game, title, on_done=_listed,
                 on_failed=lambda m: (self._bk_set_busy(False),
                                      NAGOMessageBox.warning(self, "Couldn't List Backups", m)))
@@ -5196,14 +5204,33 @@ class GameDialog(_NAGODialog):
         if not ok:
             self._bk_set_busy(False)
             return
-        root, name = dlg.chosen()
-        v = next((x for x in vs if x["root"] == root and x["name"] == name), None)
+        root, name, match = dlg.chosen()
+        v = next((x for x in vs if x["root"] == root and x["name"] == name
+                  and (x.get("title") or title) == match), None)
         if v is None or self._restore_blocked_by_running():
             self._bk_set_busy(False)
             return
         self._bk_set_busy(True, "Restoring…")
-        run_job(_engine.restore, dict(self.game), title, v,
-                on_done=self._bk_restore_done, on_failed=self._on_restore_failed)
+        game = dict(self.game)
+
+        def reviewed(plan):
+            if not plan["files"]:
+                self._on_restore_failed("That backup contains no save files.")
+                return
+            if plan["overwrite"]:
+                prompt = (f"This version can replace {plan['overwrite']} existing save files. "
+                          "Restore it?")
+                if NAGOMessageBox.question(self, "Restore Saves", prompt) != QMessageBox.StandardButton.Yes:
+                    self._bk_set_busy(False)
+                    return
+            if self._restore_blocked_by_running():
+                self._bk_set_busy(False)
+                return
+            run_job(_engine.restore, game, title, v, approved=plan,
+                    on_done=self._bk_restore_done, on_failed=self._on_restore_failed)
+
+        run_job(_engine.restore_plan, game, title, v, on_done=reviewed,
+                on_failed=self._on_restore_failed)
 
     def _bk_restore_done(self, r: dict):
         _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
@@ -5421,21 +5448,6 @@ class GameDialog(_NAGODialog):
                 cb.blockSignals(True)
                 cb.setChecked(bool(self._wayland_user_pref))
                 cb.blockSignals(False)
-            # HDR requires PROTON_ENABLE_WAYLAND=1 — force wayland ON and
-            # disable the checkbox so the user can't accidentally uncheck it.
-            # Exception: when gamescope is also on, gamescope owns the HDR
-            # pipeline (DXVK_HDR=1 only) and PROTON_ENABLE_WAYLAND is not
-            # injected, so no Wayland forcing is needed.
-            _hdr_on = bool(getattr(self, "_hdr_cb",      None) and self._hdr_cb.isChecked())
-            _gs_on  = bool(getattr(self, "_gamescope_cb", None) and self._gamescope_cb.isChecked())
-            if is_pg and _hdr_on and not _gs_on:
-                cb.blockSignals(True)
-                cb.setChecked(True)
-                cb.blockSignals(False)
-                cb.setEnabled(False)
-                cb.setToolTip(
-                    tips.WAYLAND_FORCED_BY_HDR
-                )
             # Restore HDR checkbox — only if we previously disabled it
             if hasattr(self, "_hdr_cb") and hasattr(self, "_hdr_user_pref"):
                 self._hdr_cb.setEnabled(True)
@@ -5464,6 +5476,24 @@ class GameDialog(_NAGODialog):
                         tips.GAMESCOPE_MISSING
                     )
                 del self._gamescope_user_pref
+
+            # Evaluate the restored choices: both switches were forced
+            # off while upscaling was active, with their signals blocked.
+            # HDR requires PROTON_ENABLE_WAYLAND=1 — force wayland ON and
+            # disable the checkbox so the user can't accidentally uncheck it.
+            # Exception: when gamescope is also on, gamescope owns the HDR
+            # pipeline (DXVK_HDR=1 only) and PROTON_ENABLE_WAYLAND is not
+            # injected, so no Wayland forcing is needed.
+            _hdr_on = bool(getattr(self, "_hdr_cb",      None) and self._hdr_cb.isChecked())
+            _gs_on  = bool(getattr(self, "_gamescope_cb", None) and self._gamescope_cb.isChecked())
+            if is_pg and _hdr_on and not _gs_on:
+                cb.blockSignals(True)
+                cb.setChecked(True)
+                cb.blockSignals(False)
+                cb.setEnabled(False)
+                cb.setToolTip(
+                    tips.WAYLAND_FORCED_BY_HDR
+                )
 
     # ── Steam Launch Options generator ────────────────────────────────────
     # Three small methods, all inert with respect to launching: they read and

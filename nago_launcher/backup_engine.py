@@ -34,6 +34,7 @@ from .common import (
     LUDUSAVI_MANUAL_BACKUPS, NAGO_SAVE_BACKUPS,
 )
 from .logs import _NAGOLog
+from .save_safety import file_state, rollback_files
 from .prefix import _current_prefix_base
 from .saves import (
     _detect_renpy, _find_install_dir, _renpy_save_globs, ludusavi_roots_for_game,
@@ -58,6 +59,8 @@ def backup_root(game: dict, kind: str = "manual") -> Path:
     backup_key when set (a game re-added from History gets a new id but keeps
     its old key, so its backups stay its own), else on the id."""
     key = str(game.get("backup_key") or game.get("id") or "0")
+    if not key.isdecimal() or (GAME_BACKUPS / key).is_symlink():
+        raise ValueError("Invalid game backup folder.")
     return GAME_BACKUPS / key / ("auto" if kind == "auto" else "manual")
 
 
@@ -254,6 +257,8 @@ class _Session:
             raise EngineError("Ludusavi took too long and was stopped.")
         except OSError as e:
             raise EngineError(f"Couldn't run Ludusavi: {e}")
+        if p.returncode and "--force" in args:
+            raise EngineError(f"Ludusavi failed with exit code {p.returncode}.")
         out = (p.stdout or "").strip()
         if out:
             try:
@@ -569,7 +574,7 @@ _game_locks_guard = threading.Lock()
 
 def _lock_for(game: dict) -> threading.Lock:
     with _game_locks_guard:
-        return _game_locks.setdefault(game.get("id"), threading.Lock())
+        return _game_locks.setdefault(str(game.get("backup_key") or game.get("id")), threading.Lock())
 
 
 def backup(game: dict, title: str, kind: str = "manual") -> dict:
@@ -701,11 +706,13 @@ def restore_plan(game: dict, title: str, version: dict | None = None) -> dict:
 
 
 def _plan_from(game: dict, data: dict) -> dict:
-    baked, change = [], {}
+    if (data.get("errors") or {}).get("someGamesFailed"):
+        raise EngineError("Ludusavi could not preview all saves.")
+    baked = []
     for e in _games(data).values():
         for p, info in ((e or {}).get("files") or {}).items():
-            baked.append(p)
-            change[p] = str((info or {}).get("change") or "") if isinstance(info, dict) else ""
+            if not isinstance(info, dict) or not info.get("ignored"):
+                baked.append(p)
     redirects = []
     cur = _prefix_now(game)
     if cur:
@@ -714,9 +721,10 @@ def _plan_from(game: dict, data: dict) -> dict:
             if os.path.realpath(src) != cur_real:
                 redirects.append({"source": src, "target": cur})
     targets = [_retarget(p, redirects) for p in baked]
-    overwrite = sum(1 for p, t in zip(baked, targets)
-                    if os.path.exists(t) and change.get(p, "").lower() != "same")
-    return {"files": targets, "overwrite": overwrite, "redirects": redirects}
+    # "Same" refers to the baked path, not necessarily the redirected file.
+    state = {target: file_state(target) for target in targets}
+    return {"files": targets, "overwrite": sum(v is not None for v in state.values()),
+            "redirects": redirects, "state": state}
 
 
 def backup_names(game: dict, title: str, root) -> set:
@@ -743,7 +751,7 @@ def version_size(game: dict, title: str, root: str, name: str) -> tuple:
     return count, int((data.get("overall") or {}).get("totalBytes", 0) or 0)
 
 
-def restore(game: dict, title: str, version: dict | None = None) -> dict:
+def restore(game: dict, title: str, version: dict | None = None, approved=None) -> dict:
     """Restore one version (None = newest manual). Returns {fileCount,
     totalBytes, anyFailed, redirected}."""
     title = (version or {}).get("title") or title
@@ -756,12 +764,21 @@ def restore(game: dict, title: str, version: dict | None = None) -> dict:
                                       + sel + [title], timeout=300, ok_empty=True))
         if not plan["files"]:
             raise EngineError("That backup has no files to restore.")
+        if approved is not None and approved != plan:
+            raise EngineError("The save files or destinations changed. Review the restore again.")
+        if approved is None and plan["overwrite"]:
+            raise EngineError("Review existing saves before restoring.")
         if plan["redirects"]:
             s.rewrite(redirects=plan["redirects"])
             for rd in plan["redirects"]:
                 _NAGOLog.session(f"[backup][restore] redirect {rd['source']} -> {rd['target']}")
-        data = s.run(["restore", "--api", "--force", "--path", str(root)] + sel + [title],
-                     timeout=900)
+        with rollback_files(plan["files"]):
+            data = s.run(["restore", "--api", "--force", "--path", str(root)] + sel + [title],
+                         timeout=900)
+            failed = any((data.get("errors") or {}).values())
+            restored = sum(_file_count(e) for e in _games(data).values())
+            if failed or restored < len(plan["files"]):
+                raise EngineError("Incomplete restore. Previous save files recovered.")
     overall = data.get("overall") or {}
     return {"fileCount": sum(_file_count(e) for e in _games(data).values()),
             "totalBytes": int(overall.get("totalBytes", 0) or 0),

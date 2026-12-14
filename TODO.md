@@ -23,14 +23,9 @@ dropdowns, dialogs and the main window's rounded corners.
 - Test every menu, dropdown, tooltip and dialog on Wayland, X11 with a
   compositor, and bare X11 (Xvfb).
 
-## Smaller gaps found during the save-restore check
-- Manual save paths aren't kept when a game is re-added from History.
-  They usually point into the old prefix, so they need rewriting to the
-  new prefix, not just copying.
-- Two Library entries with the same name (e.g. Steam and GOG copies) share
-  one Ludusavi backup folder.
-
 ## Needs testing on real hardware
+- Restore a Ludusavi snapshot to a disposable replacement prefix and verify
+  the save in game. Check Trash behavior on a second drive.
 - Launch/exit rewrite: Proton game, HDR, Steam detection, auto-backup +
   post-exit command, Force Terminate, upscaler.
 - Program scaling (Settings › Wine & Proton): Utility launches, installers

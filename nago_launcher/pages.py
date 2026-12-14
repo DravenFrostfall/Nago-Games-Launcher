@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .common import _home_short, _human_size
+from .common import ART_PATH, _home_short, _human_size
 from .logs import _NAGOLog
 from . import terminal_capture
 from .db import db_con, format_playtime
@@ -18,10 +18,9 @@ from .theme import _t
 from .icons import ph_icon
 from .widgets_base import _ElideLabel, _NAGODialog, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet, _MenuHoverSync
-from .saves_ui import _ludusavi_sanitize_title
 from .removal import (
-    _db_rows, _dir_size, _hist_date, _history_cat_pairs, _resolve_history_cats,
-    _wipe_paths, history_backup_dirs, history_rows,
+    _dir_size, _hist_date, _history_cat_pairs, _resolve_history_cats,
+    _identity, _wipe_paths, _game_backup_dirs, history_rows,
 )
 from .widgets import _tight_btn, _v2_segbar, _v2_segbar_restyle
 from .settings_page import SettingsPage
@@ -611,20 +610,9 @@ class HistoryPage(QWidget):
         row = next((r for r in self._rows if int(r["id"]) == hid), None)
         if row is None:
             return
-        taken = set()
-        for r in _db_rows():
-            for v in ((r.get("ludusavi_title") or r.get("name") or "").strip(),
-                      (r.get("name") or "").strip()):
-                if v:
-                    taken.add(_ludusavi_sanitize_title(v))
-        dirs = []
-        for d in history_backup_dirs(row):
-            base = d.name
-            for suf in (".old", ".staging"):
-                if base.endswith(suf):
-                    base = base[:-len(suf)]
-            if d.is_dir() and base not in taken:
-                dirs.append(d)
+        owner = {"backup_key": row.get("backup_key"), "history_id": hid}
+        dirs = _game_backup_dirs(owner)
+        identities = {str(d): _identity(d) for d in dirs}
         name = html.escape(row.get("name") or "")
         box = NAGOMessageBox(
             "warning", "Remove from History",
@@ -635,7 +623,7 @@ class HistoryPage(QWidget):
             n = sum(_dir_size(d) for d in dirs)
             where = _home_short(dirs[0]) if len(dirs) == 1 else f"{len(dirs)} folders"
             box._checkbox.setSwitch(f"{_human_size(n)} · {where}", label="Delete save backups")
-            box._checkbox.setChecked(True)
+            box._checkbox.setChecked(False)
             box._checkbox.setToolTip("\n".join(_home_short(d) for d in dirs))
         box.exec()
         if box.result_label() != "Remove":
@@ -643,20 +631,25 @@ class HistoryPage(QWidget):
         wipe = bool(dirs) and box.checkbox_checked()
         try:
             con = db_con()
-            con.execute("DELETE FROM history WHERE id=?", (hid,))
+            if con.execute("DELETE FROM history WHERE id=?", (hid,)).rowcount != 1:
+                con.close()
+                return
             con.commit()
             con.close()
         except Exception as e:
             _NAGOLog.session(f"[history] remove {hid}: {e}")
             return
         _hi = (row.get("icon_path") or "").strip()
-        if _hi:
-            Path(_hi).unlink(missing_ok=True)
+        if _hi and Path(_hi).resolve().is_relative_to(ART_PATH.resolve()):
+            try:
+                Path(_hi).unlink(missing_ok=True)
+            except OSError as exc:
+                _NAGOLog.session(f"[history] kept icon: {exc}")
         _NAGOLog.session(f"[history] removed {row.get('name')} from History"
                          + (f"; deleting backups {dirs}" if wipe else ""))
         if wipe:
             paths = [str(d) for d in dirs]
-            threading.Thread(target=_wipe_paths, args=(paths,), daemon=True).start()
+            threading.Thread(target=_wipe_paths, args=(paths, owner, identities), daemon=True).start()
         self.refresh()
 
 class LogsPage(QWidget):

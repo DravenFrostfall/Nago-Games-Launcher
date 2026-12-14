@@ -397,14 +397,18 @@ def init_db():
                    ("ludusavi_title", "TEXT DEFAULT ''"),
                    ("ludusavi_confirmed", "INTEGER DEFAULT 0"),
                    ("use_ludusavi", "INTEGER DEFAULT 1"),
-                   ("custom_save_paths", "TEXT DEFAULT ''")):
+                   ("custom_save_paths", "TEXT DEFAULT ''"),
+                   ("prefix_path", "TEXT DEFAULT ''"),
+                   ("prefix_owned", "INTEGER DEFAULT 0")):
         if _c not in _hcols:
             con.execute(f"ALTER TABLE history ADD COLUMN {_c} {_d}")
-    # The old hidden archive (playtime + settings of every removed game,
-    # silently restored on re-add) is retired: Remove now forgets, History
-    # remembers in the open. Nothing writes to it any more; emptying it on
-    # every start costs nothing once it's empty.
-    con.execute("DELETE FROM playtime_archive")
+    # Preserve pre-History data without reactivating automatic archive matching.
+    # Both the snapshot and retirement are part of the migration transaction.
+    if con.execute("SELECT 1 FROM playtime_archive LIMIT 1").fetchone():
+        con.execute("CREATE TABLE IF NOT EXISTS legacy_playtime_archive AS "
+                    "SELECT * FROM playtime_archive WHERE 0")
+        con.execute("INSERT INTO legacy_playtime_archive SELECT * FROM playtime_archive")
+        con.execute("DELETE FROM playtime_archive")
     # Explicit COMMIT — con.commit() is a no-op under isolation_level=None
     # (the module isn't tracking the transaction; we opened it with BEGIN).
     con.execute("COMMIT")
@@ -423,6 +427,7 @@ def init_db():
             c.close()
         except Exception as e:
             _NAGOLog.session(f"[warn] init_db: failed to query referenced covers: {e}")
+            return  # Cannot identify orphans safely.
         for f in ART_PATH.glob("*_0.*"):
             if str(f) not in referenced:
                 try:

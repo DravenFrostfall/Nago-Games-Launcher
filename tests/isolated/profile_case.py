@@ -1,0 +1,43 @@
+"""Shared fixtures for tests/test_profiles.py's disposable interpreter."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from nago_launcher import db
+
+
+class ProfileCase(unittest.TestCase):
+    def replace(self, *args, **kwargs):
+        change = patch.object(*args, **kwargs)
+        self.addCleanup(change.stop)
+        return change.start()
+
+    def setUp(self):
+        home = Path(os.environ["NAGO_TEST_HOME"])
+        self.assertEqual(Path.home(), home)
+        self.assertTrue(db.DB_PATH.is_relative_to(home))
+        self.assertTrue(db.CFG_PATH.is_relative_to(home))
+        tmp = tempfile.TemporaryDirectory(dir=home)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.replace(db, "DB_PATH", self.root / "games.db")
+        self.replace(db, "CFG_PATH", self.root / "config.json")
+        self.replace(db, "_config_cache", None)
+
+    def connect(self):
+        con = db.db_con()
+        self.addCleanup(con.close)
+        return con
+
+
+class DesktopCase(ProfileCase):
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        super().setUp()
+        db.init_db()
