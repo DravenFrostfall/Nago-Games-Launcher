@@ -36,18 +36,18 @@ from .optiscaler import (
 )
 from .common import OPTISCALER_HOME
 from .prefix import (
-    apply_user_env, find_umu_run, host_locale_available, log_locked_folders,
+    apply_user_env, find_umu_run, host_locale_available,
     mangohud_add_launcher_blacklist, mangohud_add_no_display, mangohud_fps_cycle,
     MANGOHUD_FPS_CYCLE_EXTRA, mangohud_uncapped_config, merge_mangohud_fps_limit,
     nago_fps_cycle, NAGO_MANAGED_ENV, no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
     prefix_location_error, resolve_prefix,
 )
-from .proton import find_system_wine, resolve_proton_value
+from .proton import resolve_proton_value
 from .removal import _LEGACY_DX_ENV
 from .stores import nwjs_launch_cmd, nwjs_pin_session_auth, nwjs_runtime_ok
 from .tools import (
     _ago, _filesystem_share_root, _game_shader_cache_dir, _newest_local_auto_proton,
-    _per_game_shader_cache_on, _UMU_CHECK_EVERY_S, _umu_mark, _umu_since,
+    _per_game_shader_cache_on, _UMU_CHECK_EVERY_S, _umu_since,
     build_umu_env,
 )
 from .wine_reg import (
@@ -72,8 +72,8 @@ def runner_flags(game: dict) -> "tuple[bool, bool]":
     exe can't run as a Linux process, so it goes to Proton whatever the
     runner says (an unticked NW.js box, a runner switched to Native by hand,
     or a row saved by an old build all land a .exe on a native entry)."""
-    nw_path = (load_config().get("nwjs_path", "") or "").strip()
-    active = bool(game.get("use_nwjs")) and nwjs_runtime_ok(nw_path)
+    active = bool(game.get("use_nwjs")) and nwjs_runtime_ok(
+        (load_config().get("nwjs_path", "") or "").strip())
     fallback = (not active
                 and Path(game.get("exe_path") or "").suffix.lower() in WINDOWS_EXE_EXTS)
     return active, fallback
@@ -107,6 +107,7 @@ class LaunchPlan:
     pfx: str = ""
     proton: str = ""            # resolved Proton choice (after fallback)
     umu_bin: str = ""
+    umu_checks: list[str] = field(default_factory=list)
     reg_bin: str = ""           # binary that runs `reg add` for tool DPI
     wine_native: bool = False   # System Wine, not umu
     tool_dpi_wrapped: bool = False
@@ -334,8 +335,8 @@ def _windows_command(host, plan: LaunchPlan) -> None:
 
     if proton == SYSTEM_WINE_SENTINEL:
         # Tools only (the dialog offers it only for tools). No umu, no Proton.
-        sw = find_system_wine()
-        if not sw:
+        wine = shutil.which("wine")
+        if not wine:
             from .common import _util
             raise LaunchAbort(
                 "System Wine Not Found",
@@ -343,11 +344,11 @@ def _windows_command(host, plan: LaunchPlan) -> None:
                 "'wine' binary was found on PATH.\n\n"
                 "Install Wine via your package manager, or edit this "
                 f"{_util} and pick a Proton build instead.")
-        plan.cmd = [sw["wine"], game["exe_path"], *plan.launch_args]
+        plan.cmd = [wine, game["exe_path"], *plan.launch_args]
         plan.env = os.environ.copy()
         plan.env["WINEPREFIX"] = pfx
-        plan.reg_bin, plan.wine_native = sw["wine"], True
-        _NAGOLog.launch(f"runner         system wine ({sw['wine']})")
+        plan.reg_bin, plan.wine_native = wine, True
+        _NAGOLog.launch(f"runner         system wine ({wine})")
         return
 
     umu_bin = find_umu_run()
@@ -416,19 +417,22 @@ def _windows_command(host, plan: LaunchPlan) -> None:
         plan.auto_env["UMU_RUNTIME_UPDATE"] = "0"
         _NAGOLog.launch(f"umu runtime      update check skipped (checked {_ago(rt_ago)})")
     else:
-        _umu_mark("runtime")
+        plan.umu_checks.append("runtime")
         _NAGOLog.launch("umu runtime      update check (daily)")
     auto_kind = ("UMU-Proton" if proton_arg in (UMU_DEFAULT_SENTINEL, "umu", "UMU-Proton")
                  else "GE-Proton" if proton_arg == "GE-Proton" else "")
     if auto_kind:
-        local = _newest_local_auto_proton(auto_kind)
         p_ago = _umu_since(auto_kind)
-        if local and p_ago is not None and p_ago < _UMU_CHECK_EVERY_S:
+        # When due, umu resolves the channel itself. Don't enumerate builds
+        # on disk unless we can actually use a local one.
+        local = (_newest_local_auto_proton(auto_kind)
+                 if p_ago is not None and p_ago < _UMU_CHECK_EVERY_S else "")
+        if local:
             env["PROTONPATH"] = local
             _NAGOLog.launch(f"auto proton      {auto_kind} → {Path(local).name} "
-                            f"(local; GitHub checked {_ago(p_ago)})")
+                            f"(local; check attempted {_ago(p_ago)})")
         else:
-            _umu_mark(auto_kind)
+            plan.umu_checks.append(auto_kind)
             _NAGOLog.launch(f"auto proton      {auto_kind}: umu checks GitHub for the latest (daily)")
     plan.cmd = [umu_bin, game["exe_path"], *plan.launch_args]
     plan.umu_bin, plan.reg_bin, plan.wine_native = umu_bin, umu_bin, False
@@ -559,13 +563,10 @@ def apply_env_layers(plan: LaunchPlan) -> None:
                     if k not in blocked]
     plan.blocked = blocked
 
-    # Folders the game or its launcher can't write: logged with the fix.
-    if plan.gtype in ("proton", "gog") and env.get("WINEPREFIX"):
-        try:
-            gexe = (game.get("exe_path") or "").strip()
-            log_locked_folders(env["WINEPREFIX"], str(Path(gexe).parent) if gexe else "")
-        except Exception as e:
-            _NAGOLog.launch(f"[warn] locked-folder check failed: {e}")
+    # Respect the final env, including a user opting out on a due day.
+    if "runtime" in plan.umu_checks and env.get("UMU_RUNTIME_UPDATE") == "0":
+        plan.umu_checks.remove("runtime")
+        _NAGOLog.launch("umu runtime      check disabled by environment")
 
 
 # ── 5. OptiScaler ─────────────────────────────────────────────────────────────

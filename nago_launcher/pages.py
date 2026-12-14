@@ -475,10 +475,11 @@ class HistoryPage(QWidget):
         self.view_count.emit(self.last_count)
         self._rebuild()
 
-    def set_filter(self, text: str):
+    def set_filter(self, text: str, *, refresh: bool = True):
         self._filter_raw = text or ""
         self._filter = self._filter_raw.strip().lower()
-        self._rebuild()
+        if refresh:
+            self._rebuild()
 
     def filter_text(self) -> str:
         return getattr(self, "_filter_raw", "")

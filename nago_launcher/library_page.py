@@ -37,18 +37,18 @@ from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothS
 from .prefix import (
     _norm_prefix_path, _set_pdeathsig_sigterm, _trash_or_delete_path,
     apply_user_env, derive_prefix_path, find_prefix_references, find_umu_run,
-    no_wine_menu_entries, no_xalia,
+    locked_folder_warnings, no_wine_menu_entries, no_xalia,
     prepare_prefix_for_run, resolve_prefix, slugify,
 )
 from .optiscaler import optiscaler_forget_game, optiscaler_sweep_stale
 from .display import _HDR_HOLDERS, _join_shell, invalidate_display_probe
-from .tools import SteamPlaytimeWorker
+from .tools import SteamPlaytimeWorker, _umu_mark
 from . import backup_engine as _engine
 from .backup_ui import run_job
 from .saves_ui import (
     ManualBackupWorker,
 )
-from .proton import find_system_wine, resolve_proton_value
+from .proton import resolve_proton_value
 from .processes import (
     _any_pid_alive, _count_wineprefix_processes, _DX_APIS, _DX_DDRAW_SETTLED,
     _dx_game_pid, _DX_RULES, _DX_SCAN_AT, _dx_scan_maps, _dx_verdict,
@@ -85,7 +85,9 @@ class LibraryPage(QWidget):
     status_message = pyqtSignal(str)
     status_warning = pyqtSignal(str)   # same bar, in amber: something to fix
     launch_notes_changed = pyqtSignal()   # the Game log's head gained lines
-    _clash_result  = pyqtSignal(int, str, object)   # (token, game name, (root, result))
+    _clash_result = pyqtSignal(int, str, object)
+    _umu_started = pyqtSignal(object)
+    _timing_result = pyqtSignal(int, str)
     game_launched  = pyqtSignal(str)   # emitted after a game process starts, carries log path
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
     running_changed = pyqtSignal()     # the set from running_ids() changed (sidebar dots)
@@ -191,12 +193,11 @@ class LibraryPage(QWidget):
         # Graphics API hint: gid -> scan state while a running game is being
         # checked (see _dx_arm). Empty for games whose answer is cached.
         self._dx_watch: dict[int, dict] = {}
-        # gid -> monotonic time Play was pressed (see _launch_timing).
-        self._launch_t0: dict = {}
+        self._umu_started.connect(_umu_mark, Qt.ConnectionType.QueuedConnection)
+        self._timing_result.connect(self._store_timing)
         self._dx_result.connect(self._dx_store)
         # Duplicate-name check (case_clash.py): one per launch, off the UI
         # thread. The token drops a result that lands after a newer launch.
-        self._clash_token = 0
         self._clash_result.connect(self._clash_store)
         # Maps game_id -> upscaler subprocess.Popen (killed when game exits).
         self._upscale_procs: dict[int, object] = {}
@@ -428,6 +429,8 @@ class LibraryPage(QWidget):
             self._cards[game["id"]] = card
             if game["id"] in self._running_games:
                 card.set_running(True)
+            elif game["id"] in self._launching_games:
+                card.set_running(False, launching=True)
 
         # Kick off cover loading for all games — the worker composes finished
         # covers off-thread (scale + corners + scrim). Sizes/DPR are captured
@@ -531,7 +534,10 @@ class LibraryPage(QWidget):
                 # and the Tools page, and "No games yet" on an empty Tools
                 # grid reads wrong.
                 _noun = "tools" if self._is_tool else "games"
-                if self._show_hidden:
+                if ft:
+                    empty_msg = "No matches found"
+                    hint_msg = "Clear the search or try another name"
+                elif self._show_hidden:
                     empty_msg = f"No hidden {_noun}"
                     hint_msg  = f"Hide {_noun} via right-click → Hide"
                 elif self._is_tool:
@@ -690,12 +696,14 @@ class LibraryPage(QWidget):
         # used to discover a missing Steam / appid / umu / Wine, or the user
         # cancelling the NW.js question, only after HDR had already been
         # switched on — and several of those returns left it on.
+        clicked = time.monotonic()
         _pre_notes = self._preflight_launch(game)
         if _pre_notes is None:
             return
         self._launching_games.add(gid)
-        self._launch_t0[gid] = time.monotonic()     # launch-time log (_launch_timing)
-        self._launch_clicked[gid] = time.monotonic()
+        self._launch_clicked[gid] = clicked
+        self._set_card_running(gid, False, launching=True)
+        self.status_message.emit(f"Launching {game['name']}…")
         # Start this launch's record now, so lines the prep worker logs (HDR
         # timeouts, pre-launch command failures, gamescope probe fallbacks)
         # survive into it as 'Pre-launch notes'. Phase 2 used to clear here
@@ -738,6 +746,8 @@ class LibraryPage(QWidget):
         self._launch_prep_workers.pop(gid, None)
         self._launching_games.discard(gid)
         self._launch_clicked.pop(gid, None)
+        self._set_card_running(gid, False)
+        self.status_message.emit("Launch preparation failed")
         _NAGOLog.session(f"[warn] launch prep for game {gid} ended without starting it")
         _restore = self._release_hdr(gid, "launch prep failed")
         if _restore:
@@ -817,8 +827,7 @@ class LibraryPage(QWidget):
                 return None
             return notes
 
-        _nwjs_cfg_path = (load_config().get("nwjs_path", "") or "").strip()
-        _nwjs_active, _ = runner_flags(game)
+        _nwjs_active, _nwjs_fallback = runner_flags(game)
         # Ticked but unusable: ASK rather than silently reroute. The user
         # chose NW.js for this game, so quietly launching it under Proton
         # would look like the choice was ignored — and the cause (a moved
@@ -831,6 +840,7 @@ class LibraryPage(QWidget):
         # the question is asked at most once per game and the entry stops
         # claiming NW.js the moment the user declines.
         if bool(game.get("use_nwjs")) and not _nwjs_active:
+            _nwjs_cfg_path = (load_config().get("nwjs_path", "") or "").strip()
             _nw_why = ("no runtime is set in Settings" if not _nwjs_cfg_path
                        else f"not found at:\n{_nwjs_cfg_path}"
                        if not Path(_nwjs_cfg_path).is_file()
@@ -880,13 +890,12 @@ class LibraryPage(QWidget):
         # Runner availability — the same branch selection phase 2 makes:
         # Proton/GOG entries, and native entries carrying a Windows exe (the
         # NW.js fallback), go through umu or System Wine.
-        _nwjs_active, _nwjs_fallback = runner_flags(game)   # use_nwjs may be cleared above
         _needs_runner = (not _nwjs_active
                          and (gtype in ("proton", "gog") or _nwjs_fallback))
         if _needs_runner:
             _proton = game.get("proton_path") or self.config.get("default_proton", "")
             if _proton == SYSTEM_WINE_SENTINEL:
-                if not find_system_wine():
+                if not shutil.which("wine"):
                     _NAGOLog.session(f"[warn] launch cancelled — '{gname}': System Wine not found")
                     NAGOMessageBox.warning(
                         None, "System Wine Not Found",
@@ -904,33 +913,48 @@ class LibraryPage(QWidget):
                 return None
         return notes
 
-    def _clash_check(self, game: dict):
-        """Look for names in the game's folder that differ only by case —
-        BepInEx next to BepinEx. Windows sees one, Wine uses one and ignores
-        the other. Background thread; read-only; never delays the launch."""
+    def _launch_diagnostics(self, plan, started: threading.Event):
+        """Keep both filesystem walks off the UI and out of runner startup."""
         from .case_clash import find_clashes, game_root
-        root = game_root(game.get("exe_path", ""))
-        if root is None:
-            return
-        self._clash_token += 1
-        token, name = self._clash_token, game.get("name", "Game")
+        token = _NAGOLog.launch_generation
+        name = plan.game.get("name", "Game")
+        exe = (plan.game.get("exe_path") or "").strip()
+        pfx = plan.env.get("WINEPREFIX", "")
 
-        def _run():
+        def run():
+            # Wrappers can rename the game or hand it off to another process.
+            # Still run diagnostics when we cannot identify the executable.
+            started.wait(12)
+            if token != _NAGOLog.launch_generation:
+                return
+            warnings = []
+            if pfx:
+                try:
+                    warnings.extend(locked_folder_warnings(pfx, str(Path(exe).parent) if exe else ""))
+                except Exception as e:
+                    warnings.append(f"[warn] locked-folder check failed: {e}")
+            root = None
             try:
-                res = find_clashes(root)
-            except Exception as e:      # never let a check break a launch
+                root = game_root(exe)
+                res = find_clashes(root) if root else None
+            except Exception as e:
                 res = {"error": str(e)}
             try:
-                self._clash_result.emit(token, name, (root, res))
+                self._clash_result.emit(token, name, (warnings, root, res))
             except RuntimeError:
-                pass                    # page gone (app quitting)
-        threading.Thread(target=_run, name="nago-case-check", daemon=True).start()
+                pass  # page gone (app quitting)
+        threading.Thread(target=run, name="nago-launch-diagnostics", daemon=True).start()
 
     def _clash_store(self, token: int, name: str, payload):
-        if token != self._clash_token:
-            return                      # a newer launch has its own record
+        if token != _NAGOLog.launch_generation:
+            return
         from .case_clash import log_lines, status_line
-        root, res = payload
+        warnings, root, res = payload
+        for line in warnings:
+            _NAGOLog.launch(line)
+        if res is None:
+            self.launch_notes_changed.emit()
+            return
         if "error" in res:
             _NAGOLog.launch(f"name check     failed: {res['error']}")
             self.launch_notes_changed.emit()
@@ -954,7 +978,14 @@ class LibraryPage(QWidget):
         gid = game.get("id")
         # Popped FIRST: _on_prep_finished reads a still-mapped worker as
         # "phase 2 never ran" and would undo this launch's HDR claim.
+        # A cancelled worker can still report results after a retry.
+        worker = self._launch_prep_workers.get(gid)
+        if worker is None or worker is not self.sender():
+            self._discard_cancelled_prep(prep)
+            return
         self._launch_prep_workers.pop(gid, None)
+        phase2 = time.monotonic()
+        clicked = self._launch_clicked.get(gid, phase2)
         plan = None
         log_path = None
         spawned = False
@@ -975,11 +1006,13 @@ class LibraryPage(QWidget):
             try:
                 fill_plan(self, plan)
             except LaunchAbort as a:
+                self.status_message.emit(f"Launch cancelled: {a.title}")
                 NAGOMessageBox.warning(None, a.title, a.text)
                 return
             for _m in plan.status:
                 self.status_message.emit(_m)
 
+            built = time.monotonic()
             log_path = self._game_log_path(game)
             _env_diff = {k: v for k, v in plan.env.items() if os.environ.get(k) != v}
             _log_launch(game, plan.cmd, _env_diff, plan.pfx,
@@ -987,17 +1020,18 @@ class LibraryPage(QWidget):
                         plan.env.get("PROTONDB_FIX", "") or plan.env.get("UMU_PROTONFIX", ""),
                         plan.launch_proton,
                         gamescope_active=plan.gamescope_active,
+                        gamescope_hdr_ok=prep["gamescope_hdr_ok"],
                         gamescope_res=plan.gs_res,
                         hdr_tool=prep["hdr_tool_used"],
                         hdr_capable=prep["hdr_capable"],
                         hdr_switched=prep.get("hdr_switched"),
                         hdr_already_on=prep.get("hdr_already_on"),
                         share_paths=plan.env.get("STEAM_COMPAT_LIBRARY_PATHS", ""),
-                        prep_secs=(time.monotonic() - self._launch_clicked.pop(gid))
-                                  if gid in self._launch_clicked else None)
+                        prep_secs=built - clicked)
             self._report_comet(prep)
 
             proc = self._spawn_game(plan, log_path)
+            spawn_time = time.monotonic()
             self._register_launch(plan, proc)
             spawned = True
             # From here the game is running: a failure is logged, never shown
@@ -1005,9 +1039,15 @@ class LibraryPage(QWidget):
             # search for a game that never started would run 90 s for nothing.
             self._ensure_poll_running()
             self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
-            if plan.gtype not in ("native", "steam"):
-                self._clash_check(game)
-            for _step in (lambda: self._start_upscaler(plan),
+            timings = {"preflight + prep": phase2 - clicked, "plan": built - phase2,
+                       "logging + spawn": spawn_time - built}
+            detail = " · ".join(f"{k} {v * 1000:.1f} ms" for k, v in timings.items())
+            _NAGOLog.launch(f"NAGO spawn     {(spawn_time - clicked) * 1000:.1f} ms ({detail})")
+            if prep.get("timings"):
+                _NAGOLog.launch("Prep breakdown " + " · ".join(
+                    f"{k} {v * 1000:.1f} ms" for k, v in prep["timings"].items()))
+            for _step in (lambda: self._observe_startup(plan, proc, clicked, spawn_time),
+                          lambda: self._start_upscaler(plan),
                           self._notify_running,
                           lambda: self.game_launched.emit(str(log_path)),
                           lambda: self._set_last_played(gid)):
@@ -1021,7 +1061,8 @@ class LibraryPage(QWidget):
             # Every exit path: the game is now either tracked or not launching.
             self._launching_games.discard(gid)
             self._launch_clicked.pop(gid, None)
-            self._launch_t0.pop(gid, None)
+            if not spawned or plan.gtype == "steam":
+                self._set_card_running(gid, False)
             if not spawned:
                 self._abort_launch(gid, plan)
 
@@ -1075,10 +1116,6 @@ class LibraryPage(QWidget):
             return
         self._running_games[gid] = (proc, post_cmd, bool(game.get("auto_backup")))
         self._dx_arm(game, proc.pid)
-        t0 = self._launch_t0.pop(gid, None)
-        if (t0 is not None and plan.gtype in ("proton", "gog")
-                and not plan.wine_native and not plan.nwjs_active):
-            self._launch_timing(game, proc, t0)
         # Leftover Windows services (Proton/GOG prefixes only). Opt out with
         # NAGO_KEEP_SERVICES=1 in the entry's or the global env.
         if (plan.gtype in ("proton", "gog") and plan.pfx
@@ -1115,11 +1152,11 @@ class LibraryPage(QWidget):
                              daemon=True).start()
             _NAGOLog.launch("tool DPI       launch aborted — putting it back")
 
-    def _set_card_running(self, gid: int, on: bool) -> None:
+    def _set_card_running(self, gid: int, on: bool, *, launching: bool = False) -> None:
         card = self._cards.get(gid)
         if card:
             try:
-                card.set_running(on)
+                card.set_running(on, launching=launching)
             except RuntimeError:
                 pass
 
@@ -1247,6 +1284,7 @@ class LibraryPage(QWidget):
                    "Permission denied launching the game executable.\n\nSee Game Log for details.")
         else:
             msg = str(e) + "\n\nSee Game Log for details."
+        self.status_message.emit(f"Launch failed: {name}")
         NAGOMessageBox.critical(None, "Launch Error", msg)
 
     # Longest a post-exit command waits for the auto-backup.
@@ -1636,59 +1674,73 @@ class LibraryPage(QWidget):
         return mins
 
     # ── Launch time log ──────────────────────────────────────────────────────
-    def _launch_timing(self, game: dict, proc, t0: float) -> None:
-        """Log where a Proton launch's time goes, from Play to the game's own
-        process — the part the launcher and umu are responsible for (the
-        game's loading after that is the game's). Stages come from the
-        process tree: pressure-vessel coming up (pv-adverb / srt-bwrap /
-        bwrap), Wine starting (a wine* process), the game itself (Wine names
-        its process after the exe, cut to 15 characters). Polls 4x a second
-        in a thread, only until the game is up (at most 3 minutes)."""
-        exe = Path(game.get("exe_path", "") or "").name.lower()
-        if not exe:
+    def _observe_startup(self, plan, proc, clicked: float, spawned: float) -> None:
+        """Observe milestones, without making the game wait for monitoring.
+
+        These are first sightings relative to spawn. A short-lived stage may
+        escape sampling, so don't assign its duration to the next stage.
+        """
+        started = threading.Event()
+        if plan.gtype in ("proton", "gog"):
+            self._launch_diagnostics(plan, started)
+        if not (plan.umu_bin or plan.wine_native):
             return
-        comm_want = exe[:15]
-        t_spawn = time.monotonic()
-        name = game.get("name", "") or exe
+        token = _NAGOLog.launch_generation
+        exe = Path(plan.game.get("exe_path") or "").name
+        name = plan.game.get("name") or exe
+        # Linux comm is truncated at 15 bytes, including for non-ASCII names.
+        target = os.fsencode(exe)[:15].lower()
+        checks = plan.umu_checks
+        runner = "umu" if plan.umu_bin else "System Wine"
 
         def run():
-            seen: dict = {}
-            deadline = t_spawn + 180
-            while time.monotonic() < deadline and "game" not in seen:
-                if proc.poll() is not None:
-                    break
-                now = time.monotonic()
-                for pid in _proc_tree_pids(proc.pid):
-                    try:
-                        with open(f"/proc/{pid}/comm", "rb") as f:
-                            comm = f.read().strip().decode("utf-8", "replace").lower()
-                    except OSError:
-                        continue
-                    if comm in ("pv-adverb", "srt-bwrap", "bwrap"):
-                        seen.setdefault("container", now)
-                    elif comm.startswith("wine"):
-                        seen.setdefault("wine", now)
-                    elif comm == comm_want and pid != proc.pid:
-                        seen.setdefault("game", now)
-                time.sleep(0.25)
-            parts = [f"NAGO {t_spawn - t0:.1f}s"]
-            last = t_spawn
-            for key, label in (("container", "umu checks + setup"),
-                               ("wine", "container start"), ("game", "Proton/Wine start")):
-                if key in seen:
-                    parts.append(f"{label} {seen[key] - last:.1f}s")
-                    last = seen[key]
-            if "game" in seen:
-                msg = f"[launch time] {name}: game process up after {seen['game'] - t0:.1f}s ({' · '.join(parts)})"
-            else:
-                msg = f"[launch time] {name}: game process not seen ({' · '.join(parts)})"
+            seen = {}
+            pending = checks
             try:
-                _NAGOLog.launch(msg)
-                _NAGOLog.session(msg)
-            except Exception:
-                pass
+                while time.monotonic() - spawned < 180:
+                    rc = proc.poll()
+                    if rc is None:
+                        for pid in _proc_tree_pids(proc.pid):
+                            try:
+                                with open(f"/proc/{pid}/comm", "rb") as f:
+                                    comm = f.read().rstrip(b"\n").lower()
+                            except OSError:
+                                continue
+                            now = time.monotonic()
+                            if comm == target and (pid != proc.pid or runner == "System Wine"):
+                                seen.setdefault("game", now)
+                            elif comm in (b"pv-adverb", b"srt-bwrap", b"bwrap"):
+                                seen.setdefault("container", now)
+                            elif comm.startswith(b"wine"):
+                                seen.setdefault("Wine", now)
+                    # Only record daily attempts once umu got as far as
+                    # runtime startup, or exited cleanly between samples.
+                    # Neither a failed Popen nor a wrapper failure counts.
+                    if pending and (seen or rc == 0):
+                        self._umu_started.emit(pending)
+                        pending = []
+                    if rc is not None or "game" in seen:
+                        break
+                    # Back off full /proc walks for long downloads and handoffs.
+                    time.sleep(0.25 if time.monotonic() - spawned < 10 else 1.0)
+                parts = [f"NAGO {spawned - clicked:.3f}s"]
+                parts.extend(f"{label} +{t - spawned:.2f}s" for label, t in seen.items())
+                outcome = (f"game process up after {seen['game'] - clicked:.2f}s"
+                           if "game" in seen else "game process not seen")
+                msg = f"[launch time] {name}: {outcome} ({runner} · {' · '.join(parts)})"
+                self._timing_result.emit(token, msg)
+            except RuntimeError:
+                pass  # page gone
+            finally:
+                started.set()
 
         threading.Thread(target=run, name="nago-launch-time", daemon=True).start()
+
+    def _store_timing(self, token: int, msg: str):
+        _NAGOLog.session(msg)
+        if token == _NAGOLog.launch_generation:
+            _NAGOLog.launch(msg)
+            self.launch_notes_changed.emit()
 
     # ── Graphics API hint ────────────────────────────────────────────────────
     def _dx_arm(self, game: dict, root) -> None:
@@ -2867,6 +2919,31 @@ class LibraryPage(QWidget):
         gname = game.get("name", "Game")
         gtype = game.get("game_type", "native")
 
+        # Prep can finish while a confirmation dialog is open. Cancelling
+        # this worker must never kill a running game or a later retry.
+        worker = self._launch_prep_workers.get(gid)
+        if worker is not None:
+            box = NAGOMessageBox(
+                "warning", "Cancel launch", f"Cancel launching <b>{gname}</b>?",
+                parent=self, buttons=("Cancel launch", "Keep launching"),
+                default_button="Keep launching",
+            )
+            box.exec()
+            if (box.result_label() != "Cancel launch"
+                    or self._launch_prep_workers.get(gid) is not worker):
+                return
+            self._launch_prep_workers.pop(gid)
+            worker.requestInterruption()
+            self._launching_games.discard(gid)
+            self._launch_clicked.pop(gid, None)
+            self._set_card_running(gid, False)
+            restore = self._release_hdr(gid, "launch cancelled")
+            if restore:
+                self._run_hdr_restore(restore, "launch cancelled — back to SDR")
+            _NAGOLog.session(f"[force-terminate] {gname}: launch cancelled during prep")
+            self.status_message.emit(f"Launch cancelled: {gname}")
+            return
+
         # Resolve the prefix id-anchored, exactly like _delete_prefix does.
         # Previously this used a bespoke `stored if Path(stored).exists() else
         # get_game_prefix(...)` fallback, which had two faults: get_game_prefix
@@ -2922,29 +2999,6 @@ class LibraryPage(QWidget):
 
         entry = self._running_games.get(gid)
         if not entry:
-            # Stuck before the game process exists (pre-launch command or a
-            # display probe hanging in the prep worker). There is nothing to
-            # kill, so cancel the launch: detach the worker so a late result
-            # can't start the game, clear the guard so Play works again, and
-            # undo whatever prep already did when (if) it reports back.
-            if gid in self._launching_games:
-                _w = self._launch_prep_workers.pop(gid, None)
-                if _w is not None:
-                    try:
-                        _w.ready.disconnect(self._launch_game_phase2)
-                    except Exception:
-                        pass
-                    try:
-                        _w.ready.connect(self._discard_cancelled_prep)
-                    except Exception:
-                        pass
-                self._launching_games.discard(gid)
-                self._launch_clicked.pop(gid, None)
-                _restore = self._release_hdr(gid, "launch cancelled")
-                if _restore:
-                    self._run_hdr_restore(_restore, "launch cancelled — back to SDR")
-                _NAGOLog.session(f"[force-terminate] {gname}: launch cancelled during prep")
-                self.status_message.emit(f"Launch cancelled: {gname}")
             return
         proc = entry[0]
         try:
@@ -3425,31 +3479,45 @@ class LibraryPage(QWidget):
             tgt_idx = new_order.index(target_id)
             new_order.insert(tgt_idx, src_id)
 
+        if new_order == ids:
+            return
+
+        # Replace only the slots occupied by visible cards. Numbering the
+        # filtered subset from zero collides with hidden and unmatched cards.
         con = db_con()
         try:
+            scope = self._all_games
+            if cat_id is not None:
+                positions = dict(con.execute(
+                    "SELECT game_id, sort_pos FROM game_categories WHERE category_id=?",
+                    (cat_id,)
+                ))
+                scope = sorted((g for g in scope if g["id"] in positions),
+                               key=lambda g: (positions[g["id"]], g["name"].lower()))
+
+            visible = set(ids)
+            if not visible.issubset(g["id"] for g in scope):
+                return  # category membership changed during the drag
+            replacements = iter(new_order)
+            full_order = [next(replacements) if g["id"] in visible else g["id"]
+                          for g in scope]
             if cat_id is None:
-                for pos, gid in enumerate(new_order):
-                    con.execute("UPDATE games SET sort_pos=? WHERE id=?", (pos, gid))
+                con.executemany("UPDATE games SET sort_pos=? WHERE id=?", enumerate(full_order))
             else:
-                for pos, gid in enumerate(new_order):
-                    con.execute(
-                        "UPDATE game_categories SET sort_pos=? WHERE game_id=? AND category_id=?",
-                        (pos, gid, cat_id)
-                    )
+                con.executemany(
+                    "UPDATE game_categories SET sort_pos=? WHERE game_id=? AND category_id=?",
+                    ((pos, gid, cat_id) for pos, gid in enumerate(full_order))
+                )
             con.commit()
         finally:
             con.close()
 
-        # Update in-memory order
-        id_to_game = {g["id"]: g for g in self._games}
-        self._games[:] = [id_to_game[gid] for gid in new_order]
-
+        by_id = {g["id"]: g for g in self._all_games}
+        self._games[:] = [by_id[gid] for gid in new_order]
         if cat_id is None:
-            id_to_all = {g["id"]: g for g in self._all_games}
-            for pos, gid in enumerate(new_order):
-                if gid in id_to_all:
-                    id_to_all[gid]["sort_pos"] = pos
-            self._all_games.sort(key=lambda g: g.get("sort_pos", 0))
+            self._all_games[:] = [by_id[gid] for gid in full_order]
+            for pos, game in enumerate(self._all_games):
+                game["sort_pos"] = pos
 
         # Reflow positions without destroying widgets
         self._reflow()

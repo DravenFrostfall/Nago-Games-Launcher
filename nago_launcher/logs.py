@@ -26,6 +26,7 @@ class _NAGOLog:
     # its own block in the Game tab, shown only when there is something.
     _dupe_lines: list = []
     _dupe_count: int = 0
+    launch_generation = 0  # shared by the Library and Utilities grids
 
     @classmethod
     def _ts(cls) -> str:
@@ -58,6 +59,7 @@ class _NAGOLog:
 
     @classmethod
     def clear_launch(cls):
+        cls.launch_generation += 1
         cls._launch_lines.clear()
         cls._dupe_lines = []
         cls._dupe_count = 0

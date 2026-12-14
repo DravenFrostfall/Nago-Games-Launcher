@@ -922,6 +922,7 @@ class GameCard(QFrame):
             lbl.move(w - lbl.width() - 7, 7)
         lbl.setVisible(bool(show and pt and not self.game.get("is_tool")
                             and not getattr(self, "is_running", False)
+                            and not getattr(self, "is_launching", False)
                             and not self._pt_crowded()))
 
     def _pt_crowded(self) -> bool:
@@ -1030,6 +1031,7 @@ class GameCard(QFrame):
 
         # ── Running indicator — top-left ─────────────────────────────────
         self.is_running = False
+        self.is_launching = False
         self.is_prefix_running = False   # True while this card's Run File in Prefix is active
         self._running_dot = QLabel("● Running", self)
         self._running_dot.setObjectName("runningDot")
@@ -1423,10 +1425,15 @@ class GameCard(QFrame):
         elif self.underMouse():
             self._set_hover_rating(True)
 
-    def set_running(self, running: bool):
-        """Show or hide the green 'Running' badge; hide playtime while running."""
+    def set_running(self, running: bool, *, launching: bool = False):
+        """Keep prep distinct from a confirmed running process (especially Steam)."""
         self.is_running = running
-        if running:
+        self.is_launching = launching
+        if running or launching:
+            text = "● Launching…" if launching else "● Running"
+            if self._running_dot.text() != text:
+                self._running_dot.setText(text)
+                self._running_dot.adjustSize()
             self._backup_pill.hide()   # clear any leftover backup pill on relaunch
             self._running_dot.show()
             self._running_dot.raise_()
@@ -1438,7 +1445,7 @@ class GameCard(QFrame):
         # from the current dict (tools, zero and Card details respected).
         self._sync_details()
         # Play button should not appear while the game is already running
-        self._hover_overlay.set_running(running)
+        self._hover_overlay.set_running(running or launching)
 
     def set_prefix_running(self, running: bool):
         """Flip the flag the context menu reads to swap 'Run File in Prefix'
@@ -1460,7 +1467,7 @@ class GameCard(QFrame):
         self._prefix_pill.move(7, y)
 
     def mouseDoubleClickEvent(self, event):
-        if self.is_running:
+        if self.is_running or self.is_launching:
             return
         self.launch_requested.emit(self.game)
 
@@ -1487,13 +1494,15 @@ class GameCard(QFrame):
         # mouse grab (fast travel between submenu titles). See _MenuHoverSync.
         _MenuHoverSync(menu)
 
-        _running = self.is_running
+        launching = self.is_launching
+        _running = self.is_running or launching
 
         launch_act, launch_row = _make_menu_row(menu, "play-circle",   "Launch",        disabled=_running)
         menu.addAction(launch_act)
         force_term_act = None
         if _running:
-            force_term_act, force_term_row = _make_menu_row(menu, "x-circle", "Force Terminate")
+            action_text = "Cancel launch" if launching else "Force Terminate"
+            force_term_act, force_term_row = _make_menu_row(menu, "x-circle", action_text)
             menu.addAction(force_term_act)
         menu.addSeparator()
         edit_act,   edit_row   = _make_menu_row(menu, "pencil-simple", "Edit",           disabled=_running)
@@ -1696,7 +1705,7 @@ class GameCard(QFrame):
 
         if action == launch_act and not _running:
             self.launch_requested.emit(self.game)
-        elif force_term_act and action == force_term_act:
+        elif force_term_act and action == force_term_act and launching == self.is_launching:
             self.force_terminate_requested.emit(self.game)
         elif kill_pfx_act and action == kill_pfx_act:
             self.kill_prefix_procs_requested.emit(self.game)

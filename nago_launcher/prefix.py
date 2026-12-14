@@ -1155,15 +1155,15 @@ def find_locked_folders(pfx: str, game_dir: str = "") -> list:
     return found
 
 
-def log_locked_folders(pfx: str, game_dir: str = "") -> None:
+def locked_folder_warnings(pfx: str, game_dir: str = ""):
     """find_locked_folders → one launch-log warning per folder, with the fix."""
     for path, kind in find_locked_folders(pfx, game_dir):
         q = "'" + path.replace("'", "'\\''") + "'"
         if kind in ("root", "other"):
             who = "root" if kind == "root" else "another user"
-            _NAGOLog.launch(f"[warn] locked folder  {path} — owned by {who}, so the "
-                            f"game/launcher can't change it (something ran with sudo?). "
-                            f"Fix: sudo chown -R \"$USER:$USER\" {q}")
+            yield (f"[warn] locked folder  {path} — owned by {who}, so the "
+                   f"game/launcher can't change it (something ran with sudo?). "
+                   f"Fix: sudo chown -R \"$USER:$USER\" {q}")
         else:
-            _NAGOLog.launch(f"[warn] locked folder  {path} — yours, but its write "
-                            f"permission is off. Fix: chmod -R u+rwX {q}")
+            yield (f"[warn] locked folder  {path} — yours, but its write "
+                   f"permission is off. Fix: chmod -R u+rwX {q}")

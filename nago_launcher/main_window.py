@@ -588,14 +588,17 @@ class MainWindow(QMainWindow):
 
         # ── Left section (title) ─────────────────────────────────────────
         # Hugs its text and sits at the left edge.
-        left_section = QWidget()
+        left_section = self._title_section = QWidget()
         left_section.setObjectName("transparentBg")
         ls = QHBoxLayout(left_section)
         ls.setContentsMargins(0, 0, 0, 0)
         ls.setSpacing(12)
-        self.page_title = QLabel("Library")
+        self._page_name = "Library"
+        self.page_title = QLabel(self._page_name)
+        self.page_title.setTextFormat(Qt.TextFormat.PlainText)
         self.page_title.setObjectName("pageTitle")
-        ls.addWidget(self.page_title)
+        self.page_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        ls.addWidget(self.page_title, 1)
         # How many entries this page holds: dim, beside the title.
         self._page_count = QLabel("")
         self._style_page_count()
@@ -614,6 +617,10 @@ class MainWindow(QMainWindow):
         self.search_box.setMinimumWidth(220)
         self.search_box.setMaximumWidth(560)
         self.search_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(self._run_active_search)
         self.search_box.textChanged.connect(self._on_search)
         # Eye joins the search box on its left (added below), close by.
         self._search_row = QHBoxLayout()
@@ -746,6 +753,7 @@ class MainWindow(QMainWindow):
         # switching pages shows the new page's last count at once.
         for _pg in (self.library_page, self.tools_page, self.history_page):
             _pg.view_count.connect(lambda n, p=_pg: self._on_view_count(p, n))
+        self.stack.currentChanged.connect(lambda _i: self._search_timer.stop())
         self.stack.currentChanged.connect(lambda _i: self._sync_page_count())
         for _pg in (self.library_page, self.tools_page):
             _pg.history_changed.connect(self._history_changed)
@@ -834,7 +842,10 @@ class MainWindow(QMainWindow):
     def _on_view_count(self, page, n: int):
         """A page reported its count; shown only while that page is current."""
         if self.stack.currentWidget() is page:
-            self._page_count.setText(str(n) if n is not None and n >= 0 else "")
+            count = str(n) if n is not None and n >= 0 else ""
+            if count != self._page_count.text():
+                self._page_count.setText(count)
+                self._fit_topbar_labels()
 
     def _sync_page_count(self):
         page = self.stack.currentWidget()
@@ -901,6 +912,10 @@ class MainWindow(QMainWindow):
                 b.setFixedSize(36, 36)
         self.btn_settings.setToolTip(tips.SETTINGS_SHORT if on else tips.SETTINGS)
 
+    def _set_page_title(self, name: str):
+        self._page_name = name
+        self._fit_topbar_labels()
+
     def _fit_topbar_labels(self):
         """Labels whenever the bar has the room: with labels in (the longer
         Add label, "Add utility", so changing pages never flips it) and the
@@ -919,15 +934,37 @@ class MainWindow(QMainWindow):
         need = self.search_box.fontMetrics().horizontalAdvance(self._TB_SAMPLE) + 60
         tb.setUpdatesEnabled(False)
         try:
+            title = self.page_title
+            fm = title.fontMetrics()
+            width = fm.horizontalAdvance(self._page_name) + 2
+            section = self._title_section
+            count_width = self._page_count.sizeHint().width() + section.layout().spacing()
+            section.setFixedWidth(width + count_width)
             self._set_topbar_labels(True)
             self.add_btn.setText("  Add utility")
+            self.add_btn.setFixedWidth(self.add_btn.sizeHint().width())
             self.search_box.setMinimumWidth(max(220, need))
+            self._act_row.invalidate()
+            self._search_row.invalidate()
             tb.layout().invalidate()
             fits = tb.layout().minimumSize().width() + (0 if cur else 12) <= tb.width()
             self._set_topbar_labels(fits, force=True)
             # While labelled the box keeps a long name's width; the empty
             # stretch gives way first.
             self.search_box.setMinimumWidth(max(220, need) if fits else 220)
+            # Give up the title before search, actions or window controls
+            # overlap. On very small screens let the search box shrink too.
+            self._act_row.invalidate()
+            self._search_row.invalidate()
+            tb.layout().invalidate()
+            deficit = max(0, tb.layout().minimumSize().width() - tb.width())
+            available = max(0, width - deficit)
+            if deficit > width:
+                self.search_box.setMinimumWidth(max(0, 220 - (deficit - width)))
+            section.setFixedWidth(available + count_width)
+            shown = fm.elidedText(self._page_name, Qt.TextElideMode.ElideRight, available)
+            title.setText(shown)
+            title.setToolTip(self._page_name if shown != self._page_name else "")
             tb.layout().activate()
         finally:
             tb.setUpdatesEnabled(True)
@@ -935,7 +972,7 @@ class MainWindow(QMainWindow):
     def _set_add_label(self, text: str):
         """Add button's label for the page: its tooltip when it's an icon."""
         self.add_btn.setToolTip(text)
-        kind = "tool" if "utility" in text.lower() else "game"
+        kind = "tool" if self.stack.currentWidget() is self.tools_page else "game"
         if kind != getattr(self, "_add_kind", "game"):
             self._add_kind = kind
             self._refresh_add_icon()        # also re-labels it (Add game / Add utility)
@@ -1162,7 +1199,7 @@ class MainWindow(QMainWindow):
             b.setChecked(cid == cat_id)
         self._active_cat_id = cat_id
         self.stack.setCurrentWidget(self.library_page)
-        self.page_title.setText(cat_name)
+        self._set_page_title(cat_name)
         self.search_box.setVisible(True)
         self._set_actions_apply(True)
         self._set_add_label(f"Add game to {cat_name}")
@@ -1220,7 +1257,8 @@ class MainWindow(QMainWindow):
                 self._rebuild_cat_buttons()
                 # Update page title if this category is active
                 if self._active_cat_id == cat_id:
-                    self.page_title.setText(name)
+                    self._set_page_title(name)
+                    self._set_add_label(f"Add game to {name}")
                 self._set_status(f"Renamed to '{name}'")
             except Exception:
                 NAGOMessageBox.warning(self, "Duplicate", f"A category named '{name}' already exists.")
@@ -1279,7 +1317,7 @@ class MainWindow(QMainWindow):
             b.setAutoExclusive(True)
         self.stack.setCurrentWidget(self.library_page)
         self._set_nav_checked(self.btn_library)
-        self.page_title.setText("Library")
+        self._set_page_title("Library")
         self.search_box.setVisible(True)
         self._set_actions_apply(True)
         self._set_add_label("Add game")
@@ -1299,7 +1337,7 @@ class MainWindow(QMainWindow):
             b.setAutoExclusive(True)
         self.stack.setCurrentWidget(self.tools_page)
         self._set_nav_checked(self.btn_tools)
-        self.page_title.setText(UTIL_NOUN_PLURAL)
+        self._set_page_title(UTIL_NOUN_PLURAL)
         self.search_box.setVisible(True)
         self._set_actions_apply(True)
         self._set_add_label(f"Add {UTIL_NOUN.lower()}")
@@ -1318,7 +1356,7 @@ class MainWindow(QMainWindow):
             b.setAutoExclusive(True)
         self.stack.setCurrentWidget(self.history_page)
         self._set_nav_checked(self.btn_history)
-        self.page_title.setText("History")
+        self._set_page_title("History")
         self.search_box.setVisible(True)
         self.search_box.blockSignals(True)
         self.search_box.setText(self.history_page.filter_text())
@@ -1648,11 +1686,14 @@ class MainWindow(QMainWindow):
         grid._apply_filter(grid._current_filter_text, cat)
 
     def _on_search(self, text: str):
-        if not hasattr(self, "_search_timer"):
-            self._search_timer = QTimer(self)
-            self._search_timer.setSingleShot(True)
-            self._search_timer.timeout.connect(self._run_active_search)
-        self._search_timer.start(150)
+        # Save edits on the originating page immediately. Only painting
+        # the results waits for the debounce timer.
+        page = self.stack.currentWidget()
+        if page is self.history_page:
+            page.set_filter(text, refresh=False)
+        else:
+            page._current_filter_text = text
+        self._search_timer.start()
 
     def _run_active_search(self):
         if self.stack.currentWidget() is self.history_page:
@@ -2322,8 +2363,7 @@ class MainWindow(QMainWindow):
                 if self._active_cat_id not in _cats:
                     db_set_game_categories(new_id, _cats + [self._active_cat_id])
                 self.library_page._game_cats[new_id] = set(_cats) | {self._active_cat_id}
-                # page_title holds the active category's name in category view
-                self._show_category(self._active_cat_id, self.page_title.text())
+                self._show_category(self._active_cat_id, self._page_name)
             else:
                 self._show_library()
             if _prefix_restore_msg:

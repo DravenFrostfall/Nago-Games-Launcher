@@ -484,9 +484,10 @@ def _umu_since(key: str) -> "float | None":
         return None
 
 
-def _umu_mark(key: str) -> None:
+def _umu_mark(keys: list[str]) -> None:
+    """Record attempts together on the UI thread after umu reaches startup."""
     d = _umu_checked()
-    d[key] = int(time.time())
+    d.update(dict.fromkeys(keys, int(time.time())))
     try:
         merge_save_config({"umu_checked": d})
     except Exception:

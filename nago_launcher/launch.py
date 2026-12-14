@@ -19,7 +19,7 @@ from .common import (
     PREFIXES_PATH, VERSION, XDG_DATA,
 )
 from .logs import _NAGOLog
-from .gog import spawn_comet, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
+from .gog import COMET_BIN, gog_tokens, spawn_comet, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from .theme import DEFAULT_ACCENT
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
 from .display import (
@@ -176,6 +176,7 @@ def _find_proton_install_dir(channel: str, build: str) -> str:
 def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
                 umu_path: str, umu_fix: str, proton_path: str,
                 gamescope_active: bool = False,
+                gamescope_hdr_ok: bool = False,
                 gamescope_res: tuple | None = None,
                 hdr_tool: str = "",
                 hdr_capable: list[str] | None = None,
@@ -275,7 +276,7 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
             # Only claim --hdr-enabled when it was actually appended (requires
             # gamescope v3.13+). DXVK_HDR=1 may or may not be set depending on
             # game_type — gated on _is_proton_runtime upstream.
-            if game.get("hdr_enabled") and not game.get("upscale_enabled") and _gamescope_supports_hdr():
+            if gamescope_hdr_ok:
                 _gs_note = "  + --hdr-enabled"
                 if game.get("game_type") in ("proton", "gog"):
                     _gs_note += "  DXVK_HDR=1"
@@ -345,8 +346,7 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
     if _pre_notes or prep_secs is not None:
         _NAGOLog.launch("-" * 64)
     if prep_secs is not None:
-        _NAGOLog.launch(f"NAGO prep      {prep_secs:.2f}s from Play click to runner start "
-                        f"(anything after this is the runner: umu / Proton / Wine)")
+        _NAGOLog.launch(f"NAGO prep      {prep_secs:.3f}s from Play click to launch plan ready")
     if _pre_notes:
         _NAGOLog.launch("Pre-launch notes:")
         for _ln in _pre_notes:
@@ -489,6 +489,8 @@ class _LaunchPrepWorker(_NAGOThread):
             "gamescope_hdr_ok": False,
             "comet_ran": False, "comet_proc": None, "comet_warn": "",
         }
+        start = time.monotonic()
+        pool = None
         try:
             # HDR launch state — computed once, used by the enable, the
             # restore and the launch log. hdr_monitor is NOT required: the
@@ -502,6 +504,35 @@ class _LaunchPrepWorker(_NAGOThread):
             _hdr_will_fire = (bool(game.get("hdr_enabled"))
                               and not bool(game.get("upscale_enabled")))
             prep["hdr_will_fire"] = _hdr_will_fire
+            _gamescope_active = (
+                bool(game.get("gamescope_enabled", 0))
+                and not bool(game.get("upscale_enabled"))
+                and game["game_type"] != "steam"
+                and bool(shutil.which("gamescope"))
+            )
+            prep["gamescope_active"] = _gamescope_active
+            pre_cmd = (game.get("pre_launch_cmd") or "").strip()
+            comet = game.get("use_comet") and game.get("game_type") == "gog"
+            # Only independent probes overlap. Keep the two display reads
+            # together (shared cache), and never get ahead of a user hook
+            # that could change the GOG login. No pool on ordinary launches.
+            probe_hdr = _gamescope_active and _hdr_will_fire
+            probe_login = (comet and not pre_cmd and (_gamescope_active or _hdr_will_fire)
+                           and COMET_BIN.exists() and (self._config.get("comet_username") or "").strip())
+            hdr_future = login_future = None
+            if probe_hdr or probe_login:
+                from concurrent.futures import ThreadPoolExecutor
+                try:
+                    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nago-prep")
+                    if probe_hdr:
+                        hdr_future = pool.submit(_gamescope_supports_hdr)
+                    if probe_login:
+                        login_future = pool.submit(gog_tokens)
+                except RuntimeError as e:
+                    # Thread limits should only cost us the overlap, never
+                    # skip the display switch or the user's pre-launch hook.
+                    _NAGOLog.launch(f"[warn] parallel launch probes unavailable: {e}")
+
             _hdr_states: dict = {}
             if _hdr_will_fire:
                 _use_ksd, _use_gdct = _hdr_tool_choice()
@@ -519,23 +550,18 @@ class _LaunchPrepWorker(_NAGOThread):
             # the display mid-modeset. Excluded with AI upscaling — the two
             # can't stack, and the Edit dialog keeps the gamescope tick saved
             # while upscaling greys it out, so the DB can hold both flags.
-            _gamescope_active = (
-                bool(game.get("gamescope_enabled", 0))
-                and not bool(game.get("upscale_enabled"))
-                and game["game_type"] != "steam"
-                and bool(shutil.which("gamescope"))
-            )
-            prep["gamescope_active"] = _gamescope_active
             if _gamescope_active:
                 prep["gamescope_res"] = _gamescope_resolution()
-                if game.get("hdr_enabled"):
-                    prep["gamescope_hdr_ok"] = _gamescope_supports_hdr()
+                if probe_hdr:
+                    prep["gamescope_hdr_ok"] = (hdr_future.result() if hdr_future is not None
+                                                else _gamescope_supports_hdr())
+            probes_done = time.monotonic()
 
             # HDR enable — its own subprocess BEFORE the user pre_cmd so
             # neither command can block the other. The restore command is
             # stored in prep before the enable runs, so a timeout or crash
             # past this point still knows how to put the display back.
-            if _hdr_states:
+            if _hdr_states and not self.isInterruptionRequested():
                 _hdr_pre, _hdr_post_cmd = _hdr_commands(
                     game.get("hdr_monitor") or "*", states=_hdr_states)
                 prep["hdr_post_cmd"] = _hdr_post_cmd
@@ -552,8 +578,8 @@ class _LaunchPrepWorker(_NAGOThread):
                         invalidate_display_probe()
 
             # Pre-launch hook — failures logged and surfaced, never block.
-            pre_cmd = (game.get("pre_launch_cmd") or "").strip()
-            if pre_cmd:
+            display_done = time.monotonic()
+            if pre_cmd and not self.isInterruptionRequested():
                 try:
                     subprocess.run(pre_cmd, shell=True, timeout=30,
                                    stdin=subprocess.DEVNULL)  # output → Terminal tab
@@ -568,17 +594,32 @@ class _LaunchPrepWorker(_NAGOThread):
             # token over the network (up to 15s), which froze the whole UI
             # when it ran on the main thread. Phase 2 registers the process,
             # or stops it if the game never starts.
-            if game.get("use_comet") and game.get("game_type") == "gog":
+            hook_done = time.monotonic()
+            if comet and not self.isInterruptionRequested():
                 prep["comet_ran"] = True
                 try:
-                    prep["comet_proc"], prep["comet_warn"] = spawn_comet(self._config)
+                    if login_future is not None:
+                        # Wait for any refresh, but let spawn_comet re-read
+                        # the credentials in case the user signed out.
+                        login_future.result()
+                    if not self.isInterruptionRequested():
+                        prep["comet_proc"], prep["comet_warn"] = spawn_comet(self._config)
                 except Exception as e:
                     prep["comet_warn"] = f"comet skipped — {e}"
+            prep["timings"] = {
+                "probes": probes_done - start,
+                "HDR": display_done - probes_done,
+                "hook": hook_done - display_done,
+                "comet wait": time.monotonic() - hook_done,
+            }
         except Exception as e:
             # Fail-soft: launch proceeds with whatever prep got through —
             # including hdr_post_cmd if the enable already ran — rather than
             # dying in prep.
             _NAGOLog.launch(f"[warn] launch prep failed: {e}")
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
         self.ready.emit(prep)
 
 
