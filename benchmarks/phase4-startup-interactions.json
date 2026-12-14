@@ -1,0 +1,192 @@
+{
+  "50": {
+    "initial_filter_ms": 14.927,
+    "reload_ms": 49.6248,
+    "cards_ms": 32.799,
+    "next_turn_ms": 55.428,
+    "count": 50,
+    "timers": {},
+    "threads": 2,
+    "idle_cpu_ms": 2.72,
+    "idle_wall_ms": 5007.88,
+    "idle_rss_mib": 75.32,
+    "widget_count": 525,
+    "viewport_size": [
+      1082,
+      708
+    ],
+    "timer_count": 103,
+    "viewport_cards": 15,
+    "search_ms": [
+      3.7,
+      1.202,
+      1.172,
+      1.287,
+      1.243
+    ],
+    "clear_ms": [
+      3.876,
+      1.37,
+      1.352,
+      1.291,
+      1.335
+    ],
+    "category_ms": [
+      6.579,
+      2.834,
+      2.533,
+      2.515,
+      2.449
+    ],
+    "reorder_ms": [
+      5.081,
+      3.69,
+      4.513,
+      3.949,
+      4.328
+    ],
+    "resize_ms": [
+      1.892,
+      2.021,
+      1.551,
+      1.431,
+      1.502
+    ],
+    "scroll_jump_ms": [
+      12.458,
+      8.561,
+      6.841,
+      8.232,
+      9.117
+    ],
+    "retained": [
+      {
+        "rss_mib": 89.31,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 90.76,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.0,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.0,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.0,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.0,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.0,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.0,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.01,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.01,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.01,
+        "widgets": 525,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      }
+    ]
+  },
+  "1000": {
+    "initial_filter_ms": 473.166,
+    "reload_ms": 1405.6462,
+    "cards_ms": 885.917,
+    "next_turn_ms": 1456.717,
+    "count": 1000,
+    "timers": {},
+    "threads": 2,
+    "idle_cpu_ms": 1.319,
+    "idle_wall_ms": 5006.502,
+    "idle_rss_mib": 143.47,
+    "widget_count": 4325,
+    "viewport_size": [
+      1082,
+      708
+    ],
+    "timer_count": 2003,
+    "viewport_cards": 15,
+    "search_ms": [
+      20.334,
+      25.45,
+      20.237,
+      23.55,
+      20.425
+    ],
+    "clear_ms": [
+      28.922,
+      24.939,
+      25.068,
+      38.606,
+      27.208
+    ],
+    "category_ms": [
+      31.413,
+      39.359,
+      32.999,
+      34.072,
+      36.208
+    ],
+    "reorder_ms": [
+      15.872,
+      16.349,
+      20.752,
+      17.579,
+      24.681
+    ],
+    "resize_ms": [
+      9.196,
+      7.533,
+      7.95,
+      8.414,
+      8.46
+    ],
+    "scroll_jump_ms": [
+      28.154,
+      15.316,
+      11.903,
+      10.808,
+      11.202
+    ]
+  }
+}

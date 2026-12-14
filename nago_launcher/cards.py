@@ -914,6 +914,12 @@ class GameCard(QFrame):
         Hidden while running (the Running dot owns the card then), on tools,
         at zero, and when Card details hides the details."""
         pt = format_playtime(self.game.get("playtime_minutes") or 0)
+        if not (show and pt) or self.game.get("is_tool") or self.is_running or self.is_launching:
+            if self._playtime_label is not None:
+                self._playtime_label.hide()
+            return
+        if self._playtime_label is None:
+            self._create_playtime_label()
         lbl = self._playtime_label
         if getattr(self, "_pt_shown_text", None) != pt:
             self._pt_shown_text = pt
@@ -921,10 +927,7 @@ class GameCard(QFrame):
             lbl.adjustSize()
             w = self.width() if self.width() > 0 else getattr(self, "_cover_w", theme.CARD_W)
             lbl.move(w - lbl.width() - 7, 7)
-        lbl.setVisible(bool(show and pt and not self.game.get("is_tool")
-                            and not getattr(self, "is_running", False)
-                            and not getattr(self, "is_launching", False)
-                            and not self._pt_crowded()))
+        lbl.setVisible(not self._pt_crowded())
 
     def _pt_crowded(self) -> bool:
         """Small card + long playtime: no room beside the Run in Prefix ring,
@@ -952,7 +955,7 @@ class GameCard(QFrame):
             self._name_label.setGeometry(4, _y, w - 8, LABEL_H)
         if hasattr(self, '_star_row'):
             self._position_rating_row()
-        if hasattr(self, '_playtime_label'):
+        if getattr(self, '_playtime_label', None) is not None:
             self._playtime_label.move(w - self._playtime_label.width() - 7, 7)
         if hasattr(self, '_hover_overlay') and self._hover_overlay.width() > 0:
             self._hover_overlay.setGeometry(0, 0, w, h)
@@ -1030,49 +1033,14 @@ class GameCard(QFrame):
         # Geometry deferred to resizeEvent — card may be resized after _build (dialog cover)
         self._name_label.setGeometry(4, theme.COVER_H - LABEL_H - LABEL_BOTTOM_OFFSET, theme.CARD_W - 8, LABEL_H)
 
-        # ── Running indicator — top-left ─────────────────────────────────
+        # Most cards never show these badges. Allocate them on first use.
         self.is_running = False
         self.is_launching = False
-        self.is_prefix_running = False   # True while this card's Run File in Prefix is active
-        self._running_dot = QLabel("● Running", self)
-        self._running_dot.setObjectName("runningDot")
-        self._running_dot.adjustSize()
-        self._running_dot.move(7, 7)
-        self._running_dot.hide()
-        # Run File in Prefix badge — same corner; drops below the Running
-        # badge if the game happens to be running too.
-        self._prefix_pill = _PrefixRunPill(self)
-        self._prefix_pill.move(7, 7)
-
-        # ── Auto-backup pill — same position as running dot (appears after exit) ─
-        self._backup_pill = QLabel("", self)
-        self._backup_pill.setWordWrap(False)
-        self._backup_pill.adjustSize()
-        self._backup_pill.move(7, 7)
-        self._backup_pill.hide()
-
-        # ── Playtime badge — top-right ────────────────────────────────────
-        pt_minutes = self.game.get("playtime_minutes") or 0
-        pt_text = format_playtime(pt_minutes)
-        self._playtime_label = QLabel(self)
-        self._playtime_label.setTextFormat(Qt.TextFormat.RichText)
-        self._playtime_label.setObjectName("playtimeBadge")
-        _pip, _ptp, _ppv, _pph, _pr = _pill_sizes()
-        self._playtime_label.setStyleSheet(
-            f"background: rgba(10,10,14,0.70); color: #e4e4e7;"
-            f" font-size: {_ptp}px; font-weight: 600;"
-            f" padding: {_ppv}px {_pph}px; border-radius: {_pr}px;"
-        )
-        self._set_playtime_text(pt_text)
-        self._playtime_label.adjustSize()
-        self._playtime_label.move(
-            theme.CARD_W - self._playtime_label.width() - 7,
-            7,
-        )
-        # Tools: badge hidden but minutes still tracked (DB writes untouched)
-        # — Edit Tool keeps showing the value. Gate amended here AND in
-        # update_playtime; a competing setVisible would be reverted.
-        self._playtime_label.setVisible(bool(pt_text) and not self.game.get("is_tool"))
+        self.is_prefix_running = False
+        self._running_dot = None
+        self._prefix_pill = None
+        self._backup_pill = None
+        self._playtime_label = None
 
         # ── Hover rating — editable star row at the bottom of the cover ───
         # Hidden while idle. On hover the name label slides up by _star_lift
@@ -1095,8 +1063,17 @@ class GameCard(QFrame):
         self._name_anim.finished.connect(self._on_name_anim_done)
         self._name_raised = False   # target state: True = raised (hovering)
 
-        # Build placeholder cover
-        self._set_placeholder()
+    def _create_playtime_label(self):
+        self._playtime_label = QLabel(self)
+        self._playtime_label.setTextFormat(Qt.TextFormat.RichText)
+        self._playtime_label.setObjectName("playtimeBadge")
+        _pip, _ptp, _ppv, _pph, _pr = _pill_sizes()
+        self._playtime_label.setStyleSheet(
+            f"background: rgba(10,10,14,0.70); color: #e4e4e7;"
+            f" font-size: {_ptp}px; font-weight: 600;"
+            f" padding: {_ppv}px {_pph}px; border-radius: {_pr}px;"
+        )
+        self._playtime_label.stackUnder(self._hover_overlay)
 
     def _set_playtime_text(self, text: str):
         """Set playtime label with a small clock icon prefix using Phosphor font."""
@@ -1129,17 +1106,19 @@ class GameCard(QFrame):
             self._star_row.blockSignals(False)
             self._position_rating_row()
 
-    def _set_placeholder(self, all_corners: bool = False, size: tuple = None):
-        self._gradient_baked = False  # placeholder has no baked scrim — paintEvent draws it
-        # Render at physical pixels.
+    def _set_placeholder(self):
+        self._cover_pixmap = None
+        self._has_cover = False
+        self._gradient_baked = False
+        self._sync_details()
+
+    def _render_placeholder(self) -> QPixmap:
+        # Only paint initials for cards that reach the viewport before their
+        # artwork. A cache hit can skip this allocation entirely.
         screen = self.screen() or QApplication.primaryScreen()
-        dpr    = screen.devicePixelRatio() if screen else 1.0
-        if size:
-            pw = max(1, round(size[0] * dpr))
-            ph = max(1, round(size[1] * dpr))
-        else:
-            pw = max(1, round(self._cover_w * dpr))
-            ph = max(1, round(self._cover_h * dpr))
+        dpr = screen.devicePixelRatio() if screen else 1.0
+        pw = max(1, round(self._cover_w * dpr))
+        ph = max(1, round(self._cover_h * dpr))
 
         base = QPixmap(pw, ph)
         base.fill(Qt.GlobalColor.transparent)
@@ -1211,37 +1190,25 @@ class GameCard(QFrame):
 
         p.end()
 
-        # Round corners — top only for library cards, all 4 for dialog covers
+        # Round the top corners
         r = theme.COVER_RADIUS * dpr
         rounded = QPixmap(pw, ph)
         rounded.fill(Qt.GlobalColor.transparent)
         rp = QPainter(rounded)
         rp.setRenderHint(QPainter.RenderHint.Antialiasing)
         clip = QPainterPath()
-        if all_corners:
-            clip.moveTo(r, 0)
-            clip.lineTo(pw - r, 0)
-            clip.arcTo(pw - r*2, 0,         r*2, r*2,  90, -90)
-            clip.lineTo(pw, ph - r)
-            clip.arcTo(pw - r*2, ph - r*2,  r*2, r*2,   0, -90)
-            clip.lineTo(r, ph)
-            clip.arcTo(0,         ph - r*2,  r*2, r*2, 270, -90)
-            clip.lineTo(0, r)
-            clip.arcTo(0,         0,          r*2, r*2, 180, -90)
-        else:
-            clip.moveTo(r, 0)
-            clip.lineTo(pw - r, 0)
-            clip.arcTo(pw - r * 2, 0, r * 2, r * 2, 90, -90)
-            clip.lineTo(pw, ph)
-            clip.lineTo(0, ph)
-            clip.arcTo(0, 0, r * 2, r * 2, 180, -90)
+        clip.moveTo(r, 0)
+        clip.lineTo(pw - r, 0)
+        clip.arcTo(pw - r * 2, 0, r * 2, r * 2, 90, -90)
+        clip.lineTo(pw, ph)
+        clip.lineTo(0, ph)
+        clip.arcTo(0, 0, r * 2, r * 2, 180, -90)
         clip.closeSubpath()
         rp.setClipPath(clip)
         rp.drawPixmap(0, 0, base)
         rp.end()
         rounded.setDevicePixelRatio(dpr)
-        self._cover_pixmap = rounded
-        self.update()
+        return rounded
 
     def apply_composed_cover(self, img: QImage, baked: bool = True):
         """Apply a fully composed cover from ThumbnailWorker — already scaled,
@@ -1278,6 +1245,8 @@ class GameCard(QFrame):
         p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
 
         # ── Cover image ───────────────────────────────────────────────────
+        if self._cover_pixmap is None:
+            self._cover_pixmap = self._render_placeholder()
         if self._cover_pixmap:
             p.drawPixmap(QRect(1, 1, self._cover_w - 2, self._cover_h - 1), self._cover_pixmap)
 
@@ -1334,6 +1303,8 @@ class GameCard(QFrame):
             "unconfirmed": ("Match not confirmed", "rgba(45,32,8,0.92)", "rgba(245,158,11,0.45)", "#fbbf24"),
         }
         text, bg, border, color = _STYLES.get(state, _STYLES["running"])
+        if self._backup_pill is None:
+            self._backup_pill = QLabel(self)
         self._backup_pill.setText(text)
         self._backup_pill.setStyleSheet(
             f"font-size:12px; font-weight:700; padding:4px 9px; border-radius:6px;"
@@ -1349,7 +1320,8 @@ class GameCard(QFrame):
 
     def _dismiss_backup_pill(self):
         """Hide the backup pill."""
-        self._backup_pill.hide()
+        if self._backup_pill is not None:
+            self._backup_pill.hide()
 
     # ── Hover rating helpers ───────────────────────────────────────────────
 
@@ -1432,13 +1404,17 @@ class GameCard(QFrame):
         self.is_launching = launching
         if running or launching:
             text = "● Launching…" if launching else "● Running"
+            if self._running_dot is None:
+                self._running_dot = QLabel(self)
+                self._running_dot.setObjectName("runningDot")
+                self._running_dot.move(7, 7)
             if self._running_dot.text() != text:
                 self._running_dot.setText(text)
                 self._running_dot.adjustSize()
-            self._backup_pill.hide()   # clear any leftover backup pill on relaunch
+            self._dismiss_backup_pill()
             self._running_dot.show()
             self._running_dot.raise_()
-        else:
+        elif self._running_dot is not None:
             self._running_dot.hide()
         if self.is_prefix_running:
             self._place_prefix_pill()
@@ -1454,16 +1430,18 @@ class GameCard(QFrame):
         lasts (it used to give no sign on the card at all)."""
         self.is_prefix_running = running
         if running:
-            self._backup_pill.hide()
+            self._dismiss_backup_pill()
+            if self._prefix_pill is None:
+                self._prefix_pill = _PrefixRunPill(self)
             self._place_prefix_pill()
             self._prefix_pill.start()
-        else:
+        elif self._prefix_pill is not None:
             self._prefix_pill.stop()
         self._sync_details()      # playtime may need to step aside / come back
 
     def _place_prefix_pill(self):
         y = 7
-        if self._running_dot.isVisible():
+        if self._running_dot is not None and not self._running_dot.isHidden():
             y += self._running_dot.height() + 4
         self._prefix_pill.move(7, y)
 

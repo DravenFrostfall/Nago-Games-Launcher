@@ -442,11 +442,6 @@ class LibraryPage(QWidget):
                 if self._empty_lbl_e is not None:
                     self._empty_lbl_e.setVisible(False)
                     self._empty_lbl_h.setVisible(False)
-                # Reparent new cards to container (first time they appear)
-                for game in visible:
-                    card = self._cards.get(game["id"])
-                    if card and card.parent() is not self.container:
-                        card.setParent(self.container)
                 ordered = [self._cards[g["id"]] for g in visible if g["id"] in self._cards]
                 self.container.reflow(ordered, self._flow_width())
         finally:
@@ -651,7 +646,8 @@ class LibraryPage(QWidget):
     def _make_card(self, game: dict) -> "GameCard":
         """A card wired to this page. The one place cards are built, so a new
         card action can't be connected in one spot and forgotten in another."""
-        card = GameCard(game, accent_color=get_setting("accent_color", self.config))
+        card = GameCard(game, accent_color=get_setting("accent_color", self.config),
+                        parent=self.container)
         card.launch_requested.connect(self.lifecycle.launch)
         card.edit_requested.connect(self._edit_game)
         card.delete_requested.connect(self._delete_game)
@@ -1432,7 +1428,6 @@ class LibraryPage(QWidget):
                 g["cover_path"] = ""
                 break
         if gid in self._cards:
-            self._cards[gid]._has_cover = False
             self._cards[gid]._set_placeholder()
 
 

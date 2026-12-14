@@ -1,0 +1,314 @@
+{
+  "50": {
+    "initial_filter_ms": 43.364,
+    "reload_ms": 179.5284,
+    "cards_ms": 133.769,
+    "next_turn_ms": 186.116,
+    "count": 50,
+    "timers": {},
+    "threads": 2,
+    "idle_cpu_ms": 5.967,
+    "idle_wall_ms": 5011.191,
+    "idle_rss_mib": 85.13,
+    "widget_count": 725,
+    "viewport_size": [
+      1082,
+      708
+    ],
+    "timer_count": 153,
+    "viewport_cards": 15,
+    "search_ms": [
+      1.776,
+      1.387,
+      1.365,
+      1.197,
+      1.568
+    ],
+    "clear_ms": [
+      1.838,
+      1.679,
+      1.976,
+      1.609,
+      1.595
+    ],
+    "category_ms": [
+      8.126,
+      3.262,
+      3.398,
+      3.144,
+      2.975
+    ],
+    "reorder_ms": [
+      3.094,
+      95.94,
+      3.377,
+      3.171,
+      3.436
+    ],
+    "resize_ms": [
+      2.052,
+      1.76,
+      1.3,
+      1.234,
+      1.277
+    ],
+    "scroll_jump_ms": [
+      10.522,
+      9.009,
+      8.741,
+      20.467,
+      9.253
+    ],
+    "retained": [
+      {
+        "rss_mib": 89.96,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.64,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.88,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.89,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.89,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.91,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.92,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.93,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.96,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.96,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      },
+      {
+        "rss_mib": 91.98,
+        "widgets": 725,
+        "game_dialogs": 0,
+        "settings_dialogs": 0
+      }
+    ]
+  },
+  "250": {
+    "initial_filter_ms": 234.369,
+    "reload_ms": 1349.662,
+    "cards_ms": 1106.31,
+    "next_turn_ms": 1367.992,
+    "count": 250,
+    "timers": {},
+    "threads": 2,
+    "idle_cpu_ms": 1.253,
+    "idle_wall_ms": 5006.319,
+    "idle_rss_mib": 150.54,
+    "widget_count": 2325,
+    "viewport_size": [
+      1082,
+      708
+    ],
+    "timer_count": 753,
+    "viewport_cards": 15,
+    "search_ms": [
+      6.811,
+      8.768,
+      6.045,
+      5.252,
+      5.829
+    ],
+    "clear_ms": [
+      7.797,
+      7.322,
+      5.666,
+      6.538,
+      5.856
+    ],
+    "category_ms": [
+      8.946,
+      11.707,
+      9.521,
+      10.446,
+      9.492
+    ],
+    "reorder_ms": [
+      6.867,
+      7.655,
+      9.466,
+      5.872,
+      5.935
+    ],
+    "resize_ms": [
+      3.483,
+      4.109,
+      2.704,
+      2.894,
+      3.403
+    ],
+    "scroll_jump_ms": [
+      9.095,
+      10.498,
+      12.114,
+      9.935,
+      9.187
+    ]
+  },
+  "500": {
+    "initial_filter_ms": 490.292,
+    "reload_ms": 2016.0487,
+    "cards_ms": 1504.69,
+    "next_turn_ms": 2055.639,
+    "count": 500,
+    "timers": {},
+    "threads": 2,
+    "idle_cpu_ms": 0.768,
+    "idle_wall_ms": 5005.831,
+    "idle_rss_mib": 232.39,
+    "widget_count": 4325,
+    "viewport_size": [
+      1082,
+      708
+    ],
+    "timer_count": 1503,
+    "viewport_cards": 15,
+    "search_ms": [
+      10.019,
+      12.622,
+      11.543,
+      11.052,
+      9.881
+    ],
+    "clear_ms": [
+      17.384,
+      18.47,
+      14.211,
+      14.481,
+      12.572
+    ],
+    "category_ms": [
+      15.863,
+      18.229,
+      22.534,
+      17.467,
+      16.789
+    ],
+    "reorder_ms": [
+      12.384,
+      13.255,
+      11.355,
+      12.429,
+      12.09
+    ],
+    "resize_ms": [
+      4.444,
+      4.324,
+      5.838,
+      5.428,
+      7.158
+    ],
+    "scroll_jump_ms": [
+      14.068,
+      11.66,
+      8.728,
+      9.124,
+      10.648
+    ]
+  },
+  "1000": {
+    "initial_filter_ms": 1145.373,
+    "reload_ms": 4523.9192,
+    "cards_ms": 3341.035,
+    "next_turn_ms": 4595.221,
+    "count": 1000,
+    "timers": {},
+    "threads": 2,
+    "idle_cpu_ms": 2.529,
+    "idle_wall_ms": 5022.162,
+    "idle_rss_mib": 395.9,
+    "widget_count": 8325,
+    "viewport_size": [
+      1082,
+      708
+    ],
+    "timer_count": 3003,
+    "viewport_cards": 15,
+    "search_ms": [
+      20.734,
+      24.921,
+      27.977,
+      26.359,
+      21.993
+    ],
+    "clear_ms": [
+      30.88,
+      27.053,
+      27.745,
+      28.544,
+      28.514
+    ],
+    "category_ms": [
+      35.799,
+      38.413,
+      44.865,
+      37.388,
+      34.087
+    ],
+    "reorder_ms": [
+      19.432,
+      19.119,
+      21.157,
+      17.577,
+      17.636
+    ],
+    "resize_ms": [
+      7.384,
+      7.41,
+      8.577,
+      8.601,
+      7.544
+    ],
+    "scroll_jump_ms": [
+      11.176,
+      10.795,
+      9.88,
+      12.507,
+      15.077
+    ]
+  }
+}

@@ -14,7 +14,7 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def seed(count, artwork):
+def seed(count, artwork, played):
     from nago_launcher import db
     from PIL import Image
 
@@ -32,6 +32,8 @@ def seed(count, artwork):
                 (name, exe_path, game_type, proton_path, cover_path, sort_pos, env_vars)
                 VALUES (?, ?, 'proton', 'GE-Proton', ?, ?, 'BENCHMARK=1')""",
                         (f"Game {i:04}", str(exe), cover, i))
+        if played:
+            con.execute("UPDATE games SET playtime_minutes = id * 79")
     con.close()
 
 
@@ -53,6 +55,10 @@ def measure(count, artwork, phase, start):
 
     sys.excepthook = fail
     metrics = {}
+    audit = None
+    if phase == "audit":
+        from audit import Audit
+        audit = Audit()
 
     def elapsed(t):
         return round((perf_counter() - t) * 1000, 4)
@@ -75,6 +81,10 @@ def measure(count, artwork, phase, start):
             raise RuntimeError("Incomplete thumbnail cache")
         metrics["settled_ms"] = elapsed(start)
         metrics["rss_mib"] = int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
+        if audit:
+            audit.exercise(win)
+            app.QApplication.quit()
+            return
         game = page._all_games[0]
         # Only expose inert runner paths after startup. Never execute a plan.
         original = shutil.which
@@ -121,6 +131,8 @@ def measure(count, artwork, phase, start):
         def _after_first_frame(self):
             metrics["frame_ms"] = elapsed(start)
             page = self.library_page
+            if audit:
+                audit.instrument(page)
             reload_page = page.reload
 
             def timed_reload(*args, **kwargs):
@@ -128,6 +140,9 @@ def measure(count, artwork, phase, start):
                 reload_page(*args, **kwargs)
                 metrics["rebuild_ms"] = elapsed(t)
                 page.reload = reload_page
+                if audit:
+                    audit.after_reload(page, metrics["rebuild_ms"])
+                    QTimer.singleShot(0, audit.on_turn)
                 self.covers_ready = not hasattr(page, "_tw") or page._tw is None
                 if not self.covers_ready:
                     page._tw.finished.connect(self.covers_done)
@@ -182,19 +197,22 @@ def child():
     sys.addaudithook(offline)
     count, artwork, phase, start = json.loads(os.environ["NAGO_BENCH"])
     if phase == "seed":
-        seed(count, artwork)
+        seed(count, artwork, os.environ.get("NAGO_PLAYED") == "1")
     else:
         measure(count, artwork, phase, start)
 
 
-def pair(count, artwork):
+def pair(count, artwork, *, audit=False, played=False):
     with tempfile.TemporaryDirectory() as home:
         root = Path(home)
         (root / ".nago-benchmark").touch()
         env = dict(HOME=home, XDG_DATA_HOME=home+"/data", XDG_CACHE_HOME=home+"/cache",
                    XDG_CONFIG_HOME=home+"/config", QT_QPA_PLATFORM="offscreen",
                    QT_SCALE_FACTOR="1", PATH=home+"/bin", LANG="C.UTF-8", PYTHONHASHSEED="0")
-        for phase in ("seed", "cold", "warm"):
+        if played:
+            env["NAGO_PLAYED"] = "1"
+        phases = ("seed", "audit") if audit else ("seed", "cold", "warm")
+        for phase in phases:
             env["NAGO_BENCH"] = json.dumps([count, artwork, phase, perf_counter()])
             result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child"],
                                     cwd=root, env=env, capture_output=True, text=True, timeout=90)
@@ -220,10 +238,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--sizes", nargs="+", type=int, default=[50, 250, 500])
-    parser.add_argument("--covers", type=int, default=50, help="extra library with covers, 0 to skip")
+    parser.add_argument("--covers", nargs="+", type=int, default=[50], help="library sizes with covers, 0 to skip")
+    parser.add_argument("--played", action="store_true", help="give every game a playtime badge")
     parser.add_argument("--output", type=Path, default=Path("benchmark.json"))
     args = parser.parse_args()
-    if min([args.runs, *args.sizes]) < 1 or args.covers < 0:
+    if min([args.runs, *args.sizes]) < 1 or min(args.covers) < 0:
         parser.error("Use positive sizes and runs, and nonnegative covers")
     def read(path):
         return Path(path).read_text().strip() if Path(path).exists() else "unknown"
@@ -235,14 +254,15 @@ def main():
                   cpu_max=read("/sys/fs/cgroup/cpu.max"), memory_max=read("/sys/fs/cgroup/memory.max"),
                   source_sha256=digest, runs=args.runs, cases={})
     cases = [(size, False) for size in args.sizes]
-    if args.covers:
-        cases.append((args.covers, True))
+    cases.extend((size, True) for size in args.covers if size)
     for size, art in cases:
         for i in range(args.runs):
             print(f"{size} games, covers={art}, pair {i+1}/{args.runs}", flush=True)
-            for phase, result in pair(size, art):
+            for phase, result in pair(size, art, played=args.played):
                 report.update(qt=result["qt"], pyqt=result["pyqt"], pillow=result["pillow"])
                 key = f"{size}-{'covers' if art else 'plain'}-{phase}"
+                if args.played:
+                    key += "-played"
                 case = report["cases"].setdefault(key, dict(samples=[]))
                 case["samples"].append(result["metrics"])
                 case["summary"] = summarize(case["samples"])
