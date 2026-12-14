@@ -9,7 +9,7 @@ what the previous ones left in the env:
   2. build_command    runner: Steam / NW.js / native / Proton or System Wine
   3. resolve_cwd      the game's own folder
   4. apply_env_layers NAGO's switches, then global env, then the entry's own
-                      env (Rule 12: what you type always wins)
+                      env, excluding managed keys
   5. apply_optiscaler after your env, so your WINEDLLOVERRIDES keeps its entries
   6. apply_overlays   MangoHud, upscaler XWayland, then the MangoHud and
                       gamescope command wrappers (gamescope outermost)
@@ -25,7 +25,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .db import load_config
+from .config import get_setting
 from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from .icons import WINDOWS_EXE_EXTS
 from .install_detect import _win_path_for_wine
@@ -37,13 +37,15 @@ from .optiscaler import (
 from .common import OPTISCALER_HOME
 from .prefix import (
     apply_user_env, find_umu_run, host_locale_available,
-    mangohud_add_launcher_blacklist, mangohud_add_no_display, mangohud_fps_cycle,
-    MANGOHUD_FPS_CYCLE_EXTRA, mangohud_uncapped_config, merge_mangohud_fps_limit,
-    nago_fps_cycle, NAGO_MANAGED_ENV, no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
+    mangohud_add_launcher_blacklist, mangohud_fps_cycle,
+    NAGO_MANAGED_ENV, no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
     prefix_location_error, resolve_prefix,
 )
-from .proton import resolve_proton_value
-from .removal import _LEGACY_DX_ENV
+from .proton import resolve_proton_value, umu_proton_arg
+from .launch_options import (
+    LEGACY_DX_ENV, MANGOHUD_FPS_CYCLE_EXTRA, mangohud_add_no_display,
+    mangohud_uncapped_config, merge_mangohud_fps_limit, nago_fps_cycle,
+)
 from .stores import nwjs_launch_cmd, nwjs_pin_session_auth, nwjs_runtime_ok
 from .tools import (
     _ago, _filesystem_share_root, _game_shader_cache_dir, _newest_local_auto_proton,
@@ -73,7 +75,7 @@ def runner_flags(game: dict) -> "tuple[bool, bool]":
     runner says (an unticked NW.js box, a runner switched to Native by hand,
     or a row saved by an old build all land a .exe on a native entry)."""
     active = bool(game.get("use_nwjs")) and nwjs_runtime_ok(
-        (load_config().get("nwjs_path", "") or "").strip())
+        (get_setting("nwjs_path") or "").strip())
     fallback = (not active
                 and Path(game.get("exe_path") or "").suffix.lower() in WINDOWS_EXE_EXTS)
     return active, fallback
@@ -127,7 +129,7 @@ class LaunchPlan:
     @property
     def launch_proton(self) -> str:
         return (self.proton or self.game.get("proton_path")
-                or self.config.get("default_proton", ""))
+                or get_setting("default_proton", self.config))
 
 
 def new_plan(host, game: dict, prep: dict) -> LaunchPlan:
@@ -140,7 +142,7 @@ def new_plan(host, game: dict, prep: dict) -> LaunchPlan:
         game=game, prep=prep, config=host.config,
         launch_args=host._parse_launch_args(game.get("launch_args", "")),
         typed_env=host._parse_env_vars(game.get("env_vars", "")),
-        global_env=parse_env_lines(host.config.get("global_env", "")),
+        global_env=parse_env_lines(get_setting("global_env", host.config)),
         nwjs_active=nwjs_active, nwjs_fallback=nwjs_fallback,
         is_proton_runtime=((game["game_type"] in ("proton", "gog") or nwjs_fallback)
                            and game.get("proton_path") != SYSTEM_WINE_SENTINEL
@@ -187,7 +189,7 @@ def switch_env(plan: LaunchPlan) -> None:
     if game.get("use_wow64") and proton:
         e["PROTON_USE_WOW64"] = "1"
     if game.get("legacy_dx") and proton:
-        e.update(_LEGACY_DX_ENV)
+        e.update(LEGACY_DX_ENV)
 
     # Wayland. Under gamescope Wine's Wayland driver must be OFF (the game
     # draws into gamescope's XWayland); Proton Wineland turns it on by default
@@ -282,7 +284,7 @@ def _steam_command(plan: LaunchPlan) -> None:
 
 def _nwjs_command(plan: LaunchPlan) -> None:
     game = plan.game
-    nw_bin = (load_config().get("nwjs_path", "") or "").strip()
+    nw_bin = (get_setting("nwjs_path") or "").strip()
     plan.env = os.environ.copy()
     plan.cmd = nwjs_launch_cmd(game["exe_path"], nw_bin, plan.launch_args)
     _NAGOLog.launch(f"NW.js          {nw_bin}")
@@ -327,7 +329,7 @@ def _windows_command(host, plan: LaunchPlan) -> None:
         _NAGOLog.launch(f"[abort] prefix location missing: {pfx}")
         raise LaunchAbort("Prefix Not Available", loc_err)
 
-    proton = game.get("proton_path") or plan.config.get("default_proton", "")
+    proton = game.get("proton_path") or get_setting("default_proton", plan.config)
     proton, note = resolve_proton_value(proton, plan.config)
     if note:
         _NAGOLog.launch(f"Proton fallback {note}")
@@ -358,21 +360,7 @@ def _windows_command(host, plan: LaunchPlan) -> None:
             "umu-launcher is required to launch Proton games but 'umu-run' isn't installed.\n\n"
             "Install it from Settings → umu-launcher.")
 
-    # umu's PROTONPATH wants the Proton folder, not the proton script.
-    # The two auto choices pass through as codenames.
-    if proton in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
-        proton_arg = proton
-    elif proton:
-        p = Path(proton).resolve()
-        if p.is_file() and p.name == "proton":
-            proton_arg = str(p.parent)
-        elif p.is_dir():
-            proton_arg = str(p)
-        else:
-            proton_arg = proton
-    else:
-        proton_arg = ""
-    proton_arg = proton_arg or "GE-Proton"
+    proton_arg = umu_proton_arg(proton)
 
     # Protonfixes off: its loose matcher applied other games' fixes. No GAMEID
     # or STORE is passed, so umu applies none.
@@ -530,7 +518,7 @@ def resolve_cwd(plan: LaunchPlan) -> None:
 
 # ── 4. Env layers ─────────────────────────────────────────────────────────────
 def apply_env_layers(plan: LaunchPlan) -> None:
-    """NAGO's switches, then global env, then the entry's own (Rule 12).
+    """NAGO's switches, then global env, then the entry's own.
     NAGO_MANAGED_ENV keys can't be set from either user layer; they're
     reported instead of dropped silently. HOME only reaches NW.js and
     native launches (under Proton umu would fill it with a second copy of

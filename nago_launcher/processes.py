@@ -13,10 +13,10 @@ from PyQt6.QtWidgets import QApplication
 
 from .common import _fmt_stamp, XDG_DATA
 from .logs import _NAGOLog, _prefix_run_bridge
-from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
+from .gog import SYSTEM_WINE_SENTINEL
 from .prefix import find_umu_run
 from .tools import build_umu_env
-from .proton import find_system_wine
+from .proton import find_system_wine, umu_proton_arg
 
 
 _steam_libraries_cache: list | None = None              # None = not scanned yet
@@ -413,6 +413,26 @@ def _kill_steam_appid_processes(appid: str) -> int:
     return killed
 
 
+def _exact_prefix_pids(pfx: str):
+    """Match literal WINEPREFIX entries for both the menu and its kill action.
+
+    Do not expand aliases or fold /pfx here. That would broaden the kill target.
+    """
+    if not pfx:
+        return
+    target = f"WINEPREFIX={pfx}".encode()
+    try:
+        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
+    except OSError:
+        return
+    for proc in pids:
+        try:
+            if target in (proc / "environ").read_bytes().split(b"\x00"):
+                yield int(proc.name)
+        except OSError:
+            continue
+
+
 def _kill_wineprefix_processes(pfx: str) -> int:
     """Force-kill every process whose environ carries WINEPREFIX=<pfx>.
 
@@ -423,24 +443,12 @@ def _kill_wineprefix_processes(pfx: str) -> int:
     to a direct SIGKILL). Same /proc-scan-and-SIGKILL pattern already used
     for Steam — don't trust wineserver's cooperation, verify and finish the
     job directly. Returns the number of processes killed."""
-    if not pfx:
-        return 0
-    proc_root = Path("/proc")
     killed = 0
-    try:
-        pids = [p for p in proc_root.iterdir() if p.name.isdigit()]
-    except Exception:
-        return killed
-    target = f"WINEPREFIX={pfx}".encode()
-    for pid_dir in pids:
+    for pid in _exact_prefix_pids(pfx):
         try:
-            raw = (pid_dir / "environ").read_bytes()
-            if target in raw.split(b"\x00"):
-                os.kill(int(pid_dir.name), signal.SIGKILL)
-                killed += 1
-        except (PermissionError, FileNotFoundError, ProcessLookupError):
-            continue
-        except Exception:
+            os.kill(pid, signal.SIGKILL)
+            killed += 1
+        except OSError:
             continue
     return killed
 
@@ -455,23 +463,7 @@ def _count_wineprefix_processes(pfx: str) -> int:
     cheap: measured ~0.7ms for 55 processes, so ~5ms on a busy desktop, which
     is inside a frame budget. Never raises; returns 0 on any error so a failed
     scan simply hides the item rather than breaking the menu."""
-    if not pfx:
-        return 0
-    target = f"WINEPREFIX={pfx}".encode()
-    found = 0
-    try:
-        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
-    except Exception:
-        return 0
-    for pid_dir in pids:
-        try:
-            if target in (pid_dir / "environ").read_bytes().split(b"\x00"):
-                found += 1
-        except (PermissionError, FileNotFoundError, ProcessLookupError):
-            continue
-        except Exception:
-            continue
-    return found
+    return sum(1 for _ in _exact_prefix_pids(pfx))
 
 
 def _kill_wineserver_for_prefix(pfx: str, log_fn=None):
@@ -589,21 +581,7 @@ def _resolve_prefix_run_runner(proton_value: str) -> dict:
                 "error": ("umu-launcher is required to run executables in a "
                           "Proton prefix.\n\nInstall it from Settings → "
                           "Tools.")}
-    # umu's PROTONPATH wants a directory, not the 'proton' script. Auto
-    # options pass straight through; build_umu_env interprets them.
-    proton_arg = ""
-    if val in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
-        proton_arg = val
-    elif val:
-        p = Path(val).resolve()
-        if p.is_file() and p.name == "proton":
-            proton_arg = str(p.parent)
-        elif p.is_dir():
-            proton_arg = str(p)
-        else:
-            proton_arg = val
-    if not proton_arg:
-        proton_arg = "GE-Proton"
+    proton_arg = umu_proton_arg(val)
     return {"bin": umu_bin, "proton_arg": proton_arg, "native_wine": False,
             "error_title": "", "error": ""}
 

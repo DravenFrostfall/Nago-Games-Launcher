@@ -14,13 +14,13 @@ from pathlib import Path
 from PyQt6.QtCore import pyqtSignal, QObject
 from PyQt6.QtWidgets import QApplication
 
+from .config import get_setting
 from .common import (
     _human_size, ART_PATH, build_display, CFG_PATH, DB_PATH, NAGO_HOME,
     PREFIXES_PATH, VERSION, XDG_DATA,
 )
 from .logs import _NAGOLog, log_command, log_env
 from .gog import COMET_BIN, gog_tokens, spawn_comet, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
-from .theme import DEFAULT_ACCENT
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
 from .display import (
     _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
@@ -28,7 +28,6 @@ from .display import (
 )
 from .threads import _NAGOThread
 from .wine_reg import _wine_procs_by_prefix
-from . import theme  # live settings: read as theme.NAME so changes are seen
 
 
 def _log_session_info(config: dict):
@@ -44,11 +43,11 @@ def _log_session_info(config: dict):
     _NAGOLog.session(f"Config path    {CFG_PATH}")
     _NAGOLog.session(f"DB path        {DB_PATH}")
     _NAGOLog.session(f"Art path       {ART_PATH}")
-    _NAGOLog.session(f"Prefixes path  {config.get('prefixes_path') or PREFIXES_PATH}")
+    _NAGOLog.session(f"Prefixes path  {get_setting('prefixes_path', config) or PREFIXES_PATH}")
     _NAGOLog.session(f"Logs path      {NAGO_HOME / 'logs'}")
     _NAGOLog.session("-" * 64)
     # Proton
-    default_proton = config.get("default_proton", "")
+    default_proton = get_setting("default_proton", config)
     if default_proton:
         pver = _proton_version_str(default_proton)
         _NAGOLog.session(f"Default Proton {default_proton}")
@@ -68,8 +67,8 @@ def _log_session_info(config: dict):
         geo = screen.geometry()
         dpr = screen.devicePixelRatio()
         _NAGOLog.session(f"Screen         {geo.width()}×{geo.height()} logical  /  DPR={dpr}")
-    _NAGOLog.session(f"Accent color   {config.get('accent_color', DEFAULT_ACCENT)}")
-    _NAGOLog.session(f"Card width     {config.get('card_width', theme.CARD_W)}px")
+    _NAGOLog.session(f"Accent color   {get_setting('accent_color', config)}")
+    _NAGOLog.session(f"Card width     {get_setting('card_width', config)}px")
     _NAGOLog.session("=" * 64)
 
 
@@ -520,7 +519,7 @@ class _LaunchPrepWorker(_NAGOThread):
             # that could change the GOG login. No pool on ordinary launches.
             probe_hdr = _gamescope_active and _hdr_will_fire
             probe_login = (comet and not pre_cmd and (_gamescope_active or _hdr_will_fire)
-                           and COMET_BIN.exists() and (self._config.get("comet_username") or "").strip())
+                           and COMET_BIN.exists() and (get_setting("comet_username", self._config) or "").strip())
             hdr_future = login_future = None
             if probe_hdr or probe_login:
                 from concurrent.futures import ThreadPoolExecutor

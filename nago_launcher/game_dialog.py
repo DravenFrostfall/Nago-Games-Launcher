@@ -19,23 +19,23 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QGraphicsOpacityEffect,
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QPushButton, QSizePolicy, QStackedWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
+from .config import browse_dir, clean_sgdb_key, get_setting, remember_browse_dir
 from .common import (
     _fmt_stamp, _fmt_stamp_short, _human_size, _pil_image, _util, ART_PATH,
     NAGO_MANUAL_BACKUPS, PREFIXES_PATH, UTIL_NOUN, UTIL_NOUN_PLURAL,
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .db import (
-    _save_icon_bytes, db_con, db_get_categories, db_get_game_categories,
-    format_playtime, load_config, merge_save_config,
+    _save_icon_bytes, db_con, db_get_game, db_get_categories, db_get_game_categories,
+    format_playtime,
 )
 from .gog import (
     _parse_upscale_crop, proton_supports_winetricks, SYSTEM_WINE_SENTINEL,
-    UMU_DEFAULT_SENTINEL,
 )
 from .theme import _current_theme, _t, _tint
 from .icons import _ButtonSpinner, ph_icon, store_icon, WINDOWS_EXE_EXTS
@@ -47,8 +47,7 @@ from .prefix import (
     _trash_or_delete_path, add_dll_overrides, apply_user_env, clean_game_name,
     derive_prefix_path, find_proxy_dlls, find_umu_run, game_bin_folders,
     get_prefixes_root, host_locale_available, is_wine_prefix,
-    mangohud_add_no_display, mangohud_fps_cycle, mangohud_uncapped_config,
-    merge_mangohud_fps_limit, nago_fps_cycle, name_from_path, no_wine_menu_entries, no_xalia,
+    mangohud_fps_cycle, name_from_path, no_wine_menu_entries, no_xalia,
     parse_dll_overrides,
     PREFIX_ID_SEP, prepare_prefix_for_run, resolve_prefix, slugify,
 )
@@ -78,7 +77,7 @@ from . import backup_engine as _engine
 from .backup_ui import ConfirmButton, MatchBox, run_job
 from .proton import (
     _COMBO_DETAIL_ROLE, _COMBO_SEP, _resolve_game_folder, find_system_wine,
-    resolve_proton_value,
+    resolve_proton_value, umu_proton_arg,
 )
 from .processes import (
     _DX_APIS, _DX_RULES, _nago_entries_running_in_prefix, _prefix_run_env,
@@ -96,7 +95,7 @@ from .stores import (
     find_gog_games_minigalaxy, find_steam_games, nwjs_runtime_ok,
     scan_install_dir_for_store, steam_appid_from_exe_path,
 )
-from .removal import _LEGACY_DX_ENV
+from . import game_settings, steam_options
 from .art_workers import SGDBWorker
 from .cards import StarRating
 from .combos import _AdaptiveStack, NAGOComboBox, OptiPanesCombo, ProtonComboBox
@@ -105,6 +104,7 @@ from .install_detect import (
     _InstalledExePicker, compute_install_result,
 )
 from .widgets import (
+    add_section, section_divider, section_page, section_pane, section_scroll, section_title,
     _HeroBanner, _ImportListDelegate, _SegTab, _tight_btn, _v2_segbar,
     CategoryPillStrip, NAGOChoiceBar,
 )
@@ -232,13 +232,11 @@ class GameDialog(_NAGODialog):
         layout.setSpacing(0)
 
         # ── Parking holder ────────────────────────────────────────────────
-        # Every control below is built once and then taken into the Add or
-        # Edit layout that uses it. Controls a given dialog doesn't show stay
+        # Widgets move directly into their Add or Edit layout. Unused controls stay
         # here: a hidden parent, so their values still save and a show() from
         # a type-change handler can't turn them into stray top-level windows.
         self._park = QWidget(root)
         self._park.hide()
-        self._park_lay = QVBoxLayout(self._park)
 
         # Default to Proton for the Add flow; keep the stored value when editing
         cur = self.game.get("game_type") or ("proton" if not self.game else "native")
@@ -324,7 +322,7 @@ class GameDialog(_NAGODialog):
                 # Runner is one of the pill's three conditions — re-evaluate on
                 # any manual switch so it can't linger after leaving Native.
                 _btn.toggled.connect(lambda _c: self._refresh_nwjs_pill())
-                self._park_lay.addWidget(_btn)
+                _btn.setParent(self._park)
                 self._runner_btns.append(_btn)
 
             # ── Import sources: Steam / Heroic / Lutris / Minigalaxy ──────
@@ -348,7 +346,7 @@ class GameDialog(_NAGODialog):
                 _ibtn.clicked.connect(
                     lambda _=False, v=_iv: self._on_import_source_picked(v)
                 )
-                self._park_lay.addWidget(_ibtn)
+                _ibtn.setParent(self._park)
                 self._import_src_btns.append(_ibtn)
         if self.game:
             _gt = self.game.get("game_type", "native")
@@ -403,7 +401,7 @@ class GameDialog(_NAGODialog):
             try:
                 _show_nwjs_badge = bool(
                     self.game.get("use_nwjs")
-                    and nwjs_runtime_ok((load_config().get("nwjs_path", "") or "").strip()))
+                    and nwjs_runtime_ok((get_setting("nwjs_path") or "").strip()))
             except Exception:
                 _show_nwjs_badge = False
 
@@ -435,7 +433,7 @@ class GameDialog(_NAGODialog):
         )
         self._nwjs_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._nwjs_pill.setVisible(False)
-        self._park_lay.addWidget(self._nwjs_pill)
+        self._nwjs_pill.setParent(self._park)
 
         # Name input — borderless, bold; each layout restyles it for its banner.
         class _CenteredPlaceholderTextEdit(QTextEdit):
@@ -472,10 +470,7 @@ class GameDialog(_NAGODialog):
         self.name_input.setObjectName("dlgNameInput")
         self.name_input.setPlaceholderText(f"New {UTIL_NOUN}" if self._entity == "tool" else "New Game")
         self.name_input.setAcceptRichText(False)
-        # Names that wrap past two visual lines used to be clipped with no way to
-        # reach the hidden text (height is fixed at two lines, scrollbars off).
-        # Allow the vertical scrollbar to appear on demand so nothing is ever lost;
-        # short one/two-line names — the common case — still show no scrollbar.
+        # Allow scrolling when a name wraps beyond the two visible lines.
         self.name_input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.name_input.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.name_input.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
@@ -489,9 +484,7 @@ class GameDialog(_NAGODialog):
             self.name_input.document().setDefaultTextOption(_opt)
         _apply_center_align()
         self._apply_name_align = _apply_center_align
-        # One line of text, always: Enter or a pasted line break becomes a
-        # space. The two-line height is visual wrapping only — a real line
-        # break used to be saved into the name (it allowed up to two blocks).
+        # Wrap visually but normalize pasted or typed line breaks to spaces.
         def _enforce_two_lines():
             _doc = self.name_input.document()
             if _doc.blockCount() > 1:
@@ -513,7 +506,7 @@ class GameDialog(_NAGODialog):
         _fm = self.name_input.fontMetrics()
         _line_h = _fm.lineSpacing()
         self.name_input.setFixedHeight(_line_h * 2 + 16)
-        self._park_lay.addWidget(self.name_input)
+        self.name_input.setParent(self._park)
         if self.game:
             # Runner badge + NW.js badge, side by side: "a Proton game,
             # currently executed by NW.js". Built UNCONDITIONALLY, then shown
@@ -543,86 +536,10 @@ class GameDialog(_NAGODialog):
             for _b in (runner_badge, _nw_badge):
                 _b.setFixedHeight(24)
                 _b.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            # Fixed: the runner badges never give up width to categories
-            # (a crowded row used to squeeze "Proton" into "roton").
+            # Keep category labels from squeezing the runner badges.
             _badge_box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             self._runner_badge_box = _badge_box
-            self._park_lay.addWidget(_badge_box)
-
-        # ── Playtime stats (Edit banner) ────────────────────────────────────
-        def _stat_widget(label: str, value: str) -> QWidget:
-            w = QFrame()
-            w.setObjectName("statWidget")
-            w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
-            wv = QVBoxLayout(w)
-            wv.setContentsMargins(8, 6, 8, 6)
-            wv.setSpacing(2)
-            lbl = QLabel(label.upper())
-            lbl.setObjectName("statLabel")
-            val = QLabel(value if value else "—")
-            val.setObjectName("statValue")
-            wv.addWidget(lbl)
-            wv.addWidget(val)
-            w._val_lbl = val   # exposed so callers can live-update the value
-            return w
-
-        # Always read playtime stats fresh from DB so the dialog shows accurate
-        # values even if the in-memory game dict is stale (e.g. opened right
-        # after a session ended, or re-opened without a full library reload).
-        _gid = self.game.get("id") if self.game else None
-        if _gid:
-            _scon = None
-            try:
-                _scon = db_con()
-                _srow = _scon.execute(
-                    "SELECT playtime_minutes, last_session_minutes, last_played "
-                    "FROM games WHERE id=?", (_gid,)
-                ).fetchone()
-                if _srow:
-                    _pt_minutes = int(_srow[0] or 0)
-                    _ls_minutes = int(_srow[1] or 0)
-                    _lp_raw     = _srow[2] or ""
-                else:
-                    _pt_minutes, _ls_minutes, _lp_raw = 0, 0, ""
-            except Exception:
-                _pt_minutes = self.game.get("playtime_minutes", 0)
-                _ls_minutes = self.game.get("last_session_minutes", 0)
-                _lp_raw     = self.game.get("last_played", "")
-            finally:
-                if _scon is not None:
-                    _scon.close()
-        else:
-            _pt_minutes = self.game.get("playtime_minutes", 0) if self.game else 0
-            _ls_minutes = self.game.get("last_session_minutes", 0) if self.game else 0
-            _lp_raw     = self.game.get("last_played", "") if self.game else ""
-        _pt_text = format_playtime(_pt_minutes) or "—"
-        _ls_text = format_playtime(_ls_minutes) if _ls_minutes else "—"
-        _lp_text = _format_last_played(_lp_raw)
-
-        stats_row = QWidget()
-        self._stats_row = stats_row
-        stats_h = QHBoxLayout(stats_row)
-        stats_h.setContentsMargins(0, 0, 0, 0)
-        stats_h.setSpacing(6)
-        # Playtime is manually editable via right-click (edit mode only).
-        # The edited value is STAGED here and written to the DB only on
-        # Save Changes; closing the dialog any other way discards it.
-        self._pt_stat_widget = _stat_widget("Playtime", _pt_text)
-        self._pt_minutes_staged = int(_pt_minutes or 0)
-        self._playtime_dirty = False
-        if self.game and self.game.get("id"):
-            self._pt_stat_widget.setToolTip(tips.PLAYTIME)
-            self._pt_stat_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            self._pt_stat_widget.customContextMenuRequested.connect(self._edit_playtime_popup)
-        stats_h.addWidget(self._pt_stat_widget)
-        stats_h.addWidget(_stat_widget("Last session", _ls_text))
-        _lp_widget = _stat_widget("Last played", _lp_text)
-        _lp_exact = _format_last_played(_lp_raw, exact=True)
-        if _lp_exact:
-            _lp_widget.setToolTip(_lp_exact)
-        stats_h.addWidget(_lp_widget)
-        self._park_lay.addWidget(stats_row)
+            _badge_box.setParent(self._park)
 
         # ── Type combo — the entry kind; never shown ───────────────────────
         # The save path and every type-change handler read it. Edit fixes it
@@ -635,7 +552,7 @@ class GameDialog(_NAGODialog):
         idx_for_type = {"native": 0, "proton": 1, "gog": 2, "steam": 3}.get(cur, 0)
         self.type_combo.setCurrentIndex(idx_for_type)
         self.type_combo.setVisible(False)  # state only — never shown
-        self._park_lay.addWidget(self.type_combo)
+        self.type_combo.setParent(self._park)
 
         # ── Executable / source controls ──────────────────────────────────
         # QStackedWidgets whose pages map to runner states.
@@ -790,7 +707,7 @@ class GameDialog(_NAGODialog):
             _r2_gog_v.addWidget(self.gog_hint)
             self._row2_stack.addWidget(_r2_gog)   # index 2
 
-            self._park_lay.addWidget(self._row2_stack)
+            self._row2_stack.setParent(self._park)
 
             # ── Row 4: installer options (Proton+Install only) ────────────
             # Built later, in the footer (Add flow, Proton-only). Initialised
@@ -817,7 +734,7 @@ class GameDialog(_NAGODialog):
             # (portable MO2 etc.) impossible to flag. It's built in the footer
             # row instead, next to the Add Game button.
             self._inst_options_row.setVisible(False)
-            self._park_lay.addWidget(self._inst_options_row)
+            self._inst_options_row.setParent(self._park)
 
             # ── Stubs for attributes not built in Add flow ────────────────
             # _gog_mode is read by _save for every GOG entry. Add never set it
@@ -967,12 +884,9 @@ class GameDialog(_NAGODialog):
 
             _EDIT_PAGE = {"native": 0, "proton": 0, "steam": 1, "gog": 2}
             self._src_stack.setCurrentIndex(_EDIT_PAGE.get(cur, 0))
-            self._park_lay.addWidget(self._src_stack)
-            # Root install folder — BELOW the kind stack so every runner shows
-            # it (previously Edit silently recomputed install_dir on save and
-            # never displayed it; the value scopes ludusavi territories and
-            # upscaler DLL detection). Populated from the DB; empty falls back
-            # to the heuristic on save. Per kind:
+            self._src_stack.setParent(self._park)
+            # The install folder scopes Ludusavi and upscaler detection. Use the saved
+            # path if available and infer it on save if blank.
             #   steam — read-only + Browse disabled: shown for reference, the
             #           path is managed by Steam's library, not by NAGO;
             #   gog   — editable like native/proton;
@@ -1014,14 +928,14 @@ class GameDialog(_NAGODialog):
                 self._install_dir_hint.setText("Managed by Steam")
             if self._entity == "tool":
                 _inst_wrap.setVisible(False)
-            self._park_lay.addWidget(_inst_wrap)
+            _inst_wrap.setParent(self._park)
             self._install_dir_widget = _inst_wrap
             # Wine Prefix dropdown — Edit Tool only, added below the (hidden)
             # install-dir row in the same card, per the Add-flow's equivalent.
             self._prefix_dropdown_widget = None
             if self._entity == "tool":
                 self._prefix_dropdown_widget = self._build_prefix_dropdown_widget()
-                self._park_lay.addWidget(self._prefix_dropdown_widget)
+                self._prefix_dropdown_widget.setParent(self._park)
 
         # Store detection hint — shown below the exe input when a store marker
         # is found (GOG/Epic).  Shared between Add and Edit flows.
@@ -1029,13 +943,10 @@ class GameDialog(_NAGODialog):
         self._store_hint_lbl.setObjectName("fieldHint")
         self._store_hint_widget = self._store_hint_lbl
         self._store_hint_widget.setVisible(False)
-        self._park_lay.addWidget(self._store_hint_widget)
+        self._store_hint_widget.setParent(self._park)
 
-        # Populate pickers only for the entry kind that uses them. Every Add
-        # and Edit used to scan all Steam libraries plus Heroic, Lutris and
-        # Minigalaxy on open — Heroic title lookups can even hit GOG's API —
-        # for a Native or Proton game that shows neither list. Add fills a
-        # list when its Import source is picked (_on_import_source_picked).
+        # Only scan the selected store. Heroic title lookups can contact GOG. Add defers
+        # the scan until the user picks an import source.
         if cur == "steam":
             self._populate_steam_games()
         elif cur == "gog":
@@ -1113,7 +1024,7 @@ class GameDialog(_NAGODialog):
         self.exe_input.editingFinished.connect(self._run_fsr_scan)
 
         # ── Proton selector + prefix tool buttons ─────────────────────────
-        default_proton = self.game.get("proton_path") or self.config.get("default_proton", "")
+        default_proton = self.game.get("proton_path") or get_setting("default_proton", self.config)
 
         # Build Winecfg + Winetricks buttons first — passed into ProtonComboBox
         # so they sit inline on the same row as the combo and Rescan button.
@@ -1168,7 +1079,7 @@ class GameDialog(_NAGODialog):
             stacked=True,
         )
 
-        self._park_lay.addWidget(self.proton_selector)
+        self.proton_selector.setParent(self._park)
         # Re-evaluate Winetricks availability whenever the Proton selection changes —
         # winetricks only works on protonfixes-bundling builds, not plain Valve Proton.
         self.proton_selector.combo.currentIndexChanged.connect(
@@ -1202,11 +1113,9 @@ class GameDialog(_NAGODialog):
             self._sync_winetricks_for_proton()
 
         # ── HDR checkbox ────────────────────────────────────────────────────
-        # Lives in the dialog footer (added near the Cancel/Save row below), not
-        # in a body card — keeps it visible from both tabs and frees General-tab
-        # space. The detected-monitor list, which used to sit inline beside the
-        # box, is now appended to the tooltip (the footer has no room for a label).
-        _hdr_enabled = bool(self.game.get("hdr_enabled", 0) if self.game else 0)
+        # Append detected monitors to the HDR tooltip after the background scan.
+        self._display_prefs = game_settings.DisplayPreferences.from_game(self.game)
+        _hdr_enabled = self._display_prefs.hdr
         self._hdr_cb = NAGOCheckBox("Enable HDR")
         self._hdr_cb.setChecked(_hdr_enabled)
         # Base tooltip text — the monitor scan result is appended to this after a
@@ -1215,19 +1124,18 @@ class GameDialog(_NAGODialog):
         self._hdr_cb.setToolTip(self._hdr_tooltip_base)
 
         def _hdr_scan_monitors():
-            # Off-thread scan: kscreen-doctor / gdctl + EDID reads can take a
-            # few hundred ms or hit a 3s timeout, which used to freeze the
-            # dialog. The worker is parentless (Qt would otherwise destroy it
-            # before accept/reject teardown) and kept alive via a class-level
-            # set until finished; the result slot tolerates the dialog being
-            # closed mid-scan via try/except RuntimeError on the widget.
+            # Display probes and EDID reads can block for seconds. Keep the parentless
+            # worker alive until it finishes, even if Qt destroys the dialog. The result
+            # slot handles deleted widgets.
             _worker = _HDRScanWorker()
             _HDRScanWorker._keepalive.add(_worker)
 
             def _on_done(items):
                 _detected = tips.hdr_monitors(list(items or []))
                 try:
-                    self._hdr_cb.setToolTip(self._hdr_tooltip_base + "\n\n" + _detected)
+                    self._hdr_detected = _detected
+                    if self._hdr_cb.isEnabled():
+                        self._hdr_cb.setToolTip(self._hdr_tooltip_base + "\n\n" + _detected)
                 except RuntimeError:
                     # Dialog destroyed mid-scan — drop the result silently.
                     pass
@@ -1241,6 +1149,7 @@ class GameDialog(_NAGODialog):
             _worker.start()
 
         def _on_hdr_toggled(enabled: bool):
+            self._display_prefs.hdr = enabled
             if enabled:
                 _hdr_scan_monitors()
             # HDR requires PROTON_ENABLE_WAYLAND=1 — keep the Wayland checkbox in sync
@@ -1255,45 +1164,25 @@ class GameDialog(_NAGODialog):
             QTimer.singleShot(0, _hdr_scan_monitors)
 
         # ── Gamescope checkbox — created here, before _on_type_change fires.
-        _gs_enabled = bool(self.game.get("gamescope_enabled", 0) if self.game else 0)
+        self._gamescope_installed = bool(shutil.which("gamescope"))
         self._gamescope_cb = NAGOCheckBox("Gamescope")
-        self._gamescope_cb.setChecked(_gs_enabled)
-        self._gamescope_cb.setToolTip(tips.GAMESCOPE)
-        # Disable + grey the checkbox at dialog init if gamescope isn't installed.
-        # Saves the user from checking it and only discovering at launch that it
-        # was silently skipped. We stash the original DB value in
-        # _gs_missing_pref so a user's preference isn't silently lost on save
-        # just because they happened to open the dialog while gamescope was
-        # uninstalled — the save path honours the stash when it exists.
-        if not shutil.which("gamescope"):
-            self._gs_missing_pref = _gs_enabled
-            self._gamescope_cb.setChecked(False)
-            self._gamescope_cb.setEnabled(False)
-            self._gamescope_cb.setToolTip(
-                tips.GAMESCOPE_MISSING
-            )
-
-        # Gamescope on/off changes whether HDR needs PROTON_ENABLE_WAYLAND —
-        # re-sync the Wayland checkbox whenever gamescope is toggled.
-        self._gamescope_cb.toggled.connect(lambda _: self._sync_upscale_conflicts())
+        self._gamescope_cb.setChecked(self._gamescope_installed and self._display_prefs.gamescope)
+        self._gamescope_cb.toggled.connect(self._on_gamescope_toggled)
 
         # ── MangoHud checkbox — forces MANGOHUD=1/0 at launch, overriding
         # both global and per-game env vars (the most specific layer wins).
         # Same missing-binary stash pattern as Gamescope above. Only acts when
         # checked (force-enables MANGOHUD); unchecked leaves global/per-game
         # env vars in control.
-        _mh_enabled = bool(self.game.get("mangohud_enabled", 0) if self.game else 0)
+        self._mangohud_installed = bool(shutil.which("mangohud"))
         self._mangohud_cb = NAGOCheckBox("MangoHud")
-        self._mangohud_cb.setChecked(_mh_enabled)
+        self._mangohud_cb.setChecked(self._mangohud_installed and self._display_prefs.mangohud)
         self._mangohud_cb.setToolTip(tips.MANGOHUD)
         self._mh_tooltip = self._mangohud_cb.toolTip()  # restored by _sync_mangohud_state
-        if not shutil.which("mangohud"):
-            self._mh_missing_pref = _mh_enabled
-            self._mangohud_cb.setChecked(False)
+        if not self._mangohud_installed:
             self._mangohud_cb.setEnabled(False)
-            self._mangohud_cb.setToolTip(
-                tips.MANGOHUD_MISSING
-            )
+            self._mangohud_cb.setToolTip(tips.MANGOHUD_MISSING)
+        self._mangohud_cb.toggled.connect(lambda on: setattr(self._display_prefs, "mangohud", on))
 
         # ── FPS limit dropdown — sets MANGOHUD_CONFIG=fps_limit=N at launch.
         # Per-launch env var, takes priority over MangoHud.conf, and doesn't
@@ -1332,11 +1221,464 @@ class GameDialog(_NAGODialog):
         # ── Display controls ──────────────────────────────────────────────
         for _w in (self._hdr_cb, self._gamescope_cb, self._mangohud_cb,
                    self._fps_limit_combo):
-            self._park_lay.addWidget(_w)
+            _w.setParent(self._park)
         # Save Backups — a saved entry only.
         if self.game.get("id"):
             self._build_backup_card()
 
+        if cur == "steam":
+            self._build_steam_controls()
+
+        # Launch arguments — appended to the game's executable as argv
+        self.launch_args_input = QLineEdit(self.game.get("launch_args", "") if self.game else "")
+        self.launch_args_input.setObjectName("dlgInputMono")
+        self.launch_args_input.setPlaceholderText("e.g. -windowed -novid -skipintro")
+        self.launch_args_input.setToolTip(tips.LAUNCH_ARGS)
+        self.launch_args_input.setParent(self._park)
+
+        # NW.js override checkbox — both layouts show it beside the executable
+        # it redirects. The user's launch args pass through to NW.js unchanged.
+        # Add ticks it from the detection prompt; this is how you change your
+        # mind later, or tick it on an entry added before the feature existed.
+        self._use_nwjs_cb = NAGOCheckBox("Run through the NW.js runtime")
+        self._use_nwjs_cb.setChecked(bool((self.game or {}).get("use_nwjs", 0)))
+        self._use_nwjs_cb.setToolTip(
+            tips.USE_NWJS)
+        self._use_nwjs_cb.toggled.connect(lambda _c: self._refresh_nwjs_pill())
+        # The Edit nav's Proton page tracks this box — see _sync_wine_toggle_state.
+        # getattr because _sync_wine_toggle_state is assigned further down in
+        # _build; the connection fires only on user interaction, long after
+        # both exist.
+        self._use_nwjs_cb.toggled.connect(
+            lambda _c: (getattr(self, "_sync_wine_toggle_state", lambda: None)()))
+        # MangoHud can't run inside NW.js — grey it out with the box.
+        self._use_nwjs_cb.toggled.connect(lambda _c: self._sync_mangohud_state())
+        self._use_nwjs_cb.setParent(self._park)
+
+        # Environment variables — KEY=VALUE pairs, space-separated
+        self.env_vars_input = QLineEdit(self.game.get("env_vars", "") if self.game else "")
+        self.env_vars_input.setObjectName("dlgInputMono")
+        self.env_vars_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps MANGOHUD=1")
+        self.env_vars_input.setToolTip(tips.ENV_VARS)
+        self.env_vars_input.setParent(self._park)
+
+        # Launch hooks — pre/post commands
+        self.pre_launch_input = QLineEdit(self.game.get("pre_launch_cmd", "") if self.game else "")
+        self.pre_launch_input.setObjectName("dlgInputMono")
+        self.pre_launch_input.setPlaceholderText("Pre-launch command")
+        self.pre_launch_input.setToolTip(tips.PRE_LAUNCH)
+        self.pre_launch_input.setParent(self._park)
+
+        self.post_exit_input = QLineEdit(self.game.get("post_exit_cmd", "") if self.game else "")
+        self.post_exit_input.setObjectName("dlgInputMono")
+        self.post_exit_input.setPlaceholderText("Post-exit command")
+        self.post_exit_input.setToolTip(tips.POST_EXIT)
+        self.post_exit_input.setParent(self._park)
+
+        # Store page — direct URL to the game's store/product page (GOG,
+        # itch.io, Ren'Py page, …). Not offered for Steam: that URL is a pure
+        # function of the appid and is computed in GameCard's context menu.
+        self.store_url_input = QLineEdit(self.game.get("store_url", "") if self.game else "")
+        self.store_url_input.setObjectName("dlgInputMono")
+        self.store_url_input.setPlaceholderText("e.g. https://store.steampowered.com/app/1091500")
+        self.store_url_input.setToolTip(tips.STORE_URL)
+        self.store_url_input.setParent(self._park)
+
+        # ── Proton compatibility toggles ──────────────────────────────────────
+        _vd_saved       = (self.game.get("video_decode_mode", "default") if self.game else "default") or "default"
+        _wined3d_active = bool(self.game.get("use_wined3d",  0) if self.game else 0)
+        _wow64_active   = bool(self.game.get("use_wow64",    0) if self.game else 0)
+
+        self._use_gstreamer_cb = NAGOCheckBox("Force GStreamer")
+        self._use_gstreamer_cb.setChecked(_vd_saved == "winegstreamer")
+        self._use_gstreamer_cb.setToolTip(
+            tips.GSTREAMER
+        )
+        self._use_wined3d_cb = NAGOCheckBox("wined3d")
+        self._use_wined3d_cb.setChecked(_wined3d_active)
+        self._use_wined3d_cb.setToolTip(tips.WINED3D)
+
+        self._use_wow64_cb = NAGOCheckBox("wow64")
+        self._use_wow64_cb.setChecked(_wow64_active)
+        self._legacy_dx_cb = NAGOCheckBox("Legacy DirectX")
+        self._legacy_dx_cb.setChecked(bool(self.game.get("legacy_dx", 0) if self.game else 0))
+        self._legacy_dx_cb.setToolTip(tips.LEGACY_DX)
+        self._use_wow64_cb.setToolTip(tips.WOW64)
+
+        self._use_wayland_cb = NAGOCheckBox("Wayland")
+        self._use_wayland_cb.setChecked(self._display_prefs.wayland)
+        self._use_wayland_cb.toggled.connect(lambda on: setattr(self._display_prefs, "wayland", on))
+
+        _jp_active = bool(self.game.get("vn_jp_locale", 0) if self.game else 0)
+        _no_esync  = bool(self.game.get("no_esync",     0) if self.game else 0)
+        _no_fsync  = bool(self.game.get("no_fsync",     0) if self.game else 0)
+        _no_ntsync = bool(self.game.get("no_ntsync",    0) if self.game else 0)
+
+        self._vn_jp_locale_cb = NAGOCheckBox("Japanese locale")
+        self._vn_jp_locale_cb.setChecked(_jp_active)
+        self._vn_jp_locale_cb.setToolTip(tips.JP_LOCALE)
+
+        # Valve's Proton 11 ignores PROTON_NO_ESYNC, but GE-Proton and Proton-CachyOS
+        # still honor it. CachyOS maps noesync to WINEESYNC=0.
+        self._no_esync_cb = NAGOCheckBox("No esync")
+        self._no_esync_cb.setChecked(_no_esync)
+        self._no_esync_cb.setToolTip(
+            tips.NO_ESYNC)
+
+        self._no_fsync_cb = NAGOCheckBox("No fsync")
+        self._no_fsync_cb.setChecked(_no_fsync)
+        self._no_fsync_cb.setToolTip(tips.NO_FSYNC)
+
+        self._no_ntsync_cb = NAGOCheckBox("No ntsync")
+        self._no_ntsync_cb.setChecked(_no_ntsync)
+        self._no_ntsync_cb.setToolTip(
+            tips.NO_NTSYNC)
+
+        for _w in (self._use_wayland_cb, self._use_wined3d_cb, self._use_wow64_cb,
+                   self._use_gstreamer_cb, self._legacy_dx_cb, self._no_ntsync_cb,
+                   self._no_esync_cb, self._no_fsync_cb, self._vn_jp_locale_cb):
+            _w.setParent(self._park)
+
+
+        # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
+        # Detected upscaler line (filled by the off-thread FSR scan).
+        self._fsr_detect_lbl = QLabel("")
+        self._fsr_detect_lbl.setObjectName("fieldHint")
+        self._fsr_detect_lbl.setVisible(False)
+
+        _saved_fsr4 = (self.game.get("fsr4_upgrade", "") if self.game else "") or ""
+        self._fsr4_cb = NAGOCheckBox("FSR4 Upgrade")
+        self._fsr4_cb.setChecked(bool(_saved_fsr4))
+        self._fsr4_cb.setToolTip(
+            tips.FSR4
+        )
+
+        # PROTON_FSR4_UPGRADE=1 lets Proton choose a supported DLL. An explicit
+        # environment value takes precedence. Some CachyOS builds reject pinned versions.
+
+        _saved_opti = (self.game.get("optiscaler_dll", "") if self.game else "") or ""
+        self._opti_cb = NAGOCheckBox("OptiScaler")
+        self._opti_cb.setChecked(bool(_saved_opti))
+        # Proton-managed OptiScaler affects the entire prefix, including launchers.
+        # Support depends on the build. CachyOS and GE-Proton 11-6 parse
+        # PROTON_USE_OPTISCALER, while GE-Proton 10-14 and UMU-Proton lack it.
+        self._opti_cb.setToolTip(
+            tips.OPTISCALER
+        )
+
+        # How OptiScaler gets loaded: one dropdown with the same two-pane
+        # popup as Proton's — DLL names on one side, ASI loader names on the
+        # other. As a DLL, OptiScaler itself goes in under the name; through
+        # an ASI loader, Ultimate ASI Loader goes in under it and loads
+        # OptiScaler.asi. Item data is the stored setting minus OptiPatcher:
+        # "winmm.dll", "asi:auto", "asi:dinput8.dll".
+        _opti_opt = parse_opti_setting(_saved_opti)
+        self._opti_dll_combo = OptiPanesCombo()
+        self._opti_dll_combo.setObjectName("dlgCombo")
+        for _dll in OPTISCALER_DLL_NAMES:
+            self._opti_dll_combo.addItem(_dll, userData=_dll)
+        _asi_menu = ["auto"] + list(ASI_MENU_NAMES)
+        if _opti_opt["loader"] and _opti_opt["loader"] not in _asi_menu:
+            _asi_menu.append(_opti_opt["loader"])     # an older pick stays visible
+        for _dll in _asi_menu:
+            self._opti_dll_combo.addItem("ASI loader: " + ("Auto" if _dll == "auto" else _dll),
+                                         userData="asi:" + _dll)
+        self._opti_dll_combo.setToolTip(tips.OPTI_METHOD)
+        _i = self._opti_dll_combo.findData(
+            "asi:" + (_opti_opt["loader"] or "auto") if _opti_opt["method"] == "asi"
+            else (_opti_opt["dll"] or "dxgi.dll"))
+        self._opti_dll_combo.setCurrentIndex(max(0, _i))
+
+        self._opti_patcher_cb = NAGOCheckBox("OptiPatcher")
+        self._opti_patcher_cb.setChecked(bool(_opti_opt["patcher"]))
+        self._opti_patcher_cb.setToolTip(
+            tips.OPTIPATCHER)
+
+        # The game's saved OptiScaler.ini — what the in-game menu changes.
+        # Icon buttons beside the dropdown, so they cost no row of their own.
+        self._opti_ini_edit_btn = QPushButton(" Edit ini")
+        self._opti_ini_edit_btn.setIcon(ph_icon("note-pencil", 18))
+        self._opti_ini_edit_btn.setObjectName("secondary")
+        self._opti_ini_edit_btn.setFixedHeight(34)
+        self._opti_ini_edit_btn.setToolTip(
+            tips.OPTI_INI_EDIT)
+        self._opti_ini_edit_btn.clicked.connect(self._on_opti_ini_edit)
+        self._opti_ini_reset_btn = QPushButton(" Reset")
+        self._opti_ini_reset_btn.setIcon(ph_icon("arrows-counter-clockwise", 18))
+        self._opti_ini_reset_btn.setObjectName("secondary")
+        self._opti_ini_reset_btn.setFixedHeight(34)
+        self._opti_ini_reset_btn.setToolTip(
+            tips.OPTI_INI_RESET)
+        self._opti_ini_reset_btn.clicked.connect(self._on_opti_ini_reset)
+
+        # Shadow warning — hidden unless _refresh_opti_dll_states() finds a
+        # same-named DLL sitting next to the game exe. Word-wrapped: the path
+        # is not shown but the message can still exceed one line at narrow
+        # dialog widths.
+        self._opti_warn_lbl = QLabel("")
+        self._opti_warn_lbl.setObjectName("fieldHint")
+        self._opti_warn_lbl.setWordWrap(True)
+        self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
+        self._opti_warn_lbl.setVisible(False)
+        for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
+                   self._opti_dll_combo,
+                   self._opti_patcher_cb, self._opti_ini_edit_btn,
+                   self._opti_ini_reset_btn, self._opti_warn_lbl):
+            _w.setParent(self._park)
+
+        # Upscaler line: scanned once on open, off the UI thread.
+        if self.game and self.game.get("id"):
+            QTimer.singleShot(0, self._run_fsr_scan)
+        self._opti_cb.toggled.connect(self._refresh_opti_dll_states)
+        self._opti_dll_combo.currentIndexChanged.connect(
+            lambda _i: self._refresh_opti_dll_states())
+        self._opti_patcher_cb.toggled.connect(
+            lambda _c: self._refresh_opti_dll_states())
+
+        # Scan once on dialog open if FSR4 was already saved for this game.
+        if self.game and self._fsr4_cb.isChecked():
+            QTimer.singleShot(0, self._run_fsr_scan)
+        # Availability greying + shadow check. Deferred like the FSR scan: both
+        # read self.game/exe_path, and _on_type_change fires during Edit init
+        # and would otherwise race this.
+        # Always, Add included: it's also what greys the picker, OptiPatcher
+        # and the ini buttons while OptiScaler is off.
+        QTimer.singleShot(0, self._refresh_opti_dll_states)
+
+        # ── rt-upscaler (not for Steam or tools) ──────────────────────────
+        self._upscale_installed = bool(shutil.which("upscale"))
+        _upscale_enabled = self._upscale_installed and self._display_prefs.upscale
+        self._upscale_cb = NAGOCheckBox("rt-upscaler")
+        self._upscale_cb.setChecked(_upscale_enabled)
+        self._upscale_cb.setEnabled(self._upscale_installed)
+        self._upscale_cb.setToolTip(tips.UPSCALE if self._upscale_installed else tips.UPSCALE_MISSING)
+
+        # Exactly `upscale --help-all` (linux-rt-upscaler 1.1.x): models are
+        # "ordered from lowest to highest quality", default fast; 'none' skips
+        # the SRCNN model and uses only the scaler. No other claims — the
+        # earlier "recommended" / "balanced" hints weren't from rt-upscaler.
+        _UPSCALE_MODELS = [
+            ("none",     "none — no AI model, scaler only"),
+            ("veryfast", "veryfast — fastest, lowest quality"),
+            ("faster",   "faster"),
+            ("fast",     "fast — default"),
+            ("3x12",     "3x12"),
+            ("4x12",     "4x12"),
+            ("4x16",     "4x16"),
+            ("4x24",     "4x24"),
+            ("4x32",     "4x32"),
+            ("8x32",     "8x32 — highest quality, slowest"),
+        ]
+        self._upscale_model_combo = NAGOComboBox()
+        self._upscale_model_combo.setObjectName("dlgCombo")
+        # The closed combo would otherwise demand the width of its longest item
+        # ("veryfast — fastest, lowest quality", 290px). NAGO's combo popup
+        # sizes itself from its contents independently of the closed control,
+        # so narrowing the box loses nothing — the full label is still readable
+        # when open, and the selected text elides only in the narrowest case.
+        self._upscale_model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._upscale_model_combo.setMinimumContentsLength(12)
+        for _mv, _ml in _UPSCALE_MODELS:
+            self._upscale_model_combo.addItem(_ml, userData=_mv)
+        _saved_model = (self.game.get("upscale_model", "fast") if self.game else "fast") or "fast"
+        for _i in range(self._upscale_model_combo.count()):
+            if self._upscale_model_combo.itemData(_i) == _saved_model:
+                self._upscale_model_combo.setCurrentIndex(_i)
+                break
+        self._upscale_model_combo.setEnabled(_upscale_enabled)
+
+        self._upscale_cb.toggled.connect(self._upscale_model_combo.setEnabled)
+
+        # Crop — for games that draw a Win32 menu bar (or a status bar) inside
+        # their window. Wine paints those into the same X window as the game,
+        # so the upscaler captures and scales them too; --crop-* cuts them off
+        # the captured frame. The upscaler maps mouse input through the crop
+        # (confirmed on Rance 9), so clicks stay aligned. Pixels are measured
+        # on the game window, per game, by trial; empty = 0.
+        _saved_crop = _parse_upscale_crop(self.game.get("upscale_crop", "") if self.game else "")
+        self._upscale_crop_edits = []
+        for _side, _val in zip(("top", "bottom", "left", "right"), _saved_crop):
+            _e = QLineEdit(str(_val) if _val else "")
+            _e.setObjectName("dlgInput")
+            _e.setPlaceholderText(_side)
+            _e.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            # dlgInput's 12px side padding would elide "bottom" in a quarter
+            # of the row, so these trim it to 4px. Padding is theme-neutral;
+            # the app stylesheet still supplies colours and border.
+            _e.setStyleSheet("padding-left: 4px; padding-right: 4px;")
+            _e.setMinimumWidth(60)
+            _e.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            _e.setValidator(QIntValidator(0, 9999, self))
+            _e.setToolTip(tips.upscale_crop(_side))
+            _e.setEnabled(_upscale_enabled)
+            self._upscale_cb.toggled.connect(_e.setEnabled)
+            self._upscale_crop_edits.append(_e)
+            _e.setParent(self._park)
+        self._upscale_cb.setParent(self._park)
+        self._upscale_model_combo.setParent(self._park)
+
+        # Upscaling forces XWayland, so the Wayland toggle can't apply while it's on —
+        # keep the UI honest by syncing the Wayland box whenever upscaling changes.
+        self._upscale_cb.toggled.connect(self._on_upscale_toggled)
+
+        # ── comet — GOG only ──────────────────────────────────────────────
+        # comet is the Galaxy Communication Service, so it is meaningless for
+        # native/Proton/Steam entries and for Tools.
+        self.use_comet_chk = NAGOCheckBox("Use Comet")
+        self.use_comet_chk.setChecked(bool((self.game or {}).get("use_comet", 0)))
+        self.use_comet_chk.setToolTip(
+            tips.COMET)
+        self.use_comet_chk.setParent(self._park)
+
+        # Keep the original explanations when switching back from System Wine.
+        self._wine_gated_toggles = [
+            (self._no_esync_cb,  self._no_esync_cb.toolTip()),
+            (self._no_fsync_cb,  self._no_fsync_cb.toolTip()),
+            (self._no_ntsync_cb, self._no_ntsync_cb.toolTip()),
+            (self._fsr4_cb,      self._fsr4_cb.toolTip()),
+        ]
+
+        def _sync_wine_toggle_state():
+            self._sync_upscale_conflicts()
+            # Edit nav: Proton page off under NW.js, Fixes off under System
+            # Wine (see _v2_sync_nav) — re-run it on every change.
+            getattr(self, "_v2_sync_nav", lambda: None)()
+
+        self._sync_wine_toggle_state = _sync_wine_toggle_state
+        self.proton_selector.combo.currentIndexChanged.connect(
+            lambda _idx: self._sync_wine_toggle_state())
+        # Run once now — an existing Tool already saved with Wine selected must
+        # open with these correctly disabled, not just after the next change.
+        self._sync_wine_toggle_state()
+
+        # Banner + nav + pane. Built before the forced _on_type_change below so
+        # its visibility pass sees the widgets in their final home.
+        if self.game:
+            self._build_edit_v2(layout, cur)
+        else:
+            self._build_add_v2(layout, cur)
+
+        # Connect after the selected layout and its controls exist.
+        # Then fire once to set the correct initial state.
+        self.type_combo.currentIndexChanged.connect(self._on_type_change)
+        self._on_type_change(idx_for_type)
+
+        # ── Footer: Cancel / Save Game ─────────────────────────────────────
+        footer_row = QHBoxLayout()
+        # "Added on" label — Edit Game only, left-aligned, muted
+        if self.game and self.game.get("added_at"):
+            try:
+                _added_dt = datetime.datetime.fromisoformat(self.game["added_at"])
+                _added_str = _added_dt.strftime("%d %b %Y")
+            except Exception:
+                _added_str = self.game["added_at"]
+            _added_lbl = QLabel(f"Added  {_added_str}")
+            _added_lbl.setObjectName("fieldHint")
+            footer_row.addWidget(_added_lbl)
+        footer_row.addStretch()
+        cancel_btn = QPushButton("  Cancel")
+        cancel_btn.setIcon(ph_icon("x", 22))
+        cancel_btn.setObjectName("secondary")
+        cancel_btn.clicked.connect(self.reject)
+        footer_row.addWidget(cancel_btn)
+        # Button matches the dialog mode (same condition as the window title):
+        # adding a new game vs saving changes to an existing one. "Save Game"
+        # read like a savegame file — actively confusing in a launcher that
+        # also manages ludusavi save backups.
+        if self.game:
+            save_btn = QPushButton("  Save Changes")
+            save_btn.setIcon(ph_icon("floppy-disk", 22, "#ffffff"))
+        else:
+            save_btn = QPushButton(f"  Add {UTIL_NOUN}" if self._as_tool else "  Add Game")
+            save_btn.setIcon(ph_icon("plus", 22, "#ffffff"))
+        save_btn.setObjectName("primary")
+        save_btn.setMinimumWidth(140)  # was fixed — "Save Changes" needs room to grow
+        save_btn.clicked.connect(self._save)
+        footer_row.addWidget(save_btn)
+        layout.addLayout(footer_row)
+        footer_row.setContentsMargins(20, 0, 20, 24)
+        # The root layout runs at spacing 0 (banner flush with the body), and
+        # a child layout with no spacing of its own inherits that — which
+        # glued Cancel to Save. Pin the gap explicitly.
+        footer_row.setSpacing(14)
+
+    def _build_playtime_stats(self):
+        """Build the Edit banner stats and stage changes until Save."""
+        def _stat_widget(label: str, value: str) -> QWidget:
+            w = QFrame()
+            w.setObjectName("statWidget")
+            w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            w.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+            wv = QVBoxLayout(w)
+            wv.setContentsMargins(0, 0, 0, 0)
+            wv.setSpacing(2)
+            lbl = QLabel(label.upper())
+            lbl.setObjectName("statLabel")
+            val = QLabel(value if value else "—")
+            val.setObjectName("statValue")
+            wv.addWidget(lbl)
+            wv.addWidget(val)
+            w._val_lbl = val   # exposed so callers can live-update the value
+            return w
+
+        # Always read playtime stats fresh from DB so the dialog shows accurate
+        # values even if the in-memory game dict is stale (e.g. opened right
+        # after a session ended, or re-opened without a full library reload).
+        _gid = self.game.get("id") if self.game else None
+        if _gid:
+            _scon = None
+            try:
+                _scon = db_con()
+                _srow = _scon.execute(
+                    "SELECT playtime_minutes, last_session_minutes, last_played "
+                    "FROM games WHERE id=?", (_gid,)
+                ).fetchone()
+                if _srow:
+                    _pt_minutes = int(_srow[0] or 0)
+                    _ls_minutes = int(_srow[1] or 0)
+                    _lp_raw     = _srow[2] or ""
+                else:
+                    _pt_minutes, _ls_minutes, _lp_raw = 0, 0, ""
+            except Exception:
+                _pt_minutes = self.game.get("playtime_minutes", 0)
+                _ls_minutes = self.game.get("last_session_minutes", 0)
+                _lp_raw     = self.game.get("last_played", "")
+            finally:
+                if _scon is not None:
+                    _scon.close()
+        else:
+            _pt_minutes = self.game.get("playtime_minutes", 0) if self.game else 0
+            _ls_minutes = self.game.get("last_session_minutes", 0) if self.game else 0
+            _lp_raw     = self.game.get("last_played", "") if self.game else ""
+        _pt_text = format_playtime(_pt_minutes) or "—"
+        _ls_text = format_playtime(_ls_minutes) if _ls_minutes else "—"
+        _lp_text = _format_last_played(_lp_raw)
+
+        stats_row = QWidget()
+        stats_h = QHBoxLayout(stats_row)
+        stats_h.setContentsMargins(0, 0, 0, 0)
+        stats_h.setSpacing(20)
+        # Playtime is manually editable via right-click (edit mode only).
+        # The edited value is STAGED here and written to the DB only on
+        # Save Changes; closing the dialog any other way discards it.
+        self._pt_stat_widget = _stat_widget("Playtime", _pt_text)
+        self._pt_minutes_staged = int(_pt_minutes or 0)
+        self._playtime_dirty = False
+        if self.game and self.game.get("id"):
+            self._pt_stat_widget.setToolTip(tips.PLAYTIME)
+            self._pt_stat_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self._pt_stat_widget.customContextMenuRequested.connect(self._edit_playtime_popup)
+        stats_h.addWidget(self._pt_stat_widget)
+        stats_h.addWidget(_stat_widget("Last session", _ls_text))
+        _lp_widget = _stat_widget("Last played", _lp_text)
+        _lp_exact = _format_last_played(_lp_raw, exact=True)
+        if _lp_exact:
+            _lp_widget.setToolTip(_lp_exact)
+        stats_h.addWidget(_lp_widget)
+        return stats_row
+
+    def _build_steam_controls(self):
         # ── Steam Launch Options generator (Steam entries only) ───────────────
         # Translators, not control panels. Nothing on these three cards changes
         # how NAGO launches anything — every widget's only job is to compose
@@ -1362,15 +1704,9 @@ class GameDialog(_NAGODialog):
         #   STEAM_COMPAT_LIBRARY_PATHS  set by Steam itself.
         #   pre/post-launch hooks    no mechanism exists in a launch-options
         #                            string.
-        # FSR4 Upgrade and OptiScaler were on this exclusion list until
-        # 06-09 on the belief that they emit WINEDLLOVERRIDES and need DLLs
-        # placed inside compatdata by hand. They do not: PROTON_FSR4_UPGRADE
-        # and PROTON_USE_OPTISCALER are read by the Proton build itself, which
-        # does the fetching and injecting. Confirmed by grep across installed
-        # builds (see the OptiScaler tooltip in the Proton/umu card): parsed by
-        # Proton-CachyOS and GE-Proton 11+, absent from GE-Proton 10-14,
-        # UMU-Proton and upstream Valve Proton. Select one of the two in
-        # Steam's compatibility dropdown and the launch-options route works.
+        # Proton-CachyOS and GE-Proton 11+ can handle PROTON_FSR4_UPGRADE
+        # and PROTON_USE_OPTISCALER directly from Steam launch options.
+        # These builds manage the DLLs inside Steam's compatdata.
 
         def _so_cb(label, width, tip=""):
             _c = NAGOCheckBox(label)
@@ -1503,11 +1839,8 @@ class GameDialog(_NAGODialog):
         # Prefer it here. Steam launches these games itself, so NAGO can't put
         # its own OptiScaler beside the exe at launch the way it does for
         # Proton/GOG entries: Steam entries keep Proton's prefix-wide one.
-        # A Steam entry has no prefix path for NAGO to read and Steam owns
-        # compatdata, so nothing here can be checked. Naming a symlink the
-        # installed package didn't ship fails silently — no error, no log
-        # line, OptiScaler simply never loads — hence only the four names
-        # Proton's package has shipped (seen on disk 02-09-2026).
+        # Steam manages compatdata. NAGO cannot verify the installed DLL aliases, and
+        # unsupported names fail silently. Offer only known aliases.
         self._st_opti_combo.addItem("Auto", userData="auto")
         for _dll in ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll"):
             self._st_opti_combo.addItem(_dll, userData=_dll)
@@ -1553,11 +1886,10 @@ class GameDialog(_NAGODialog):
                    self._st_fsr4_combo, self._st_opti_combo, self._st_opti_sw,
                    self._st_env_input,
                    self._st_args_input, self._st_output, self._st_copy_btn):
-            self._park_lay.addWidget(_w)
+            _w.setParent(self._park)
 
         # Restore saved state, then wire every control to the regenerator.
-        self._load_steam_opts_state(
-            (self.game or {}).get("steam_opts", "") if self.game else "")
+        self._load_steam_opts_state(self.game.get("steam_opts", ""))
         for _w in (self._st_no_esync, self._st_no_fsync,
                    self._st_wow64, self._st_jp_locale, self._st_legacy_dx,
                    self._st_mangohud, self._st_gamescope, self._st_hdr,
@@ -1575,442 +1907,12 @@ class GameDialog(_NAGODialog):
             lambda *_: self._st_split_pasted_line(self._st_env_input))
         self._st_args_input.textChanged.connect(
             lambda *_: self._st_split_pasted_line(self._st_args_input))
-        # Gate the two dependent controls in the UI as well as in the emitter.
-        # _rebuild_steam_opts already refuses to emit HDR without gamescope and
-        # a fps_limit without MangoHud; without these the widgets would still
-        # look tickable, which is the "it saved so it must have applied"
-        # failure this whole card exists to avoid.
         # The FPS cap is usable with MangoHud off (hidden HUD, see
         # _rebuild_steam_opts); the switch's subtitle says which.
         self._st_mangohud.toggled.connect(lambda _c: self._sync_mh_desc())
         self._st_fps_combo.currentIndexChanged.connect(lambda _i: self._sync_mh_desc())
 
         self._rebuild_steam_opts()
-
-        # Launch arguments — appended to the game's executable as argv
-        self.launch_args_input = QLineEdit(self.game.get("launch_args", "") if self.game else "")
-        self.launch_args_input.setObjectName("dlgInputMono")
-        self.launch_args_input.setPlaceholderText("e.g. -windowed -novid -skipintro")
-        self.launch_args_input.setToolTip(tips.LAUNCH_ARGS)
-        self._park_lay.addWidget(self.launch_args_input)
-
-        # NW.js override checkbox — both layouts show it beside the executable
-        # it redirects. The user's launch args pass through to NW.js unchanged.
-        # Add ticks it from the detection prompt; this is how you change your
-        # mind later, or tick it on an entry added before the feature existed.
-        self._use_nwjs_cb = NAGOCheckBox("Run through the NW.js runtime")
-        self._use_nwjs_cb.setChecked(bool((self.game or {}).get("use_nwjs", 0)))
-        self._use_nwjs_cb.setToolTip(
-            tips.USE_NWJS)
-        self._use_nwjs_cb.toggled.connect(lambda _c: self._refresh_nwjs_pill())
-        # The Edit nav's Proton page tracks this box — see _sync_wine_toggle_state.
-        # getattr because _sync_wine_toggle_state is assigned further down in
-        # _build; the connection fires only on user interaction, long after
-        # both exist.
-        self._use_nwjs_cb.toggled.connect(
-            lambda _c: (getattr(self, "_sync_wine_toggle_state", lambda: None)()))
-        # MangoHud can't run inside NW.js — grey it out with the box.
-        self._use_nwjs_cb.toggled.connect(lambda _c: self._sync_mangohud_state())
-        self._park_lay.addWidget(self._use_nwjs_cb)
-
-        # Environment variables — KEY=VALUE pairs, space-separated
-        self.env_vars_input = QLineEdit(self.game.get("env_vars", "") if self.game else "")
-        self.env_vars_input.setObjectName("dlgInputMono")
-        self.env_vars_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps MANGOHUD=1")
-        self.env_vars_input.setToolTip(tips.ENV_VARS)
-        self._park_lay.addWidget(self.env_vars_input)
-
-        # Launch hooks — pre/post commands
-        self.pre_launch_input = QLineEdit(self.game.get("pre_launch_cmd", "") if self.game else "")
-        self.pre_launch_input.setObjectName("dlgInputMono")
-        self.pre_launch_input.setPlaceholderText("Pre-launch command")
-        self.pre_launch_input.setToolTip(tips.PRE_LAUNCH)
-        self._park_lay.addWidget(self.pre_launch_input)
-
-        self.post_exit_input = QLineEdit(self.game.get("post_exit_cmd", "") if self.game else "")
-        self.post_exit_input.setObjectName("dlgInputMono")
-        self.post_exit_input.setPlaceholderText("Post-exit command")
-        self.post_exit_input.setToolTip(tips.POST_EXIT)
-        self._park_lay.addWidget(self.post_exit_input)
-
-        # Store page — direct URL to the game's store/product page (GOG,
-        # itch.io, Ren'Py page, …). Not offered for Steam: that URL is a pure
-        # function of the appid and is computed in GameCard's context menu.
-        self.store_url_input = QLineEdit(self.game.get("store_url", "") if self.game else "")
-        self.store_url_input.setObjectName("dlgInputMono")
-        self.store_url_input.setPlaceholderText("e.g. https://store.steampowered.com/app/1091500")
-        self.store_url_input.setToolTip(tips.STORE_URL)
-        self._park_lay.addWidget(self.store_url_input)
-
-        # ── Proton compatibility toggles ──────────────────────────────────────
-        _vd_saved       = (self.game.get("video_decode_mode", "default") if self.game else "default") or "default"
-        _wined3d_active = bool(self.game.get("use_wined3d",  0) if self.game else 0)
-        _wow64_active   = bool(self.game.get("use_wow64",    0) if self.game else 0)
-        _wayland_active = bool(self.game.get("use_wayland",  0) if self.game else 0)
-
-        self._use_gstreamer_cb = NAGOCheckBox("Force GStreamer")
-        self._use_gstreamer_cb.setChecked(_vd_saved == "winegstreamer")
-        self._use_gstreamer_cb.setToolTip(
-            tips.GSTREAMER
-        )
-        self._use_wined3d_cb = NAGOCheckBox("wined3d")
-        self._use_wined3d_cb.setChecked(_wined3d_active)
-        self._use_wined3d_cb.setToolTip(tips.WINED3D)
-
-        self._use_wow64_cb = NAGOCheckBox("wow64")
-        self._use_wow64_cb.setChecked(_wow64_active)
-        self._legacy_dx_cb = NAGOCheckBox("Legacy DirectX")
-        self._legacy_dx_cb.setChecked(bool(self.game.get("legacy_dx", 0) if self.game else 0))
-        self._legacy_dx_cb.setToolTip(tips.LEGACY_DX)
-        self._use_wow64_cb.setToolTip(tips.WOW64)
-
-        self._use_wayland_cb = NAGOCheckBox("Wayland")
-        self._use_wayland_cb.setChecked(_wayland_active)
-        self._use_wayland_cb.setToolTip(tips.WAYLAND)
-        # Remember the user's intended Wayland state. When AI upscaling is enabled it
-        # force-disables this box (the upscaler forces XWayland), so we stash the real
-        # preference here and restore it if upscaling is turned back off. blockSignals
-        # around programmatic setChecked keeps this handler firing only on genuine clicks.
-        self._wayland_user_pref = _wayland_active
-        self._use_wayland_cb.toggled.connect(
-            lambda c: setattr(self, "_wayland_user_pref", c)
-        )
-
-        _jp_active = bool(self.game.get("vn_jp_locale", 0) if self.game else 0)
-        _no_esync  = bool(self.game.get("no_esync",     0) if self.game else 0)
-        _no_fsync  = bool(self.game.get("no_fsync",     0) if self.game else 0)
-        _no_ntsync = bool(self.game.get("no_ntsync",    0) if self.game else 0)
-
-        self._vn_jp_locale_cb = NAGOCheckBox("Japanese locale")
-        self._vn_jp_locale_cb.setChecked(_jp_active)
-        self._vn_jp_locale_cb.setToolTip(tips.JP_LOCALE)
-
-        # The "*" legacy marker was removed 02-09-2026. It was added on the
-        # strength of Valve's proton_11.0 README (which does list
-        # PROTON_NO_ESYNC among the obsoleted options), but that README only
-        # describes UPSTREAM Proton. Hardware grep of the actual installed
-        # Proton-CachyOS script shows it fully live:
-        #     check_environment("PROTON_NO_ESYNC", "noesync")   → compat flag
-        #     if "noesync" in compat_config: env["WINEESYNC"] = "0"
-        # GE-Proton parses it too (grep-confirmed in an earlier session). So on
-        # every runner NAGO actually targets the option works, and an asterisk
-        # reading "this does nothing" was actively misleading. Do not re-add it
-        # without re-grepping the runner in question.
-        self._no_esync_cb = NAGOCheckBox("No esync")
-        self._no_esync_cb.setChecked(_no_esync)
-        self._no_esync_cb.setToolTip(
-            tips.NO_ESYNC)
-
-        self._no_fsync_cb = NAGOCheckBox("No fsync")
-        self._no_fsync_cb.setChecked(_no_fsync)
-        self._no_fsync_cb.setToolTip(tips.NO_FSYNC)
-
-        self._no_ntsync_cb = NAGOCheckBox("No ntsync")
-        self._no_ntsync_cb.setChecked(_no_ntsync)
-        self._no_ntsync_cb.setToolTip(
-            tips.NO_NTSYNC)
-
-        for _w in (self._use_wayland_cb, self._use_wined3d_cb, self._use_wow64_cb,
-                   self._use_gstreamer_cb, self._legacy_dx_cb, self._no_ntsync_cb,
-                   self._no_esync_cb, self._no_fsync_cb, self._vn_jp_locale_cb):
-            self._park_lay.addWidget(_w)
-
-
-        # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
-        # Detected upscaler line (filled by the off-thread FSR scan).
-        self._fsr_detect_lbl = QLabel("")
-        self._fsr_detect_lbl.setObjectName("fieldHint")
-        self._fsr_detect_lbl.setVisible(False)
-
-        _saved_fsr4 = (self.game.get("fsr4_upgrade", "") if self.game else "") or ""
-        self._fsr4_cb = NAGOCheckBox("FSR4 Upgrade")
-        self._fsr4_cb.setChecked(bool(_saved_fsr4))
-        self._fsr4_cb.setToolTip(
-            tips.FSR4
-        )
-
-        # No version list. It went stale with every FSR release (4.1.0 was
-        # the newest offered while Proton had moved to 4.1.1, and current
-        # Proton-CachyOS refuses most pinned versions). Saving "1"
-        # (PROTON_FSR4_UPGRADE=1) lets Proton pick the newest DLL itself. A
-        # pin still works from the entry's Env field, which overrides this
-        # (Rule 12).
-
-        _saved_opti = (self.game.get("optiscaler_dll", "") if self.game else "") or ""
-        self._opti_cb = NAGOCheckBox("OptiScaler")
-        self._opti_cb.setChecked(bool(_saved_opti))
-        # Runner requirement corrected 02-09-2026. The old text said
-        # "Requires Proton-CachyOS"; a grep across every installed build showed
-        # PROTON_USE_OPTISCALER parsed by Proton-CachyOS (both variants) AND by
-        # GE-Proton 11-6, whose utilities.py also passes PROTON_OPTISCALER_NAME
-        # and WINE_OPTISCALER_NAME through. GE-Proton 10-14 and UMU-Proton have
-        # no hits at all, so it is a version boundary within GE, not a distro.
-        # NAGO's own OptiScaler (optiscaler.py), not Proton's: Proton's is
-        # prefix-wide, so store launchers loaded it as well as the game.
-        self._opti_cb.setToolTip(
-            tips.OPTISCALER
-        )
-
-        # How OptiScaler gets loaded: one dropdown with the same two-pane
-        # popup as Proton's — DLL names on one side, ASI loader names on the
-        # other. As a DLL, OptiScaler itself goes in under the name; through
-        # an ASI loader, Ultimate ASI Loader goes in under it and loads
-        # OptiScaler.asi. Item data is the stored setting minus OptiPatcher:
-        # "winmm.dll", "asi:auto", "asi:dinput8.dll".
-        _opti_opt = parse_opti_setting(_saved_opti)
-        self._opti_dll_combo = OptiPanesCombo()
-        self._opti_dll_combo.setObjectName("dlgCombo")
-        for _dll in OPTISCALER_DLL_NAMES:
-            self._opti_dll_combo.addItem(_dll, userData=_dll)
-        _asi_menu = ["auto"] + list(ASI_MENU_NAMES)
-        if _opti_opt["loader"] and _opti_opt["loader"] not in _asi_menu:
-            _asi_menu.append(_opti_opt["loader"])     # an older pick stays visible
-        for _dll in _asi_menu:
-            self._opti_dll_combo.addItem("ASI loader: " + ("Auto" if _dll == "auto" else _dll),
-                                         userData="asi:" + _dll)
-        self._opti_dll_combo.setToolTip(tips.OPTI_METHOD)
-        _i = self._opti_dll_combo.findData(
-            "asi:" + (_opti_opt["loader"] or "auto") if _opti_opt["method"] == "asi"
-            else (_opti_opt["dll"] or "dxgi.dll"))
-        self._opti_dll_combo.setCurrentIndex(max(0, _i))
-
-        self._opti_patcher_cb = NAGOCheckBox("OptiPatcher")
-        self._opti_patcher_cb.setChecked(bool(_opti_opt["patcher"]))
-        self._opti_patcher_cb.setToolTip(
-            tips.OPTIPATCHER)
-
-        # The game's saved OptiScaler.ini — what the in-game menu changes.
-        # Icon buttons beside the dropdown, so they cost no row of their own.
-        self._opti_ini_edit_btn = QPushButton(" Edit ini")
-        self._opti_ini_edit_btn.setIcon(ph_icon("note-pencil", 18))
-        self._opti_ini_edit_btn.setObjectName("secondary")
-        self._opti_ini_edit_btn.setFixedHeight(34)
-        self._opti_ini_edit_btn.setToolTip(
-            tips.OPTI_INI_EDIT)
-        self._opti_ini_edit_btn.clicked.connect(self._on_opti_ini_edit)
-        self._opti_ini_reset_btn = QPushButton(" Reset")
-        self._opti_ini_reset_btn.setIcon(ph_icon("arrows-counter-clockwise", 18))
-        self._opti_ini_reset_btn.setObjectName("secondary")
-        self._opti_ini_reset_btn.setFixedHeight(34)
-        self._opti_ini_reset_btn.setToolTip(
-            tips.OPTI_INI_RESET)
-        self._opti_ini_reset_btn.clicked.connect(self._on_opti_ini_reset)
-
-        # Shadow warning — hidden unless _refresh_opti_dll_states() finds a
-        # same-named DLL sitting next to the game exe. Word-wrapped: the path
-        # is not shown but the message can still exceed one line at narrow
-        # dialog widths.
-        self._opti_warn_lbl = QLabel("")
-        self._opti_warn_lbl.setObjectName("fieldHint")
-        self._opti_warn_lbl.setWordWrap(True)
-        self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
-        self._opti_warn_lbl.setVisible(False)
-        for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
-                   self._opti_dll_combo,
-                   self._opti_patcher_cb, self._opti_ini_edit_btn,
-                   self._opti_ini_reset_btn, self._opti_warn_lbl):
-            self._park_lay.addWidget(_w)
-
-        # Upscaler line: scanned once on open, off the UI thread.
-        if self.game and self.game.get("id"):
-            QTimer.singleShot(0, self._run_fsr_scan)
-        self._opti_cb.toggled.connect(self._refresh_opti_dll_states)
-        self._opti_dll_combo.currentIndexChanged.connect(
-            lambda _i: self._refresh_opti_dll_states())
-        self._opti_patcher_cb.toggled.connect(
-            lambda _c: self._refresh_opti_dll_states())
-
-        # Scan once on dialog open if FSR4 was already saved for this game.
-        if self.game and self._fsr4_cb.isChecked():
-            QTimer.singleShot(0, self._run_fsr_scan)
-        # Availability greying + shadow check. Deferred like the FSR scan: both
-        # read self.game/exe_path, and _on_type_change fires during Edit init
-        # and would otherwise race this.
-        # Always, Add included: it's also what greys the picker, OptiPatcher
-        # and the ini buttons while OptiScaler is off.
-        QTimer.singleShot(0, self._refresh_opti_dll_states)
-
-        # ── rt-upscaler (not for Steam or tools) ──────────────────────────
-        _upscale_enabled = bool(self.game.get("upscale_enabled", 0) if self.game else 0)
-        self._upscale_cb = NAGOCheckBox("rt-upscaler")
-        self._upscale_cb.setChecked(_upscale_enabled)
-        self._upscale_cb.setToolTip(
-            tips.UPSCALE)
-        # Not installed: off and greyed, the same as Gamescope / MangoHud — the
-        # launch path skips it anyway (shutil.which("upscale")), so an "on"
-        # switch would promise something that never runs. The saved choice is
-        # stashed in _ups_missing_pref and written back on save, so opening the
-        # dialog while it's uninstalled doesn't lose it.
-        if not shutil.which("upscale"):
-            self._ups_missing_pref = _upscale_enabled
-            _upscale_enabled = False
-            self._upscale_cb.setChecked(False)
-            self._upscale_cb.setEnabled(False)
-            self._upscale_cb.setToolTip(
-                tips.UPSCALE_MISSING)
-
-        # Exactly `upscale --help-all` (linux-rt-upscaler 1.1.x): models are
-        # "ordered from lowest to highest quality", default fast; 'none' skips
-        # the SRCNN model and uses only the scaler. No other claims — the
-        # earlier "recommended" / "balanced" hints weren't from rt-upscaler.
-        _UPSCALE_MODELS = [
-            ("none",     "none — no AI model, scaler only"),
-            ("veryfast", "veryfast — fastest, lowest quality"),
-            ("faster",   "faster"),
-            ("fast",     "fast — default"),
-            ("3x12",     "3x12"),
-            ("4x12",     "4x12"),
-            ("4x16",     "4x16"),
-            ("4x24",     "4x24"),
-            ("4x32",     "4x32"),
-            ("8x32",     "8x32 — highest quality, slowest"),
-        ]
-        self._upscale_model_combo = NAGOComboBox()
-        self._upscale_model_combo.setObjectName("dlgCombo")
-        # The closed combo would otherwise demand the width of its longest item
-        # ("veryfast — fastest, lowest quality", 290px). NAGO's combo popup
-        # sizes itself from its contents independently of the closed control,
-        # so narrowing the box loses nothing — the full label is still readable
-        # when open, and the selected text elides only in the narrowest case.
-        self._upscale_model_combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._upscale_model_combo.setMinimumContentsLength(12)
-        for _mv, _ml in _UPSCALE_MODELS:
-            self._upscale_model_combo.addItem(_ml, userData=_mv)
-        _saved_model = (self.game.get("upscale_model", "fast") if self.game else "fast") or "fast"
-        for _i in range(self._upscale_model_combo.count()):
-            if self._upscale_model_combo.itemData(_i) == _saved_model:
-                self._upscale_model_combo.setCurrentIndex(_i)
-                break
-        self._upscale_model_combo.setEnabled(_upscale_enabled)
-
-        self._upscale_cb.toggled.connect(self._upscale_model_combo.setEnabled)
-
-        # Crop — for games that draw a Win32 menu bar (or a status bar) inside
-        # their window. Wine paints those into the same X window as the game,
-        # so the upscaler captures and scales them too; --crop-* cuts them off
-        # the captured frame. The upscaler maps mouse input through the crop
-        # (confirmed on Rance 9), so clicks stay aligned. Pixels are measured
-        # on the game window, per game, by trial; empty = 0.
-        _saved_crop = _parse_upscale_crop(self.game.get("upscale_crop", "") if self.game else "")
-        self._upscale_crop_edits = []
-        for _side, _val in zip(("top", "bottom", "left", "right"), _saved_crop):
-            _e = QLineEdit(str(_val) if _val else "")
-            _e.setObjectName("dlgInput")
-            _e.setPlaceholderText(_side)
-            _e.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            # dlgInput's 12px side padding would elide "bottom" in a quarter
-            # of the row, so these trim it to 4px. Padding is theme-neutral;
-            # the app stylesheet still supplies colours and border.
-            _e.setStyleSheet("padding-left: 4px; padding-right: 4px;")
-            _e.setMinimumWidth(60)
-            _e.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            _e.setValidator(QIntValidator(0, 9999, self))
-            _e.setToolTip(tips.upscale_crop(_side))
-            _e.setEnabled(_upscale_enabled)
-            self._upscale_cb.toggled.connect(_e.setEnabled)
-            self._upscale_crop_edits.append(_e)
-            self._park_lay.addWidget(_e)
-        self._park_lay.addWidget(self._upscale_cb)
-        self._park_lay.addWidget(self._upscale_model_combo)
-
-        # Upscaling forces XWayland, so the Wayland toggle can't apply while it's on —
-        # keep the UI honest by syncing the Wayland box whenever upscaling changes.
-        self._upscale_cb.toggled.connect(lambda _=False: self._sync_upscale_conflicts())
-
-        # ── comet — GOG only ──────────────────────────────────────────────
-        # comet is the Galaxy Communication Service, so it is meaningless for
-        # native/Proton/Steam entries and for Tools.
-        self.use_comet_chk = NAGOCheckBox("Use Comet")
-        self.use_comet_chk.setChecked(bool((self.game or {}).get("use_comet", 0)))
-        self.use_comet_chk.setToolTip(
-            tips.COMET)
-        self._park_lay.addWidget(self.use_comet_chk)
-
-        # ── System Wine: disable the Proton-only toggles it can't honour ──────
-        # Upscaling is never offered for a Tool, so it needs no handling here. HDR, FSR4, and
-        # esync/fsync/ntsync are NOT tool-gated — they're ordinary Compatibility
-        # toggles a Tool row carries the same as a game — so without this they'd
-        # sit checkable-but-inert once Wine is picked (disable+tooltip was the
-        # chosen treatment over hiding or leaving them silently active).
-        # Original tooltips are saved once so re-selecting a real Proton build
-        # restores them exactly, rather than leaving the Wine-explanation text
-        # stuck on a control that's usable again.
-        self._wine_gated_toggles = [
-            (self._hdr_cb,       self._hdr_cb.toolTip()),
-            (self._no_esync_cb,  self._no_esync_cb.toolTip()),
-            (self._no_fsync_cb,  self._no_fsync_cb.toolTip()),
-            (self._no_ntsync_cb, self._no_ntsync_cb.toolTip()),
-            (self._fsr4_cb,      self._fsr4_cb.toolTip()),
-        ]
-        _WINE_TOOLTIP = tips.WINE_ONLY_PROTON
-
-        def _sync_wine_toggle_state():
-            _is_wine = self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL
-            for _cb, _orig_tip in self._wine_gated_toggles:
-                _cb.setEnabled(not _is_wine)
-                _cb.setToolTip(_WINE_TOOLTIP if _is_wine else _orig_tip)
-            # Edit nav: Proton page off under NW.js, Fixes off under System
-            # Wine (see _v2_sync_nav) — re-run it on every change.
-            getattr(self, "_v2_sync_nav", lambda: None)()
-
-        self._sync_wine_toggle_state = _sync_wine_toggle_state
-        self.proton_selector.combo.currentIndexChanged.connect(
-            lambda _idx: self._sync_wine_toggle_state())
-        # Run once now — an existing Tool already saved with Wine selected must
-        # open with these correctly disabled, not just after the next change.
-        self._sync_wine_toggle_state()
-
-        # Banner + nav + pane. Built before the forced _on_type_change below so
-        # its visibility pass sees the widgets in their final home.
-        if self.game:
-            self._build_edit_v2(layout, cur)
-        else:
-            self._build_add_v2(layout, cur)
-
-        # Connect signal now — all widgets exist, no hasattr guards needed.
-        # Then fire once to set the correct initial state.
-        self.type_combo.currentIndexChanged.connect(self._on_type_change)
-        self._on_type_change(idx_for_type)
-
-        # ── Footer: Cancel / Save Game ─────────────────────────────────────
-        footer_row = QHBoxLayout()
-        # "Added on" label — Edit Game only, left-aligned, muted
-        if self.game and self.game.get("added_at"):
-            try:
-                _added_dt = datetime.datetime.fromisoformat(self.game["added_at"])
-                _added_str = _added_dt.strftime("%d %b %Y")
-            except Exception:
-                _added_str = self.game["added_at"]
-            _added_lbl = QLabel(f"Added  {_added_str}")
-            _added_lbl.setObjectName("fieldHint")
-            footer_row.addWidget(_added_lbl)
-        footer_row.addStretch()
-        cancel_btn = QPushButton("  Cancel")
-        cancel_btn.setIcon(ph_icon("x", 22))
-        cancel_btn.setObjectName("secondary")
-        cancel_btn.clicked.connect(self.reject)
-        footer_row.addWidget(cancel_btn)
-        # Button matches the dialog mode (same condition as the window title):
-        # adding a new game vs saving changes to an existing one. "Save Game"
-        # read like a savegame file — actively confusing in a launcher that
-        # also manages ludusavi save backups.
-        if self.game:
-            save_btn = QPushButton("  Save Changes")
-            save_btn.setIcon(ph_icon("floppy-disk", 22, "#ffffff"))
-        else:
-            save_btn = QPushButton(f"  Add {UTIL_NOUN}" if self._as_tool else "  Add Game")
-            save_btn.setIcon(ph_icon("plus", 22, "#ffffff"))
-        save_btn.setObjectName("primary")
-        save_btn.setMinimumWidth(140)  # was fixed — "Save Changes" needs room to grow
-        save_btn.clicked.connect(self._save)
-        footer_row.addWidget(save_btn)
-        layout.addLayout(footer_row)
-        footer_row.setContentsMargins(20, 0, 20, 24)
-        # The root layout runs at spacing 0 (banner flush with the body), and
-        # a child layout with no spacing of its own inherits that — which
-        # glued Cancel to Save. Pin the gap explicitly.
-        footer_row.setSpacing(14)
 
     # ══ Add dialog layout (same frame as Edit: banner + nav + one card) ═════
     # The nav picks the RUNNER here (Native / Proton / Import) — clicking an
@@ -2033,7 +1935,6 @@ class GameDialog(_NAGODialog):
         self._banner = _HeroBanner()
         layout.addWidget(self._banner)
         self._name_align = Qt.AlignmentFlag.AlignLeft
-        self._v2_take(self.name_input)
         # placeholder-text-color here, not setPalette: the app QSS sets the
         # placeholder colour on polish and would override a palette tweak.
         self.name_input.setStyleSheet(
@@ -2063,7 +1964,6 @@ class GameDialog(_NAGODialog):
         self._v2a_pill.setFixedHeight(24)
         self._v2a_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._banner.top_h.addWidget(self._v2a_pill, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._v2_take(self._nwjs_pill)
         self._nwjs_pill.setFixedHeight(24)
         self._nwjs_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._banner.top_h.addWidget(self._nwjs_pill, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2086,28 +1986,9 @@ class GameDialog(_NAGODialog):
         bh.setContentsMargins(20, 12, 20, 14)
         bh.setSpacing(12)
         nav, nv = _v2_segbar()
-        pane = QFrame()
-        pane.setObjectName("settingsSection")
-        pane.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        pv = QVBoxLayout(pane)
-        pv.setContentsMargins(12, 10, 12, 10)
-        pv.setSpacing(0)
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        sa.setFrameShape(QFrame.Shape.NoFrame)
-        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        sa.setObjectName("v2Scroll")
-        page = QWidget()
-        page.setObjectName("v2Page")
-        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        v = QVBoxLayout(page)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(12)
-        v.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        sa.setWidget(page)
-        sa.setStyleSheet("QScrollArea#v2Scroll, QWidget#qt_scrollarea_viewport,"
-                         " QWidget#v2Page { background: transparent; border: none; }")
-        pv.addWidget(sa)
+        pane, pv = section_pane()
+        page, v = section_page()
+        pv.addWidget(section_scroll(page))
         bh.addWidget(nav, 0)
         bh.addWidget(pane, 1)
         layout.addWidget(body, 1)
@@ -2141,7 +2022,7 @@ class GameDialog(_NAGODialog):
         _hrw.setFixedHeight(32)
         _hr = QHBoxLayout(_hrw)
         _hr.setContentsMargins(0, 0, 0, 0)
-        self._v2a_heading = self._v2_sub("")
+        self._v2a_heading = section_title("")
         _hr.addWidget(self._v2a_heading)
         _hr.addStretch(1)
         # NAGO's choice bar, 32 tall to fit this fixed-height heading row.
@@ -2166,13 +2047,13 @@ class GameDialog(_NAGODialog):
         # switch this stack's page by index, so its pages must stay in it.
         # While a Native/Proton runner is active it sits on the exe page; on
         # Import this box is hidden and the list below replaces the combos.
-        _fv.addWidget(self._v2_take(self._row2_stack))
-        _fv.addWidget(self._v2_take(self._inst_options_row))
+        _fv.addWidget(self._row2_stack)
+        _fv.addWidget(self._inst_options_row)
         # Found / not-found hint belongs right under the exe's Browse row.
-        self._exe_card_layout.insertWidget(3, self._v2_take(self.exe_hint))
-        _fv.addWidget(self._v2_take(self._use_nwjs_cb))
+        self._exe_card_layout.insertWidget(3, self.exe_hint)
+        _fv.addWidget(self._use_nwjs_cb)
         self._use_nwjs_cb.setSwitch("Runs RPG Maker MV/MZ without Wine", label="NW.js runtime")
-        _fv.addWidget(self._v2_take(self._store_hint_widget))
+        _fv.addWidget(self._store_hint_widget)
         v.addWidget(self._v2a_files)
 
         # Import: source chips + search + installed-games list.
@@ -2191,7 +2072,6 @@ class GameDialog(_NAGODialog):
         # state the rest of the dialog reads, and the bar clicks them.
         _found = [b for b in self._import_src_btns if b.isEnabled()]
         for _sb in self._import_src_btns:
-            self._v2_take(_sb)
             _sb.setParent(self._v2a_import)
             _sb.hide()
             if _sb.isEnabled():
@@ -2228,7 +2108,7 @@ class GameDialog(_NAGODialog):
         _pv2 = QVBoxLayout(self._v2a_proton)
         _pv2.setContentsMargins(0, 0, 0, 0)
         _pv2.setSpacing(12)
-        _pv2.addWidget(self._v2_sep())
+        _pv2.addWidget(section_divider())
         _pv2.addWidget(self._v2_field("Proton/Wine" if is_tool else "Proton",
                                       self.proton_selector))
         # Add keeps the common case to one combo: the found-count hint was
@@ -2406,44 +2286,6 @@ class GameDialog(_NAGODialog):
     # Every control is built once in _build (same attribute, same handlers,
     # same save path); this takes the ones each section shows into its page.
     _hero_tried: "set" = set()   # game ids already auto-fetched this session
-
-    @staticmethod
-    def _v2_take(w):
-        """Detach w from whatever layout holds it (no 'already in a layout'
-        warning when it is added to its new page)."""
-        par = w.parentWidget()
-        lay = par.layout() if par is not None else None
-
-        def _rm(l):
-            for i in range(l.count()):
-                it = l.itemAt(i)
-                if it is None:
-                    continue
-                if it.widget() is w:
-                    l.takeAt(i)
-                    return True
-                sub = it.layout()
-                if sub is not None and _rm(sub):
-                    return True
-            return False
-        if lay is not None:
-            _rm(lay)
-        return w
-
-
-    @staticmethod
-    def _v2_sub(text: str) -> QLabel:
-        l = QLabel(text.upper())
-        l.setObjectName("sectionLabel")
-        return l
-
-    @staticmethod
-    def _v2_sep() -> QFrame:
-        f = _HairLine()
-        f.setFrameShape(QFrame.Shape.HLine)
-        f.setObjectName("dialogSepFlush")
-        f.setFixedHeight(1)
-        return f
 
     # ── Shader cache row (Game tab) ──
     def _build_shader_cache_row(self) -> QWidget:
@@ -2714,7 +2556,7 @@ class GameDialog(_NAGODialog):
             if right is not None:
                 head.addWidget(right)
         v.addLayout(head)
-        v.addWidget(self._v2_take(widget))
+        v.addWidget(widget)
         return box
 
     # Width of every switch-row dropdown on the Display tab: the span of the
@@ -2729,8 +2571,7 @@ class GameDialog(_NAGODialog):
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(12)
-        h.addWidget(self._v2_take(cb), 1)
-        self._v2_take(combo)
+        h.addWidget(cb, 1)
         combo.setFixedWidth(self._V2_COMBO_W)
         combo.setFixedHeight(34)
         h.addWidget(combo, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2746,17 +2587,9 @@ class GameDialog(_NAGODialog):
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
-        h.addWidget(self._v2_take(cb), 0, Qt.AlignmentFlag.AlignVCenter)
+        h.addWidget(cb, 0, Qt.AlignmentFlag.AlignVCenter)
         h.addStretch(1)
         return w
-
-    @staticmethod
-    def _v2_page():
-        pg = QWidget()
-        v = QVBoxLayout(pg)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(12)
-        return pg, v
 
     def _build_edit_v2(self, layout, cur: str):
         self._edit_v2 = True
@@ -2769,7 +2602,6 @@ class GameDialog(_NAGODialog):
 
         # Name — same QTextEdit every caller already reads, restyled for the art.
         self._name_align = Qt.AlignmentFlag.AlignLeft
-        self._v2_take(self.name_input)
         self.name_input.setStyleSheet(
             "QTextEdit#dlgNameInput { font-size: 20px; font-weight: 700; color: #ffffff;"
             " background: transparent; border: none;"
@@ -2785,21 +2617,14 @@ class GameDialog(_NAGODialog):
         self._apply_name_align()
         self._banner.info_v.addWidget(self.name_input)
 
-        _srow = self._v2_take(self._stats_row)
-        _srow.layout().setSpacing(20)
-        for _sw in _srow.findChildren(QFrame, "statWidget"):
-            _sw.layout().setContentsMargins(0, 0, 0, 0)
-            _sw.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        _srow = self._build_playtime_stats()
         _srow.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         _bottom = QHBoxLayout()
         _bottom.setContentsMargins(0, 0, 0, 2)
         _bottom.setSpacing(12)
         _bottom.addWidget(_srow, 0, Qt.AlignmentFlag.AlignBottom)
         _bottom.addStretch(1)
-        # Rating — where the runner badge used to sit. Follows Settings ▸
-        # Show rating exactly like the library cards: off means "I don't use
-        # ratings", so there is no control at all. Staged like playtime: only
-        # Save Changes writes it; Cancel discards.
+        # Respect the library's Show rating setting. Stage edits until Save Changes.
         self._rating_staged = 0.0
         try:
             _rc = db_con()
@@ -2817,13 +2642,13 @@ class GameDialog(_NAGODialog):
             self._rating_staged = float(v)
             self._rating_dirty = True
         self._v2_stars.rating_changed.connect(_on_v2_rating)
-        self._v2_stars.setVisible(bool(self.config.get("show_rating", True)))
+        self._v2_stars.setVisible(bool(get_setting("show_rating", self.config)))
         _bottom.addWidget(self._v2_stars, 0, Qt.AlignmentFlag.AlignBottom)
         self._banner.info_v.addLayout(_bottom)
 
         # Top-left: runner badge (+ NW.js) | categories.
         _top = self._banner.top_h
-        _top.addWidget(self._v2_take(self._runner_badge_box), 0, Qt.AlignmentFlag.AlignVCenter)
+        _top.addWidget(self._runner_badge_box, 0, Qt.AlignmentFlag.AlignVCenter)
         _cats = []
         if self.game.get("id"):
             try:
@@ -2869,13 +2694,7 @@ class GameDialog(_NAGODialog):
         bh.setContentsMargins(20, 12, 20, 14)
         bh.setSpacing(12)
         nav, nv = _v2_segbar()
-        pane = QFrame()
-        pane.setObjectName("settingsSection")
-        pane.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        pv = QVBoxLayout(pane)
-        # settingsSection already pads 4 px, so this lands at 16 / 14.
-        pv.setContentsMargins(12, 10, 12, 10)
-        pv.setSpacing(0)
+        pane, pv = section_pane()
         self._v2_stack = QStackedWidget()
         pv.addWidget(self._v2_stack)
         bh.addWidget(nav, 0)
@@ -2885,44 +2704,11 @@ class GameDialog(_NAGODialog):
         self._v2_pages = {}
 
         def _add(key, icon, label, page):
-            item = _SegTab(icon, label)
-            item.clicked.connect(lambda _=False, k=key: self._v2_go(k))
-            nv.addWidget(item, 1)
-            # Each section scrolls on its own. At 784 px nothing needs to, but
-            # _lock_height clamps to short screens (768p laptops) and the
-            # pages have no squash room — without this the tallest one would
-            # overlap itself instead of scrolling.
-            sa = QScrollArea()
-            sa.setWidgetResizable(True)
-            sa.setFrameShape(QFrame.Shape.NoFrame)
-            sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            sa.setObjectName("v2Scroll")
-            page.setObjectName("v2Page")
-            # The page is ALWAYS exactly the viewport's width. Left to its
-            # minimum size hint, any one child that measures wider than the
-            # pane (long text in a label or combo, a bigger system font)
-            # widens the whole page, and the scroll area — horizontal bar off —
-            # silently clips every field on its right edge. Ignored + no
-            # layout-imposed minimum: width comes from the viewport only, and
-            # an oversized child elides/clips on its own instead of taking
-            # every input with it. Height still honours the content (vertical
-            # policy untouched), so the page scrolls rather than squashing.
-            page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            page.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-            # Viewport + page must not paint, or they show as a darker block
-            # inside the card (they default to the dialog background). Set
-            # BEFORE the page goes in: a stylesheet set on a parent re-polishes
-            # every child already under it, and the page holds the whole tab.
-            sa.setStyleSheet(
-                "QScrollArea#v2Scroll, QWidget#qt_scrollarea_viewport,"
-                " QWidget#v2Page { background: transparent; border: none; }")
-            sa.setWidget(page)
-            self._v2_stack.addWidget(sa)
-            self._v2_nav[key] = item
-            self._v2_pages[key] = sa
+            self._v2_nav[key], self._v2_pages[key] = add_section(
+                nv, self._v2_stack, icon, label, page, lambda: self._v2_go(key))
 
         # ── Game ────────────────────────────────────────────────────────────
-        pg, v = self._v2_page()
+        pg, v = section_page()
         self._install_dir_input.setCursorPosition(0)
         if is_steam:
             self.steam_hint.setVisible(False)
@@ -2946,9 +2732,9 @@ class GameDialog(_NAGODialog):
                 v.addWidget(self._v2_field("Wine prefix", self._prefix_dropdown_widget))
             self._use_nwjs_cb.setSwitch("Runs RPG Maker MV/MZ without Wine",
                                         label="NW.js runtime")
-            v.addWidget(self._v2_take(self._use_nwjs_cb))
-        v.addWidget(self._v2_take(self._store_hint_widget))
-        v.addWidget(self._v2_sep())
+            v.addWidget(self._use_nwjs_cb)
+        v.addWidget(self._store_hint_widget)
+        v.addWidget(section_divider())
         self.store_url_input.setPlaceholderText("Shown in the card's right-click menu")
         v.addWidget(self._v2_field("Store page", self.store_url_input))
         # Graphics API hint, pinned to the card's bottom-left corner the way
@@ -2969,14 +2755,14 @@ class GameDialog(_NAGODialog):
 
         # ── Proton (Proton/GOG games and tools) ─────────────────────────────
         if is_pg:
-            pg, v = self._v2_page()
-            v.addWidget(self._v2_take(self.proton_selector))
+            pg, v = section_page()
+            v.addWidget(self.proton_selector)
             self._v2_fixes_box = QWidget()
             fv = QVBoxLayout(self._v2_fixes_box)
             fv.setContentsMargins(0, 0, 0, 0)
             fv.setSpacing(12)
-            fv.addWidget(self._v2_sep())
-            fv.addWidget(self._v2_sub("Fixes"))
+            fv.addWidget(section_divider())
+            fv.addWidget(section_title("Fixes"))
             grid = QGridLayout()
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setHorizontalSpacing(12)
@@ -3002,7 +2788,7 @@ class GameDialog(_NAGODialog):
                 _cb.setSwitch(_ds, inverted=_inv, label=_lb)
                 # Top-aligned: labels stay on one line with their neighbours'
                 # even if a description is ever left empty.
-                grid.addWidget(self._v2_take(_cb), _i // 3, _i % 3, Qt.AlignmentFlag.AlignTop)
+                grid.addWidget(_cb, _i // 3, _i % 3, Qt.AlignmentFlag.AlignTop)
             fv.addLayout(grid)
             v.addWidget(self._v2_fixes_box)
             v.addStretch(1)
@@ -3010,7 +2796,7 @@ class GameDialog(_NAGODialog):
 
         # ── Display ─────────────────────────────────────────────────────────
         if not is_tool:
-            pg, v = self._v2_page()
+            pg, v = section_page()
             if is_steam:
                 self._hdr_cb.setSwitch("")
                 self._hdr_tooltip_base = tips.HDR_STEAM
@@ -3038,18 +2824,17 @@ class GameDialog(_NAGODialog):
                 # Top-aligned and not centred in its box, so its toggle lines
                 # up with MangoHud's (whose label has a second line under it).
                 self._hdr_cb.sw_centred = False
-                _grid.addWidget(self._v2_take(self._hdr_cb), 0, 0, Qt.AlignmentFlag.AlignTop)
+                _grid.addWidget(self._hdr_cb, 0, 0, Qt.AlignmentFlag.AlignTop)
                 _grid.addWidget(self._v2_row(self._st_mangohud, self._st_fps_combo), 0, 1)
                 # Narrower than the page's dropdown column: the caps are short
                 # ("No FPS cap", "144"), and MangoHud's line needs the room.
                 self._st_fps_combo.setFixedWidth(150)
-                _grid.addWidget(self._v2_take(self._st_gamescope), 1, 0, Qt.AlignmentFlag.AlignVCenter)
+                _grid.addWidget(self._st_gamescope, 1, 0, Qt.AlignmentFlag.AlignVCenter)
                 _gs = QWidget()
                 _gsh = QHBoxLayout(_gs)
                 _gsh.setContentsMargins(0, 0, 0, 0)
                 _gsh.setSpacing(8)
                 for _e, _sep in ((self._st_gs_w, "×"), (self._st_gs_h, "@"), (self._st_gs_r, None)):
-                    self._v2_take(_e)
                     _e.setFixedHeight(32)
                     _e.setMinimumWidth(56)
                     _e.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -3090,12 +2875,12 @@ class GameDialog(_NAGODialog):
                 if is_pg:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
-                v.addWidget(self._v2_sep())     # MangoHud + its cap read as their own row
+                v.addWidget(section_divider())     # MangoHud + its cap read as their own row
                 v.addWidget(self._v2_row(self._mangohud_cb, self._fps_limit_combo))
-            v.addWidget(self._v2_sep())
+            v.addWidget(section_divider())
             _uh = QHBoxLayout()
             _uh.setContentsMargins(0, 0, 0, 0)
-            _uh.addWidget(self._v2_sub("OptiScaler" if is_pg else "Upscaling"))
+            _uh.addWidget(section_title("OptiScaler" if is_pg else "Upscaling"))
             _uh.addStretch(1)
             v.addLayout(_uh)
             if is_steam:
@@ -3114,7 +2899,7 @@ class GameDialog(_NAGODialog):
                 _uoh = QHBoxLayout(_uo)
                 _uoh.setContentsMargins(0, 0, 0, 0)
                 _uoh.setSpacing(28)
-                _uoh.addWidget(self._v2_take(self._st_fsr4_sw), 0, Qt.AlignmentFlag.AlignTop)
+                _uoh.addWidget(self._st_fsr4_sw, 0, Qt.AlignmentFlag.AlignTop)
                 _uoh.addWidget(self._v2_row(self._st_opti_sw, self._st_opti_combo), 1)
                 self._st_opti_combo.setFixedWidth(150)
                 v.addWidget(_uo)
@@ -3136,13 +2921,13 @@ class GameDialog(_NAGODialog):
                     _prh = QHBoxLayout(_prow)
                     _prh.setContentsMargins(0, 0, 0, 0)
                     _prh.setSpacing(8)
-                    _prh.addWidget(self._v2_take(self._opti_patcher_cb), 1,
+                    _prh.addWidget(self._opti_patcher_cb, 1,
                                    Qt.AlignmentFlag.AlignVCenter)
                     for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
                         _b.setFixedWidth(self._V2_PAIR_BTN_W)
-                        _prh.addWidget(self._v2_take(_b), 0, Qt.AlignmentFlag.AlignVCenter)
+                        _prh.addWidget(_b, 0, Qt.AlignmentFlag.AlignVCenter)
                     v.addWidget(_prow)
-                    v.addWidget(self._v2_take(self._opti_warn_lbl))
+                    v.addWidget(self._opti_warn_lbl)
                 # Works on Wayland sessions too: the launch path forces the game
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the
                 # upscaler can capture it. "X11 only" read as "not on Wayland".
@@ -3170,7 +2955,7 @@ class GameDialog(_NAGODialog):
                 # In-game upscaling (FSR4 / OptiScaler) vs window upscaling
                 # (rt-upscaler) — different kinds of tool, so a rule between.
                 if is_pg:
-                    v.addWidget(self._v2_sep())
+                    v.addWidget(section_divider())
                 # rt-upscaler block. Left column: the switch, and under it the
                 # model dropdown stretched to the switch's own width (switch +
                 # "AI window upscaling via XWayland"); the layout measures that at
@@ -3182,7 +2967,6 @@ class GameDialog(_NAGODialog):
                 _W = self._V2_COMBO_W
                 _cw = (_W - 6) // 2
                 for _i, _e in enumerate(self._upscale_crop_edits):
-                    self._v2_take(_e)
                     _e.setMinimumWidth(0)
                     _e.setFixedSize(_cw if _i % 2 == 0 else _W - 6 - _cw, 34)
 
@@ -3203,14 +2987,9 @@ class GameDialog(_NAGODialog):
                 _lv = QVBoxLayout(_lcol)
                 _lv.setContentsMargins(0, 0, 0, 0)
                 _lv.setSpacing(18)
-                # The switch sits in a row as tall as a crop box (34), so the
-                # dropdown under it lines up with left/right. The column is at
-                # least the crop column's width: it used to borrow its width
-                # and height from the switch's second text line, and with
-                # that line gone the boxes overlapped and the dropdown shrank.
+                # Match the crop column width so the dropdown lines up with its fields.
                 _lv.addWidget(self._v2_solo(self._upscale_cb))
                 _lcol.setMinimumWidth(_W)
-                self._v2_take(self._upscale_model_combo)
                 self._upscale_model_combo.setMinimumWidth(0)
                 self._upscale_model_combo.setMaximumWidth(16777215)
                 self._upscale_model_combo.setFixedHeight(34)
@@ -3260,14 +3039,14 @@ class GameDialog(_NAGODialog):
             _tl.setContentsMargins(0, 0, 0, 0)
             _tl.setSpacing(0)
             _tl.addStretch(1)
-            _tl.addWidget(self._v2_take(self._fsr_detect_lbl))
+            _tl.addWidget(self._fsr_detect_lbl)
             v.addWidget(_tail, 1)
             _add("display", "monitor", "Display", pg)
 
         # ── Launch ──────────────────────────────────────────────────────────
-        pg, v = self._v2_page()
+        pg, v = section_page()
         if is_steam:
-            v.addWidget(self._v2_sub("Fixes"))
+            v.addWidget(section_title("Fixes"))
             self._st_ntsync_sw = NAGOCheckBox()
             self._st_ntsync_sw.setSwitch("Kernel sync, fastest", label="ntsync")
             # on = let Proton decide (auto); off = force it off. A saved "on"
@@ -3300,9 +3079,9 @@ class GameDialog(_NAGODialog):
             for _cb, _lb, _ds, _inv, _r, _cl in _sfix:
                 if _lb is not None:
                     _cb.setSwitch(_ds, inverted=_inv, label=_lb)
-                grid.addWidget(self._v2_take(_cb), _r, _cl, Qt.AlignmentFlag.AlignTop)
+                grid.addWidget(_cb, _r, _cl, Qt.AlignmentFlag.AlignTop)
             v.addLayout(grid)
-            v.addWidget(self._v2_sep())
+            v.addWidget(section_divider())
             _st_env_at = v.count()
             # Steam: NAGO knows only the install folder — look where an .exe is
             # (game_bin_folders).
@@ -3380,10 +3159,10 @@ class GameDialog(_NAGODialog):
             # the text fields stay together at the top.
             v.addStretch(1)
             if cur == "gog" and not is_tool:
-                v.addWidget(self._v2_sep())
+                v.addWidget(section_divider())
                 self.use_comet_chk.setSwitch("Achievements, friends, invites",
                                              label="GOG online (comet)")
-                v.addWidget(self._v2_take(self.use_comet_chk))
+                v.addWidget(self.use_comet_chk)
             # Per-game shader cache (_game_shader_cache_dir): size + Clear.
             # Here rather than on Proton: native games have one too and no
             # Proton tab. Edit only, games only — Steam keeps its own, tools
@@ -3391,7 +3170,7 @@ class GameDialog(_NAGODialog):
             # Only while the Settings switch is on — off, there's no
             # per-game folder to size or clear.
             if self.game.get("id") and not is_tool and _per_game_shader_cache_on():
-                v.addWidget(self._v2_sep())
+                v.addWidget(section_divider())
                 v.addWidget(self._v2_field("Shader cache", self._build_shader_cache_row()))
         if is_steam:
             v.addStretch(1)
@@ -3401,8 +3180,8 @@ class GameDialog(_NAGODialog):
         # Tools have no saves (ludusavi matches GAME titles) — the card is
         # built hidden for them, so no section either.
         if getattr(self, "_bk_card_frame", None) is not None and not is_tool:
-            pg, v = self._v2_page()
-            _bf = self._v2_take(self._bk_card_frame)
+            pg, v = section_page()
+            _bf = self._bk_card_frame
             _bf.setObjectName("bkFlat")
             _bf.setStyleSheet("QFrame#bkFlat { background: transparent; border: none; }")
             _bf.layout().setContentsMargins(0, 0, 0, 0)
@@ -3427,7 +3206,6 @@ class GameDialog(_NAGODialog):
             _sl = QLabel("STEAM")
             _sl.setObjectName("sectionLabel")
             _sh.addWidget(_sl, 0, Qt.AlignmentFlag.AlignVCenter)
-            self._v2_take(self._st_output)
             self._st_output.setMinimumHeight(0)
             # Exactly six whole lines of its real font; anything longer
             # scrolls a line at a time, so a half-cut line never shows
@@ -3438,7 +3216,6 @@ class GameDialog(_NAGODialog):
             self._st_output.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
             self._st_output.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             _sh.addWidget(self._st_output, 1)
-            self._v2_take(self._st_copy_btn)
             self._st_copy_btn.setIcon(QIcon())
             self._st_copy_btn.setText("Copy")
             self._st_copy_btn.setObjectName("primary")
@@ -3655,7 +3432,7 @@ class GameDialog(_NAGODialog):
         """First Edit of a game with no hero: fetch one quietly, if a
         SteamGridDB key is set. Once per game per session; "-" in hero_path
         means the user removed it on purpose and is never refilled."""
-        key = self.config.get("sgdb_key", "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key", self.config))
         gid = self.game.get("id")
         hp = self.game.get("hero_path") or ""
         if not key or not gid or hp == "-" or (hp and Path(hp).exists()):
@@ -3678,7 +3455,7 @@ class GameDialog(_NAGODialog):
 
     def _open_hero_picker(self):
         from .art_dialogs import CoverPickerDialog  # late import: art_dialogs imports this module
-        key = self.config.get("sgdb_key", "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key", self.config))
         name = self.name_input.toPlainText().strip() or self.game.get("name", "")
         dlg = CoverPickerDialog(key, name, self, kind="hero")
         _url, _local, _clr = [None], [None], [False]
@@ -3695,7 +3472,7 @@ class GameDialog(_NAGODialog):
         pending until the dialog is saved."""
         if not sel:
             return
-        key = self.config.get("sgdb_key", "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key", self.config))
         _clr = [sel[0] == "clear"]
         _local = [sel[1] if sel[0] == "local" else None]
         _url = [sel[1] if sel[0] == "url" else None]
@@ -3742,7 +3519,7 @@ class GameDialog(_NAGODialog):
 
     def _open_icon_picker(self):
         from .art_dialogs import CoverPickerDialog  # late import: art_dialogs imports this module
-        key = self.config.get("sgdb_key", "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key", self.config))
         name = self.name_input.toPlainText().strip() or (self.game or {}).get("name", "")
         dlg = CoverPickerDialog(key, name, self, kind="icon")
         _url, _local, _clr = [None], [None], [False]
@@ -3757,7 +3534,7 @@ class GameDialog(_NAGODialog):
     def _apply_icon_choice(self, sel, name: str):
         if not sel:
             return
-        key = self.config.get("sgdb_key", "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key", self.config))
         _clr = [sel[0] == "clear"]
         _local = [sel[1] if sel[0] == "local" else None]
         _url = [sel[1] if sel[0] == "url" else None]
@@ -3936,11 +3713,6 @@ class GameDialog(_NAGODialog):
             d = str(Path(_exe).parent) if _exe and "/" in _exe else ""
         if d and Path(d).is_dir():
             subprocess.Popen(["xdg-open", d])
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, '_stack'):
-            self._switch_tab(self._stack.currentIndex())
 
     def _section_label(self, text: str) -> QLabel:
         lbl = QLabel(text)
@@ -4279,10 +4051,7 @@ class GameDialog(_NAGODialog):
         self._bk_list_stack.addWidget(_WholeRowsBox(self._bk_list, _SaveListDelegate.ROW_H))
         self._bk_list_stack.addWidget(self._bk_list_msg)
         self._bk_list_stack.setCurrentWidget(self._bk_list_msg)
-        # At least two whole rows. It used to be 120 px, which on a Steam
-        # game (the launch-options box below eats the dialog's height) made
-        # the page taller than its room, so the whole tab scrolled. The list
-        # still takes all the room there is; past that it scrolls itself.
+        # Reserve two rows and scroll inside the list so Steam launch options still fit.
         self._bk_list_stack.setMinimumHeight(2 * _SaveListDelegate.ROW_H + 2)
         v.addWidget(self._bk_list_stack, 1)
         self._bk_list_key = None        # key of what the list shows now
@@ -4293,7 +4062,7 @@ class GameDialog(_NAGODialog):
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
         )
-        self._park_lay.addWidget(frame)
+        frame.setParent(self._park)
         # Tools have no save games — ludusavi looks entries up by name in its
         # GAME manifest, so this card cannot function for a tool. Built-but-
         # hidden (not skipped): the save path reads these widgets.
@@ -4572,12 +4341,15 @@ class GameDialog(_NAGODialog):
         return (self._bk_use_ludusavi_cb.isChecked()
                 if hasattr(self, "_bk_use_ludusavi_cb") else True)
 
-    def _bk_sync_slot(self):
+    def _bk_sync_slot(self, installed=None):
         """The slot right of Ludusavi / Custom paths, and the Back up on exit
         gate: on only with a confirmed match (Ludusavi) or with save paths set
         (Custom paths)."""
         lud = self._bk_lud_mode()
         title, confirmed = self._bk_match_state()
+        if installed is None:
+            installed = bool(find_ludusavi())
+        has_paths = not lud and bool(self._load_custom_paths())
         for w in (self._bk_match_box, self._bk_confirm_btn):
             w.setVisible(lud)
         self._bk_paths_spacer.setVisible(not lud)
@@ -4595,23 +4367,20 @@ class GameDialog(_NAGODialog):
             else:
                 box.set_items("", self._bk_suggestions(), "No match yet, pick a game",
                               tips.BK_MATCH_BOX)
-            self._bk_match_box.setEnabled(not self._bk_matching and bool(find_ludusavi())
+            self._bk_match_box.setEnabled(not self._bk_matching and installed
                                           and bool(self.game.get("id")))
             self._bk_confirm_btn.setVisible(bool(title) and not self._bk_matching)
             self._bk_confirm_btn.set_confirmed(confirmed)
-            gate = bool(title) and confirmed
-            gate_tip = tips.BK_AUTO if gate else tips.BK_AUTO_NEEDS_MATCH
         else:
-            has_paths = bool(self._load_custom_paths())
             self._bk_edit_paths_btn.setEnabled(True)
             self._bk_edit_paths_btn.setToolTip(tips.BK_PATHS_EDIT if has_paths else tips.BK_PATHS_SET)
-            gate = has_paths
-            gate_tip = tips.BK_AUTO if gate else tips.BK_AUTO_NEEDS_PATHS
         if hasattr(self, "_bk_auto_cb"):
-            # Gated only for turning it ON: one already on (set before the
-            # rewrite, or the match was changed since) can always go off.
-            self._bk_auto_cb.setEnabled(gate or self._bk_auto_cb.isChecked())
-            self._bk_auto_cb.setToolTip(gate_tip)
+            enabled = game_settings.auto_backup_available(
+                ludusavi=lud, installed=installed, title=title, confirmed=confirmed,
+                has_paths=has_paths, checked=self._bk_auto_cb.isChecked())
+            self._bk_auto_cb.setEnabled(enabled)
+            self._bk_auto_cb.setToolTip(tips.BK_AUTO if enabled else
+                                        tips.BK_AUTO_NEEDS_MATCH if lud else tips.BK_AUTO_NEEDS_PATHS)
 
     def _bk_kick_versions(self, title: str):
         """List this title's backups once (cached until a backup / restore /
@@ -4641,7 +4410,7 @@ class GameDialog(_NAGODialog):
             self._bk_list_load()
         installed = bool(find_ludusavi())
         lud = self._bk_lud_mode()
-        self._bk_sync_slot()
+        self._bk_sync_slot(installed)
         try:
             _raw = raw_source(self.game)
             raw_ok = _raw.is_dir() and any(_raw.iterdir())
@@ -4658,8 +4427,6 @@ class GameDialog(_NAGODialog):
             self._bk_state_stack.setCurrentWidget(self._bk_status)
             self._bk_backup_btn.setEnabled(False)
             self._bk_restore_btn.setEnabled(raw_ok)
-            if hasattr(self, "_bk_auto_cb"):
-                self._bk_auto_cb.setEnabled(False)
             return
         self._bk_lud_pill.hide()
         self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
@@ -4824,10 +4591,7 @@ class GameDialog(_NAGODialog):
         # The flash lands in the manual tile, so the row must be back from
         # whatever _bk_show_status did before the result can be seen.
         self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
-        # Remembered so _refresh_backup_card can re-assert the message: the
-        # async count worker fires a refresh a second or two after every
-        # backup, which used to overwrite the result while the timer still had
-        # seconds to run.
+        # Preserve the result while the asynchronous backup count refreshes.
         self._bk_flash_text = text
         self._bk_flash_col  = col
         self._bk_manual_lbl.setText(text)
@@ -5256,7 +5020,7 @@ class GameDialog(_NAGODialog):
         """Game art window: cover, hero and icon together. Nothing is written
         until this dialog is saved — picks become pending like before."""
         from .art_dialogs import _art_src_of, ArtPickerDialog  # late import: art_dialogs imports this module
-        key = self.config.get("sgdb_key", "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key", self.config))
         name = self.name_input.toPlainText().strip() or (self.game or {}).get("name", "")
         g = self.game or {}
         pc = self._pending_cover_path
@@ -5331,7 +5095,7 @@ class GameDialog(_NAGODialog):
         name = self.game.get("name") or self.name_input.toPlainText().strip() or "game"
         # Detach any previous worker (parks it if still running) before starting a new one.
         self._teardown_cover_worker()
-        self._dw = SGDBWorker(self.config.get("sgdb_key", ""))
+        self._dw = SGDBWorker(get_setting("sgdb_key", self.config))
         self._dw.cover_downloaded.connect(self._on_cover_downloaded)
         self._dw.error.connect(lambda e: NAGOMessageBox.warning(self, "Cover error", e))
         self._dw.finished.connect(self._dw.deleteLater)
@@ -5379,138 +5143,52 @@ class GameDialog(_NAGODialog):
         """Re-render the banner after a cover change."""
         self._v2_refresh_banner()
 
-    def _upscale_crop_value(self) -> str:
-        """The four crop fields as the stored "top,bottom,left,right" text;
-        "" when every side is 0 or empty."""
-        vals = []
-        for _e in self._upscale_crop_edits:
-            try:
-                vals.append(max(0, int(_e.text().strip() or 0)))
-            except ValueError:
-                vals.append(0)
-        return ",".join(str(v) for v in vals) if any(vals) else ""
+    def _on_gamescope_toggled(self, on):
+        self._display_prefs.gamescope = on
+        self._sync_upscale_conflicts()
+
+    def _on_upscale_toggled(self, on):
+        self._display_prefs.upscale = on
+        # A tool may have been installed while the dialog was open.
+        self._gamescope_installed = bool(shutil.which("gamescope"))
+        self._sync_upscale_conflicts()
 
     def _sync_upscale_conflicts(self):
-        """Keep Wayland and HDR checkboxes consistent with the runner and AI upscaling.
+        wine = self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL
+        state = self._display_prefs.resolve(
+            self.type_combo.currentData(), gamescope_installed=self._gamescope_installed,
+            upscale_installed=self._upscale_installed, system_wine=wine)
+        # Rendering a constraint must never feed back into the stored preference.
+        for control, checked in ((self._use_wayland_cb, state.wayland),
+                                 (self._hdr_cb, state.hdr),
+                                 (self._gamescope_cb, state.gamescope)):
+            previous = control.blockSignals(True)
+            try:
+                control.setChecked(checked)
+            finally:
+                control.blockSignals(previous)
 
-        When AI upscaling is on, the upscaler forces XWayland (PROTON_ENABLE_WAYLAND=0),
-        so neither Wayland nor HDR can be active. Both checkboxes are forced off and
-        disabled. The user's HDR preference is stashed and restored when upscaling is
-        switched off, same as the existing Wayland stash."""
-        kind  = self.type_combo.currentData()
-        is_pg = kind in ("proton", "gog")
-        upscaling = bool(getattr(self, "_upscale_cb", None) and self._upscale_cb.isChecked())
-        cb = self._use_wayland_cb
-        if is_pg and upscaling:
-            # Wayland checkbox — force off, disabled
-            cb.blockSignals(True)
-            cb.setChecked(False)
-            cb.blockSignals(False)
-            cb.setEnabled(False)
-            cb.setToolTip(
-                tips.WAYLAND_UPSCALER
-            )
-            # HDR checkbox — force off, disabled (HDR requires Wayland)
-            if hasattr(self, "_hdr_cb"):
-                if not hasattr(self, "_hdr_user_pref"):
-                    self._hdr_user_pref = self._hdr_cb.isChecked()
-                self._hdr_cb.blockSignals(True)
-                self._hdr_cb.setChecked(False)
-                self._hdr_cb.blockSignals(False)
-                self._hdr_cb.setEnabled(False)
-                self._hdr_cb.setToolTip(
-                    tips.HDR_UPSCALER
-                )
-            # Gamescope checkbox — force off, disabled (gamescope owns compositor, conflicts with upscaler)
-            if hasattr(self, "_gamescope_cb"):
-                if not hasattr(self, "_gamescope_user_pref"):
-                    self._gamescope_user_pref = self._gamescope_cb.isChecked()
-                self._gamescope_cb.blockSignals(True)
-                self._gamescope_cb.setChecked(False)
-                self._gamescope_cb.blockSignals(False)
-                self._gamescope_cb.setEnabled(False)
-                # Pick the more useful tooltip: if the binary is missing,
-                # that's the fundamental blocker the user needs to know about.
-                # "Disabled while AI upscaling is on" only tells half the story.
-                if not shutil.which("gamescope"):
-                    self._gamescope_cb.setToolTip(
-                        tips.GAMESCOPE_MISSING
-                    )
-                else:
-                    self._gamescope_cb.setToolTip(
-                        tips.GAMESCOPE_UPSCALER
-                    )
-        else:
-            cb.setEnabled(is_pg)
-            cb.setToolTip(tips.WAYLAND)
-            if is_pg:
-                cb.blockSignals(True)
-                cb.setChecked(bool(self._wayland_user_pref))
-                cb.blockSignals(False)
-            # Restore HDR checkbox — only if we previously disabled it
-            if hasattr(self, "_hdr_cb") and hasattr(self, "_hdr_user_pref"):
-                self._hdr_cb.setEnabled(True)
-                self._hdr_cb.blockSignals(True)
-                self._hdr_cb.setChecked(bool(self._hdr_user_pref))
-                self._hdr_cb.blockSignals(False)
-                self._hdr_cb.setToolTip(self._hdr_tooltip_base)
-                del self._hdr_user_pref
-            # Restore gamescope checkbox — but only re-enable it if gamescope is
-            # actually installed. The init-time disable-when-missing logic would
-            # otherwise be clobbered here every time the user toggles upscale off.
-            if hasattr(self, "_gamescope_cb") and hasattr(self, "_gamescope_user_pref"):
-                _gs_installed = bool(shutil.which("gamescope"))
-                self._gamescope_cb.blockSignals(True)
-                # Stashed pref can only be honoured if the binary is on PATH;
-                # otherwise force off (matches the init-time disabled state).
-                self._gamescope_cb.setChecked(bool(self._gamescope_user_pref) if _gs_installed else False)
-                self._gamescope_cb.blockSignals(False)
-                self._gamescope_cb.setEnabled(_gs_installed)
-                if _gs_installed:
-                    self._gamescope_cb.setToolTip(
-                        tips.GAMESCOPE
-                    )
-                else:
-                    self._gamescope_cb.setToolTip(
-                        tips.GAMESCOPE_MISSING
-                    )
-                del self._gamescope_user_pref
-
-            # Evaluate the restored choices: both switches were forced
-            # off while upscaling was active, with their signals blocked.
-            # HDR requires PROTON_ENABLE_WAYLAND=1 — force wayland ON and
-            # disable the checkbox so the user can't accidentally uncheck it.
-            # Exception: when gamescope is also on, gamescope owns the HDR
-            # pipeline (DXVK_HDR=1 only) and PROTON_ENABLE_WAYLAND is not
-            # injected, so no Wayland forcing is needed.
-            _hdr_on = bool(getattr(self, "_hdr_cb",      None) and self._hdr_cb.isChecked())
-            _gs_on  = bool(getattr(self, "_gamescope_cb", None) and self._gamescope_cb.isChecked())
-            if is_pg and _hdr_on and not _gs_on:
-                cb.blockSignals(True)
-                cb.setChecked(True)
-                cb.blockSignals(False)
-                cb.setEnabled(False)
-                cb.setToolTip(
-                    tips.WAYLAND_FORCED_BY_HDR
-                )
+        blocked = state.blocked_by_upscale
+        for control, tooltip in self._wine_gated_toggles:
+            control.setEnabled(state.proton_options_enabled)
+            control.setToolTip(tips.WINE_ONLY_PROTON if wine else tooltip)
+        self._use_wayland_cb.setEnabled(state.wayland_enabled)
+        self._use_wayland_cb.setToolTip(
+            tips.WAYLAND_UPSCALER if blocked else
+            tips.WAYLAND_FORCED_BY_HDR if state.requires_wayland else tips.WAYLAND)
+        self._gamescope_cb.setEnabled(state.gamescope_enabled)
+        self._gamescope_cb.setToolTip(
+            tips.GAMESCOPE_MISSING if not self._gamescope_installed else
+            tips.GAMESCOPE_UPSCALER if blocked else tips.GAMESCOPE)
+        self._hdr_cb.setEnabled(state.hdr_enabled)
+        hdr_tip = self._hdr_tooltip_base
+        if getattr(self, "_hdr_detected", ""):
+            hdr_tip += "\n\n" + self._hdr_detected
+        self._hdr_cb.setToolTip(tips.WINE_ONLY_PROTON if wine else
+                                tips.HDR_UPSCALER if blocked else hdr_tip)
 
     # ── Steam Launch Options generator ────────────────────────────────────
-    # Three small methods, all inert with respect to launching: they read and
-    # write widgets and one JSON column, and nothing else in NAGO consults
-    # them. See the card's construction in _build() for the inclusion rule and
-    # the list of variables deliberately left out.
-
     _STEAM_OPTS_COPY_TIP = tips.ST_COPY
-
-    _STEAM_OPTS_DEFAULTS = {
-        "no_esync": 0, "no_fsync": 0, "ntsync": "",
-        "wow64": 0, "jp_locale": 0,
-        "mangohud": 0, "fps_limit": 0,
-        "gamescope": 0, "gs_w": "", "gs_h": "", "gs_r": "", "gs_probed": "",
-        "hdr": 0,
-        "fsr4_ver": "", "opti_dll": "",
-        "env": "", "args": "",
-    }
 
     def _load_steam_opts_state(self, raw: str):
         """Restore the generator's controls from the stored JSON blob.
@@ -5519,35 +5197,13 @@ class GameDialog(_NAGODialog):
         widgets at their constructed defaults rather than raising inside
         _build(). A half-restored generator is a cosmetic problem; an
         exception here would take the whole Edit dialog down."""
-        try:
-            data = json.loads(raw) if raw else {}
-            if not isinstance(data, dict):
-                data = {}
-        except Exception:
-            data = {}
-        # Distinguishes "never saved" from "saved, with these values" so the
-        # lazy resolution prefill can leave a saved entry alone.
-        self._st_opts_had_saved = bool(data)
-        d = {**self._STEAM_OPTS_DEFAULTS, **data}
-
-        # ntsync was briefly a "No NTsync" checkbox (06-09 07:40 - 18:15) and is
-        # a dropdown again. Fold the checkbox state back onto the dropdown.
-        if "ntsync" not in data and data.get("no_ntsync"):
-            d["ntsync"] = "off"
-        # wined3d was dropped from this card on 06-09: PROTON_USE_WINED3D is a
-        # rare enough need that the Env field covers it. A blob still carrying
-        # the key is simply ignored — the emitter no longer reads it.
-
+        d, self._st_opts_had_saved = steam_options.load_options(raw)
         for _w, _k in ((self._st_no_esync, "no_esync"), (self._st_no_fsync, "no_fsync"),
                        (self._st_wow64, "wow64"), (self._st_legacy_dx, "legacy_dx"),
                        (self._st_jp_locale, "jp_locale"), (self._st_mangohud, "mangohud"),
                        (self._st_gamescope, "gamescope"), (self._st_hdr, "hdr")):
             _w.setChecked(bool(d.get(_k, 0)))
 
-        # A version saved before the list was dropped (4.1.0, 4.0.2…) means
-        # "on" — load it as Auto, or the switch would silently read Off.
-        if d.get("fsr4_ver"):
-            d["fsr4_ver"] = "1"
         for _c, _k in ((self._st_ntsync_combo, "ntsync"),
                        (self._st_fsr4_combo, "fsr4_ver"),
                        (self._st_opti_combo, "opti_dll")):
@@ -5637,40 +5293,11 @@ class GameDialog(_NAGODialog):
         }
 
     def _st_split_pasted_line(self, src):
-        """A launch line containing %command% in the Env or Game arguments
-        field (pasted from a guide, or from Steam itself) is sorted into the
-        fields where it belongs, and %command% is removed — NAGO places the
-        one real %command% itself.
-
-        Before %command%: env vars (and wrappers such as gamemoderun) → Env.
-          Leading -/+ tokens there are game arguments typed in the wrong
-          spot → Game arguments.
-        After %command%: game arguments → Game arguments, ahead of what the
-          field already held.
-        Quoted values stay whole. Runs only when %command% is in the text, so
-        ordinary typing is never touched."""
-        text = src.text()
-        if not re.search(r"(?i)%command%", text):
+        fields = steam_options.split_paste(
+            self._st_env_input.text(), self._st_args_input.text(), in_env=src is self._st_env_input)
+        if fields is None:
             return
-        _tok = lambda t: re.findall(r"""(?:[^\s"']+|"[^"]*"|'[^']*')+""", t)
-        before, _, after = re.split(r"(?i)(%command%)", text, maxsplit=1)
-        after = re.sub(r"(?i)%command%", " ", after)
-        env_part, arg_part = [], []
-        _prefix = False
-        for t in _tok(before):
-            if not _prefix and t[:1] in "-+":
-                arg_part.append(t)
-                continue
-            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", t):
-                _prefix = True
-            env_part.append(t)
-        arg_part += _tok(after)
-        if src is self._st_env_input:
-            new_env = " ".join(env_part)
-            new_args = " ".join(arg_part + _tok(self._st_args_input.text()))
-        else:
-            new_env = " ".join(_tok(self._st_env_input.text()) + env_part)
-            new_args = " ".join(arg_part)
+        new_env, new_args = fields
         for w, v in ((self._st_env_input, new_env), (self._st_args_input, new_args)):
             if w.text() != v:
                 w.blockSignals(True)
@@ -5679,213 +5306,8 @@ class GameDialog(_NAGODialog):
         self._rebuild_steam_opts()
 
     def _rebuild_steam_opts(self, *_):
-        """Compose the one-line launch-options string from the controls.
-
-        Emission order is fixed so the string doesn't reshuffle between opens:
-        generated vars (stable order) -> user's extra env -> wrapper ->
-        %command% -> game args. Only ticked options emit; nothing writes an
-        explicit "=0", because Steam's launch options start from a clean slate
-        rather than overriding an inherited value, so a zero would be noise.
-
-        MANGOHUD_CONFIG is the one exception to "user env is passed through
-        verbatim". It is lifted out of the Env field and merged, because
-        emitting it twice would let the user's copy win by rightmost-assignment
-        and silently drop both the FPS cap and read_cfg — and a MANGOHUD_CONFIG
-        without read_cfg first makes MangoHud discard the user's config file
-        entirely and fall back to its compiled-in defaults."""
-        env: "list[str]" = []
-
-        # Lift MANGOHUD_CONFIG out of the free-text env field so it can be
-        # merged below instead of duplicated. Everything else in that field is
-        # left byte-for-byte alone. Plain whitespace split, not shlex: rejoining
-        # a shlex-split string would have to re-quote, and quotes in Steam's
-        # launch-options field are exactly what we avoid emitting elsewhere.
-        _extra = self._st_env_input.text().strip()
-        _user_mh_cfg = ""
-        if _extra and "MANGOHUD_CONFIG=" in _extra.upper():
-            _kept = []
-            for _tok in _extra.split():
-                if _tok.upper().startswith("MANGOHUD_CONFIG="):
-                    _user_mh_cfg = _tok.split("=", 1)[1].strip("\"'")
-                else:
-                    _kept.append(_tok)
-            _extra = " ".join(_kept)
-
-        # Game arguments typed into the Env field (guides often give one line
-        # like `VAR=1 -BattlEye -foo=bar %command%`) would land BEFORE
-        # %command%, where the shell runs "-BattlEye" as the program and the
-        # game never starts. Leading -/+ tokens move to after %command%, ahead
-        # of the Game arguments field. Only while the field is still a list of
-        # VAR=value pairs: from the first bare word on (gamemoderun, gamescope
-        # -f --, …) it's a command prefix and stays exactly as typed. The split
-        # keeps quoted values whole ("$HOME/…/Proton BattlEye Runtime/").
-        _env_args = []
-        if _extra:
-            _kept = []
-            _prefix = False
-            for _tok in re.findall(r"""(?:[^\s"']+|"[^"]*"|'[^']*')+""", _extra):
-                if not _prefix and _tok[:1] in "-+":
-                    _env_args.append(_tok)
-                    continue
-                if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", _tok):
-                    _prefix = True
-                _kept.append(_tok)
-            _extra = " ".join(_kept)
-
-        def _mh_cfg(existing: str, fps: int) -> str:
-            """MANGOHUD_CONFIG with read_cfg guaranteed first.
-
-            merge_mangohud_fps_limit already front-loads read_cfg, but it
-            returns `existing` untouched when fps is 0 — correct at the launch
-            path, where a 0 means NAGO isn't touching MANGOHUD_CONFIG at all.
-            Here NAGO is the one emitting the variable either way, so the
-            guarantee has to hold with no FPS limit set too."""
-            # Steam knows the game's exe, NAGO doesn't here — the global
-            # MangoHud.conf is the file to take the cycle list from.
-            _cyc = mangohud_fps_cycle()[0]
-            if not fps:
-                # "No FPS cap": start unlimited even if MangoHud.conf's list
-                # starts at a cap (mangohud_uncapped_config).
-                existing = mangohud_uncapped_config(existing or "", _cyc)
-            merged = merge_mangohud_fps_limit(
-                existing or "", fps, nago_fps_cycle(_cyc))
-            terms = [t.strip() for t in merged.split(",") if t.strip()]
-            terms = [t for t in terms if t.lower() != "read_cfg"]
-            return ",".join(["read_cfg"] + terms) if terms or existing else ""
-
-        if self._st_no_esync.isChecked():
-            env.append("PROTON_NO_ESYNC=1")
-        if self._st_no_fsync.isChecked():
-            env.append("PROTON_NO_FSYNC=1")
-        _nt = self._st_ntsync_combo.currentData() or ""
-        if _nt == "on":
-            env.append("PROTON_USE_NTSYNC=1")
-        elif _nt == "off":
-            env.append("PROTON_NO_NTSYNC=1")
-            env.append("PROTON_USE_NTSYNC=0")
-        if self._st_wow64.isChecked():
-            env.append("PROTON_USE_WOW64=1")
-        if self._st_legacy_dx.isChecked():
-            env.extend(f"{k}={v}" for k, v in _LEGACY_DX_ENV.items())
-        if self._st_jp_locale.isChecked():
-            # HOST_LC_ALL first: current Proton starts Wine with LC_ALL=C and
-            # ignores a bare LANG from launch options, so LANG alone is a
-            # no-op. LANG rides along for the non-Wine side of the container.
-            env.append("HOST_LC_ALL=ja_JP.UTF-8")
-            env.append("LANG=ja_JP.UTF-8")
-        _gs_on = self._st_gamescope.isChecked()
-        _mh_wrap = False
-        _fps = int(self._st_fps_combo.currentData() or 0)
-        # Switch off with a cap: MangoHud hidden, for the cap only (same as
-        # NAGO's own launches) — not if the Env box says MANGOHUD=0.
-        _mh_hidden = (not self._st_mangohud.isChecked() and _fps > 0
-                      and not re.search(r"(?:^|\s)MANGOHUD=0(?:\s|$)", _extra))
-        if self._st_mangohud.isChecked() or _mh_hidden:
-            # With Gamescope: `gamescope … -- mangohud %command%`, the same
-            # order NAGO's own launches use. MANGOHUD=1 in front of gamescope
-            # would put the HUD on gamescope's own surface instead.
-            if _gs_on:
-                _mh_wrap = True
-            else:
-                env.append("MANGOHUD=1")
-            _cfg = _mh_cfg(_user_mh_cfg, _fps)
-            if _mh_hidden:
-                _cfg = mangohud_add_no_display(_cfg)
-            if _cfg:
-                env.append("MANGOHUD_CONFIG=" + _cfg)
-                _user_mh_cfg = ""
-        _gs_on = self._st_gamescope.isChecked()
-        if self._st_hdr.isChecked():
-            # Mirrors build_umu_env's own HDR branch exactly (see the block
-            # around "Gamescope owns the HDR pipeline"), so a Steam entry and a
-            # Proton entry end up asking for HDR the same way.
-            if _gs_on:
-                # Gamescope owns the pipeline. DXVK_HDR only — PROTON_ENABLE_HDR
-                # implies the wine-wayland driver, which conflicts with running
-                # under gamescope.
-                env.append("DXVK_HDR=1")
-            else:
-                # Wayland route. PROTON_ENABLE_HDR does NOT bring the Wayland
-                # driver up on its own despite GE's docs saying it should, so
-                # PROTON_ENABLE_WAYLAND has to be set explicitly alongside it.
-                # *_USE_* are second accepted spellings of the same two compat
-                # flags, inert on builds that don't parse them.
-                env.append("PROTON_ENABLE_WAYLAND=1")
-                env.append("PROTON_USE_WAYLAND=1")
-                env.append("PROTON_ENABLE_HDR=1")
-                env.append("PROTON_USE_HDR=1")
-        if _gs_on and not re.search(r"(?:^|\s)PROTON_(?:ENABLE|USE)_WAYLAND=", _extra):
-            # Wine's Wayland driver off under gamescope — see the launch path
-            # (Proton Wineland enables it by default). Skipped when the Env
-            # box sets either spelling: the user's value wins (Rule 12).
-            env.append("PROTON_ENABLE_WAYLAND=0")
-            env.append("PROTON_USE_WAYLAND=0")
-
-        _ver = self._st_fsr4_combo.currentData() or ""
-        # A version pinned in the Env box replaces the switch's =1 instead of
-        # sitting beside it (it would win anyway, being rightmost — Rule 12 —
-        # but the line read as two contradictory settings).
-        if _ver and not re.search(r"(?:^|\s)PROTON_FSR4_UPGRADE=", _extra):
-            env.append(f"PROTON_FSR4_UPGRADE={_ver}")
-        # Wineland's name for the same request (see the launch path).
-        if _ver and not re.search(r"(?:^|\s)PROTON_UPSCALER_UPGRADE=", _extra):
-            env.append("PROTON_UPSCALER_UPGRADE=1")
-        _dll = self._st_opti_value()
-        if _dll:
-            env.append("PROTON_USE_OPTISCALER=1")
-            # "auto" is a UI sentinel, never a value: omitting the name is the
-            # point, so protonfixes falls back to its own dxgi.dll default.
-            if _dll != "auto":
-                env.append(f"PROTON_OPTISCALER_NAME={_dll}")
-
-        # Typed MANGOHUD_CONFIG with the MangoHud box unticked: still emitted
-        # through _mh_cfg, so read_cfg is present and the user's config file
-        # survives. Cleared above when the MangoHud block already consumed it.
-        if _user_mh_cfg:
-            _cfg = _mh_cfg(_user_mh_cfg, 0)
-            if _cfg:
-                env.append("MANGOHUD_CONFIG=" + _cfg)
-
-        # User's remaining pairs last so a duplicate of a generated var wins —
-        # the shell applies the rightmost assignment.
-        # %command% typed or pasted into the Env field (e.g. a whole launch
-        # line pasted there) would put it in the output twice — NAGO adds the
-        # one real %command% below. Case-insensitive: a pasted %COMMAND% is
-        # the same slip.
-        if _extra:
-            _extra = re.sub(r"(?i)\s*%command%\s*", " ", _extra).strip()
-        if _extra:
-            env.append(_extra)
-
-        parts = list(env)
-
-        if _gs_on:
-            _gs = ["gamescope"]
-            for _flag, _widget in (("-W", self._st_gs_w), ("-H", self._st_gs_h),
-                                   ("-r", self._st_gs_r)):
-                _v = _widget.text().strip()
-                if _v.isdigit() and int(_v) > 0:
-                    _gs += [_flag, _v]
-            _gs.append("-f")
-            if self._st_hdr.isChecked():
-                _gs.append("--hdr-enabled")
-            _gs.append("--")
-            parts += _gs
-
-        if _mh_wrap:
-            parts.append("mangohud")
-        parts.append("%command%")
-
-        _args = " ".join(_env_args + [self._st_args_input.text().strip()]).strip()
-        if _args:
-            # %command% must appear exactly once — Steam's substitution is
-            # undefined with two, and a user pasting an existing launch-options
-            # string into Args is the obvious way to end up with a second one.
-            _args = re.sub(r"(?i)\s*%command%\s*", " ", _args).strip()
-            if _args:
-                parts.append(_args)
-
-        self._st_output.setPlainText(" ".join(p for p in parts if p))
+        line = steam_options.build_line(self._steam_opts_state(), lambda: mangohud_fps_cycle()[0])
+        self._st_output.setPlainText(line)
 
     def _on_steam_opts_copy(self):
         """Copy the generated line and confirm it visibly.
@@ -5967,8 +5389,8 @@ class GameDialog(_NAGODialog):
         unusable the launch falls back to Proton, where MangoHud works. The
         launch path gates on _nwjs_active, which is what protects the process.
 
-        A missing mangohud binary wins over NW.js: the build-time stash
-        (_mh_missing_pref) keeps the box disabled with its install hint."""
+        A missing mangohud binary wins over NW.js: the installation check
+        keeps the box disabled with its install hint."""
         if kind is None:
             kind = self.type_combo.currentData()
         cb    = getattr(self, "_mangohud_cb", None)
@@ -5977,7 +5399,7 @@ class GameDialog(_NAGODialog):
             return
         _nwjs = (hasattr(self, "_use_nwjs_cb")
                  and self._use_nwjs_cb.isChecked())
-        _installed = not hasattr(self, "_mh_missing_pref")
+        _installed = self._mangohud_installed
         _steam = (kind == "steam")
         cb.setVisible(not _steam)
         combo.setVisible(not _steam)
@@ -6037,19 +5459,19 @@ class GameDialog(_NAGODialog):
                 self.name_input.setPlainText("")
 
         # The Steam generator's resolution fields prefill lazily, and only for
-        # a Steam entry (see _st_num in _build).
-        if is_steam and hasattr(self, "_st_output"):
+        # a Steam entry (see _st_num in _build_steam_controls).
+        if is_steam:
+            # Add can switch to Steam after construction. Keep its controls
+            # alive across later runner changes so the user's choices survive.
+            if not hasattr(self, "_st_output"):
+                self._build_steam_controls()
             self._prefill_steam_gs_res()
         self._vn_jp_locale_cb.setEnabled(is_proton or is_gog)
         self._use_wined3d_cb.setEnabled(is_proton or is_gog)
         self._use_wow64_cb.setEnabled(is_proton or is_gog)
         if hasattr(self, "_legacy_dx_cb"):
             self._legacy_dx_cb.setEnabled(is_proton or is_gog)
-        self._sync_upscale_conflicts()
         self._use_gstreamer_cb.setEnabled(is_proton or is_gog)
-        self._no_esync_cb.setEnabled(is_proton or is_gog)
-        self._no_fsync_cb.setEnabled(is_proton or is_gog)
-        self._no_ntsync_cb.setEnabled(is_proton or is_gog)
         for w in (self.launch_args_input, self.env_vars_input,
                   self.pre_launch_input, self.post_exit_input):
             w.setEnabled(not is_steam)
@@ -6430,10 +5852,7 @@ class GameDialog(_NAGODialog):
         if self._gog_stack is not None:
             self._gog_stack.setCurrentIndex(0 if is_import else 1)
         if is_import:
-            # The detected-store hint only means something mid-Browse — it
-            # used to disappear for free when its old home (_gog_browse_hint)
-            # was on a stack page that just became hidden. Now that it lives
-            # in the always-visible card header, it needs clearing explicitly.
+            # The header stays visible in Import mode. Clear the Browse result.
             self._set_store_hint("")
 
         # Swap signals — only the active page is wired.
@@ -6516,7 +5935,7 @@ class GameDialog(_NAGODialog):
             if _exe and Path(_exe).is_file():
                 start = str(Path(_exe).parent)
             else:
-                start = self.config.get("last_browse_dir", str(Path.home()))
+                start = browse_dir()
         folder = QFileDialog.getExistingDirectory(self, "Select Install Folder", start)
         if folder:
             inp.setText(folder)
@@ -6621,17 +6040,10 @@ class GameDialog(_NAGODialog):
 
         def _resolve_row_prefix(rid: int) -> "Path | None":
             try:
-                con2 = db_con()
-                cur2 = con2.execute("SELECT * FROM games WHERE id=?", (rid,))
-                r = cur2.fetchone()
-                cols = [d[0] for d in cur2.description] if r else []
-                con2.close()
+                row = db_get_game(rid)
             except Exception:
                 return None
-            if not r:
-                return None
-            row_dict = dict(zip(cols, r))
-            return resolve_prefix(row_dict, persist=False)
+            return resolve_prefix(row, persist=False) if row else None
 
         if nago_games:
             combo.insertSeparator(combo.count())
@@ -6825,12 +6237,11 @@ class GameDialog(_NAGODialog):
             if _root and Path(_root).is_dir():
                 start_dir = _root
             else:
-                start_dir = self.config.get("last_browse_dir", str(Path.home()))
+                start_dir = browse_dir()
         path, _ = QFileDialog.getOpenFileName(self, "Select GOG Executable", start_dir)
         if not path:
             return
-        self.config["last_browse_dir"] = str(Path(path).parent)
-        merge_save_config({"last_browse_dir": self.config["last_browse_dir"]})
+        remember_browse_dir(self.config, path)
         self.gog_exe_input.setText(path)
         self._on_gog_browse_path_changed(path)
 
@@ -7169,23 +6580,7 @@ class GameDialog(_NAGODialog):
                             "against a Proton prefix.\n\nInstall it from "
                             "Settings → Tools.")
 
-        # Resolve the Proton selection to a directory (umu's PROTONPATH wants a dir,
-        # not the 'proton' script). Same logic as _launch_game / _run_exe_in_prefix.
-        proton_arg = ""
-        if proton_path_str in (UMU_DEFAULT_SENTINEL, "GE-Proton"):
-            # Auto options pass straight through; build_umu_env interprets them.
-            proton_arg = proton_path_str
-        elif proton_path_str:
-            p = Path(proton_path_str).resolve()
-            if p.is_file() and p.name == "proton":
-                proton_arg = str(p.parent)
-            elif p.is_dir():
-                proton_arg = str(p)
-            else:
-                proton_arg = proton_path_str
-        if not proton_arg:
-            proton_arg = "GE-Proton"
-
+        proton_arg = umu_proton_arg(proton_path_str)
         env = build_umu_env(
             os.environ.copy(),
             wineprefix=pfx,
@@ -7509,15 +6904,14 @@ class GameDialog(_NAGODialog):
         # Downloads, then home (matches the exe/GOG browse pattern elsewhere).
         downloads = Path.home() / "Downloads"
         fallback_dir = str(downloads) if downloads.exists() else str(Path.home())
-        start_dir = self.config.get("last_browse_dir", fallback_dir)
+        start_dir = browse_dir(fallback_dir)
         exe_path, _ = QFileDialog.getOpenFileName(
             self, "Select File to Run in Prefix", start_dir,
             "Windows files (*.exe *.msi *.bat *.cmd);;All files (*)"
         )
         if not exe_path:
             return
-        self.config["last_browse_dir"] = str(Path(exe_path).parent)
-        merge_save_config({"last_browse_dir": self.config["last_browse_dir"]})
+        remember_browse_dir(self.config, exe_path)
 
         # ── Installer vs game classification ──────────────────────────────────
         # Only applies in the Add flow (no self.game) when the doubled
@@ -7808,12 +7202,11 @@ class GameDialog(_NAGODialog):
             if _root and Path(_root).is_dir():
                 start_dir = _root
         if not start_dir:
-            start_dir = self.config.get("last_browse_dir", str(Path.home()))
+            start_dir = browse_dir()
         path, _ = QFileDialog.getOpenFileName(self, "Select Executable", start_dir)
         if not path:
             return
-        self.config["last_browse_dir"] = str(Path(path).parent)
-        merge_save_config({"last_browse_dir": self.config["last_browse_dir"]})
+        remember_browse_dir(self.config, path)
         self._active_exe_input().setText(path)
 
         # Auto-switch runner based on file type, BEFORE scanning for store
@@ -7877,7 +7270,7 @@ class GameDialog(_NAGODialog):
         if (not self.game and not self._as_tool
                 and suffix in WINDOWS_EXE_EXTS
                 and detect_nwjs_engine(path)):
-            _nw_bin = (self.config.get("nwjs_path", "") or "").strip()
+            _nw_bin = (get_setting("nwjs_path", self.config) or "").strip()
             _engine = detect_nwjs_engine(path).upper()
             # Name from the containing folder, on DETECTION rather than on
             # accept: the folder name is the title in practice for RPG Maker
@@ -7996,7 +7389,7 @@ class GameDialog(_NAGODialog):
             # runtime. A ticked flag with no runtime falls back to Proton at
             # launch, so showing NW.js there would be a lie.
             if not (hasattr(self, "_use_nwjs_cb") and self._use_nwjs_cb.isChecked()
-                    and nwjs_runtime_ok((load_config().get("nwjs_path", "") or "").strip())):
+                    and nwjs_runtime_ok((get_setting("nwjs_path") or "").strip())):
                 _engine = ""
         except Exception:
             _engine = ""
@@ -8104,20 +7497,9 @@ class GameDialog(_NAGODialog):
         self._autofill_name(result["name"] or name_from_path(path, _find_install_dir(path)))
 
         if result["store"] == "gog":
-            # Genuinely a separate, correctly-classified game_type in this
-            # data model — drives the runner badge, _find_install_dir's
-            # walk-up, and a future re-enabled protonfix GOG-ID lookup. Not
-            # interchangeable with plain Proton the way Epic is (which has
-            # no game_type of its own, just a store flag). So: save it as
-            # "gog" for real — but WITHOUT the disruptive UI flip a
-            # dedicated "GOG" button used to cause (that button doesn't
-            # exist anymore; today's "Import" means "pick an already-
-            # tracked Heroic/Lutris install", not "I browsed a raw exe").
-            # type_combo is set with signals blocked so _on_type_change
-            # never fires — the visible runner picker and exe_store_row
-            # stay exactly as they were. gog_exe_input/_gog_mode are kept
-            # in sync silently too, since _save() reads the exe path from
-            # there once kind == "gog".
+            # Store GOG as its own game type. Block signals so browsing an executable
+            # leaves the visible runner picker unchanged. Keep the GOG fields in sync
+            # because _save reads them for this type.
             # Tool mode keeps the hint but never flips the type — kind must
             # stay "proton" or the is_tool gate fails at save and the tool
             # lands in the Library as a GOG game.
@@ -8147,9 +7529,7 @@ class GameDialog(_NAGODialog):
             # Epic: stay on Proton
             self._set_store_hint("Epic Games Store install detected")
         else:
-            # Neither store detected — clear a stale hint left over from a
-            # previous browse (this was previously missing: re-browsing to a
-            # plain exe after an Epic detection left the old hint stuck).
+            # Clear the store hint when the next executable has no detected store.
             self._set_store_hint("")
 
     def _save(self):
@@ -8194,10 +7574,7 @@ class GameDialog(_NAGODialog):
                                     "Please fill in name and executable path.")
                 return
 
-        # The executable has to exist. A typo, a folder, or an import whose exe
-        # couldn't be resolved used to save fine and only fail at launch. Add
-        # refuses; Edit asks, since an unmounted drive is a normal reason for
-        # the file to be missing while you change other settings.
+        # Edit allows a missing executable after confirmation for unmounted drives.
         if kind != "steam" and not Path(exe_value).is_file():
             if Path(exe_value).is_dir():
                 _why = "is a folder, not an executable file"
@@ -8277,17 +7654,7 @@ class GameDialog(_NAGODialog):
                 )
                 return
 
-        _JP_VARS = "LANG=ja_JP.UTF-8 LC_ALL=ja_JP.UTF-8 LANGUAGE=ja_JP"
-        _raw_env = self.env_vars_input.text().strip()
-        # Strip the JP locale tokens old builds baked into env_vars — but only
-        # when all three are there, i.e. the string those builds wrote. A
-        # LANG/LC_ALL/LANGUAGE you typed yourself is yours (Rule 12); this
-        # used to delete it on every save.
-        _jp_toks = _JP_VARS.split()
-        _env_toks = set(_raw_env.split())
-        if all(_t in _env_toks for _t in _jp_toks):
-            for _tok in _jp_toks:
-                _raw_env = re.sub(r'(?:^|\s)' + re.escape(_tok) + r'(?=\s|$)', ' ', _raw_env).strip()
+        _raw_env = game_settings.clean_game_env(self.env_vars_input.text())
         _vn_jp_locale = 1 if (
             (hasattr(self, "_vn_jp_locale_cb") and self._vn_jp_locale_cb.isChecked())
             or (self._inst_jp_locale_cb is not None and self._inst_jp_locale_cb.isChecked())
@@ -8298,23 +7665,6 @@ class GameDialog(_NAGODialog):
                                self._use_wow64_cb.isChecked()) else 0
         _legacy_dx    = 1 if (hasattr(self, "_legacy_dx_cb") and
                                self._legacy_dx_cb.isChecked()) else 0
-        # Wayland: if AI upscaling force-disabled the box, the checkbox reads off even
-        # though the user's preference may be on. Persist the real preference — the
-        # launch-time XWayland override still wins at runtime, so saving 1 here is safe
-        # and means the setting isn't lost when upscaling is later turned off.
-        # Similarly, if HDR force-enabled the box, persist the real preference so that
-        # disabling HDR later doesn't permanently leave Wayland checked.
-        if hasattr(self, "_use_wayland_cb"):
-            _kind_now = self.type_combo.currentData()
-            _ups_now  = bool(getattr(self, "_upscale_cb", None) and self._upscale_cb.isChecked())
-            _hdr_now  = bool(getattr(self, "_hdr_cb",    None) and self._hdr_cb.isChecked())
-            _gs_now   = bool(getattr(self, "_gamescope_cb", None) and self._gamescope_cb.isChecked())
-            if _kind_now in ("proton", "gog") and (_ups_now or (_hdr_now and not _gs_now)):
-                _use_wayland = 1 if getattr(self, "_wayland_user_pref", False) else 0
-            else:
-                _use_wayland = 1 if self._use_wayland_cb.isChecked() else 0
-        else:
-            _use_wayland = 0
         _no_esync     = 1 if (hasattr(self, "_no_esync_cb") and
                                self._no_esync_cb.isChecked()) else 0
         _no_fsync     = 1 if (hasattr(self, "_no_fsync_cb") and
@@ -8430,7 +7780,7 @@ class GameDialog(_NAGODialog):
             "use_wined3d":         _use_wined3d,
             "use_wow64":           _use_wow64,
             "legacy_dx":           _legacy_dx,
-            "use_wayland":         _use_wayland,
+            **self._display_prefs.saved_fields(db_game_type),
             "no_esync":            _no_esync,
             "no_fsync":            _no_fsync,
             "no_ntsync":           _no_ntsync,
@@ -8440,50 +7790,16 @@ class GameDialog(_NAGODialog):
             "post_exit_cmd":       self.post_exit_input.text().strip(),
             "auto_backup":         1 if (hasattr(self, "_bk_auto_cb") and self._bk_auto_cb.isChecked()) else 0,
             "use_ludusavi":        (1 if self._bk_use_ludusavi_cb.isChecked() else 0) if hasattr(self, "_bk_use_ludusavi_cb") else 1,
-            # Steam games can't use any of HDR/gamescope/upscale — NAGO doesn't
-            # own their launch path. If a user switched from Proton→Steam in the
-            # dialog the checkboxes get hidden but their state would otherwise
-            # leak through. Force-zero them here at the save boundary.
-            #
-            # Gamescope also has a "binary missing" path: when the dialog opens
-            # with gamescope uninstalled we stash the DB value in
-            # _gs_missing_pref and force the checkbox off. Honour that stash so
-            # the user's preference isn't silently dropped on save.
-            "gamescope_enabled":   0 if db_game_type == "steam" else (
-                                   (1 if self._gs_missing_pref else 0)
-                                   if hasattr(self, "_gs_missing_pref")
-                                   else (
-                                       (1 if getattr(self, "_gamescope_user_pref", False) else 0)
-                                       if (bool(getattr(self, "_upscale_cb", None) and self._upscale_cb.isChecked()))
-                                       else (1 if (hasattr(self, "_gamescope_cb") and self._gamescope_cb.isChecked()) else 0))),
             "pending_cover_path":  self._pending_cover_path,
-            "upscale_enabled":     0 if db_game_type == "steam" else (
-                                   (1 if self._ups_missing_pref else 0)
-                                   if hasattr(self, "_ups_missing_pref")
-                                   else (1 if (hasattr(self, "_upscale_cb") and self._upscale_cb.isChecked()) else 0)),
             "upscale_model":       (self._upscale_model_combo.currentData() if hasattr(self, "_upscale_model_combo") else "fast") or "fast",
-            "upscale_crop":        self._upscale_crop_value() if hasattr(self, "_upscale_crop_edits") else "",
-            "mangohud_enabled":    0 if db_game_type == "steam" else (
-                                   (1 if self._mh_missing_pref else 0)
-                                   if hasattr(self, "_mh_missing_pref")
-                                   else (1 if (hasattr(self, "_mangohud_cb") and self._mangohud_cb.isChecked()) else 0)),
-            # Combo selection survives setEnabled(False) — no missing-binary
-            # stash needed the way mangohud_enabled above needs one, since
-            # only a checkbox's checked-state gets force-cleared when the
-            # MangoHud binary is missing, not the combo's currentData().
+            "upscale_crop":        game_settings.crop_value(e.text() for e in self._upscale_crop_edits),
             "fps_limit":           (self._fps_limit_combo.currentData()
                                     if hasattr(self, "_fps_limit_combo") else 0) or 0,
-            # No rating control in this dialog any more (see the runner row in
-            # _build). Pass the stored value through so the UPDATE doesn't
-            # zero it — read fresh, since the card's hover stars write the DB
-            # directly and this dialog's game dict may predate that.
+            # Preserve card edits unless the user changed the rating here.
             "rating":              (getattr(self, "_rating_staged", _stored_rating)
                                     if getattr(self, "_rating_dirty", False)
                                     else _stored_rating),
-            # Store page URL — prepend https:// when the user pasted a bare
-            # domain. Empty stays empty (no store menu entry).
-            "store_url":           (lambda _u: (f"https://{_u}" if _u and "://" not in _u else _u))(
-                                   self.store_url_input.text().strip() if hasattr(self, "store_url_input") else ""),
+            "store_url":           game_settings.store_url(self.store_url_input.text()),
             # Manually edited playtime (right-click on the Playtime stat).
             # Present in the dict ONLY when actually edited this session —
             # its absence tells the save path not to touch playtime at all,
@@ -8491,12 +7807,6 @@ class GameDialog(_NAGODialog):
             # stale dialog value.
             **({"playtime_minutes": self._pt_minutes_staged}
                if getattr(self, "_playtime_dirty", False) else {}),
-            # No longer forced to 0 for steam — the flag now drives the
-            # display-side HDR enable for Steam entries too (see _hdr_will_fire).
-            "hdr_enabled":         (
-                                   (1 if getattr(self, "_hdr_user_pref", False) else 0)
-                                   if (bool(getattr(self, "_upscale_cb", None) and self._upscale_cb.isChecked()))
-                                   else (1 if (hasattr(self, "_hdr_cb") and self._hdr_cb.isChecked()) else 0)),
             "hdr_monitor":         "*",
             "fsr4_upgrade":        "" if db_game_type == "steam" else (
                                    "1" if (hasattr(self, "_fsr4_cb") and self._fsr4_cb.isChecked())

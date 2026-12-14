@@ -11,7 +11,7 @@ from PyQt6.QtCore import pyqtSignal, QRect, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizeGrip, QSizePolicy, QStyle,
+    QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle,
     QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -19,10 +19,10 @@ from .common import (
     _fmt_stamp_short, _home_short, _human_size, NAGO_MANUAL_BACKUPS,
 )
 from .logs import _NAGOLog
-from .db import db_con, load_config, merge_save_config
+from .db import db_get_game
 from .theme import _t
 from .icons import ph_icon
-from .widgets_base import _NAGODialog, LeftDoubleClickList, NAGOMessageBox
+from .widgets_base import _ResizableDialog, LeftDoubleClickList, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
 from .threads import _NAGOThread
 from . import tooltips as tips
@@ -44,12 +44,7 @@ def _db_load_game(game_id) -> dict:
     if not game_id:
         return {}
     try:
-        con = db_con()
-        cols = [d[0] for d in con.execute("SELECT * FROM games LIMIT 0").description]
-        row  = con.execute("SELECT * FROM games WHERE id=?", (game_id,)).fetchone()
-        con.close()
-        if row:
-            return dict(zip(cols, row))
+        return db_get_game(game_id) or {}
     except Exception as e:
         _NAGOLog.session(f"[warn][ludusavi] _db_load_game({game_id}): {e}")
     return {}
@@ -78,7 +73,7 @@ class VersionSizeWorker(_NAGOThread):
                 self.sized.emit(name, -1, -1)
 
 
-class RestoreVersionPickerDialog(_NAGODialog):
+class RestoreVersionPickerDialog(_ResizableDialog):
     """
     "Show backups": every ludusavi backup of one game, newest first — from the
     manual and the auto folder in one list (tagged when both exist). Restore
@@ -176,28 +171,13 @@ class RestoreVersionPickerDialog(_NAGODialog):
         btn_row.addWidget(self._restore_btn)
         lay.addLayout(btn_row)
 
-        # One fixed default size, then whatever you last resized it to
-        # (config "restore_picker_size"). It used to size itself from the
-        # number of versions, so it opened at a different height every time
-        # and never kept a size you chose.
+        # Use a stable default height regardless of how many versions exist.
         row_h = self._list.sizeHintForRow(0)
         if row_h <= 0:
             row_h = 28
         self._list.setMinimumHeight(2 * row_h + 10)
         _w, _h = 620 + self._SHADOW * 2, 190 + self._SHADOW * 2 + 8 * row_h
-        try:
-            _saved = load_config().get("restore_picker_size") or []
-            if len(_saved) == 2:
-                _w, _h = max(_min_w, int(_saved[0])), max(_min_h, int(_saved[1]))
-        except Exception:
-            pass
-        self.resize(_w, _h)
-
-        # Bottom-right resize handle. Same primitive as ManualPathsDialog; on
-        # Wayland (Qt6) QSizeGrip routes through startSystemResize.
-        self._grip = QSizeGrip(self)
-        self._grip.setFixedSize(16, 16)
-
+        self._setup_resize("restore_picker_size", _w, _h, pair=True)
         self._start_sizing()
 
     # ── rows ──
@@ -226,16 +206,6 @@ class RestoreVersionPickerDialog(_NAGODialog):
             if it.data(Qt.ItemDataRole.UserRole) == key:
                 return it
         return None
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # Park the grip at the dialogRoot's inner bottom-right corner, just
-        # inside the shadow margin.
-        if hasattr(self, "_grip"):
-            s = self._SHADOW
-            self._grip.move(self.width()  - s - self._grip.width(),
-                            self.height() - s - self._grip.height())
-            self._grip.raise_()
 
     @staticmethod
     def _base_text(v: dict) -> str:
@@ -382,31 +352,21 @@ class RestoreVersionPickerDialog(_NAGODialog):
     def chosen_backup_id(self) -> str:
         return self.chosen()[1]
 
-    def _keep_size(self):
-        try:
-            merge_save_config({"restore_picker_size": [self.width(), self.height()]})
-        except Exception:
-            pass
-
     def reject(self):
         self._stop_worker()
-        self._keep_size()
         super().reject()
 
     def accept(self):
         if not self._selected():
             return
         self._stop_worker()
-        self._keep_size()
         super().accept()
 
     def _stop_worker(self):
         ws, self._size_workers = self._size_workers, []
         for w in ws:
             try:
-                # Ask it to stop after the preview in flight, then detach. It
-                # used to be waited on for up to 3 s on the UI thread — a
-                # visible freeze on Restore/Cancel while a preview was running.
+                # Bound the wait on the UI thread while an in-flight preview finishes.
                 w.requestInterruption()
                 w.stop_safely(150)
             except Exception:
@@ -1126,7 +1086,7 @@ class SaveListView(QTreeWidget):
             self.refresh_requested.emit()
 
 
-class ManualPathsDialog(_NAGODialog):
+class ManualPathsDialog(_ResizableDialog):
     """Select files/folders to back up manually for games ludusavi can't find."""
 
     def __init__(self, game: dict, paths: list, parent=None,
@@ -1213,45 +1173,7 @@ class ManualPathsDialog(_NAGODialog):
         dlg_btns.addWidget(ok)
         layout.addLayout(dlg_btns)
 
-        # Bottom-right resize handle. On Wayland (Qt6) QSizeGrip routes through
-        # startSystemResize, the same primitive the main window uses.
-        self._grip = QSizeGrip(self)
-        self._grip.setFixedSize(16, 16)
-
-        # Restore the saved dialog size, falling back to a sensible default.
-        # Wrapped so a corrupt/hand-edited config.json can never break the dialog.
-        _saved = load_config().get("manual_paths_dialog", {})
-        try:
-            w = int(_saved.get("width", 0))
-            h = int(_saved.get("height", 0))
-        except (ValueError, TypeError):
-            w = h = 0
-        if w >= _min_w and h >= _min_h:
-            self.resize(w, h)
-        else:
-            self.resize(_min_w, 480 + self._SHADOW * 2)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # Park the grip at the dialogRoot's inner bottom-right corner, just
-        # inside the shadow margin.
-        if hasattr(self, "_grip"):
-            s = self._SHADOW
-            self._grip.move(
-                self.width()  - s - self._grip.width(),
-                self.height() - s - self._grip.height(),
-            )
-            self._grip.raise_()
-
-    def done(self, r):
-        # Persist the current size on every close path (OK / Cancel / Esc).
-        try:
-            merge_save_config({"manual_paths_dialog": {
-                "width": self.width(), "height": self.height()
-            }})
-        except Exception as e:
-            _NAGOLog.session(f"[warn] could not save manual-paths dialog size: {e}")
-        super().done(r)
+        self._setup_resize("manual_paths_dialog", _min_w, 480 + self._SHADOW * 2)
 
     def _browse_start(self) -> str:
         if self._start:

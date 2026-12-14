@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .config import DEFAULTS
 from .theme import _current_theme, DARK_TOKENS, LIGHT_TOKENS
 
 
@@ -161,7 +162,7 @@ class NAGOToolTip(QWidget):
     custom widget, same recipe as the context menus. On Wayland the popup
     is re-parented to the hovered widget's top-level window on every show
     so Qt anchors it as a proper xdg_popup instead of guessing a transient
-    parent (verified on KDE Wayland via standalone test, 11-07-2026).
+    parent.
 
     Colors are read live from DARK_TOKENS/LIGHT_TOKENS at show/paint time,
     so theme switches need no extra wiring.
@@ -171,8 +172,6 @@ class NAGOToolTip(QWidget):
     # A tip that is just a path (or a list of them) may grow wider, so most
     # paths sit on one line; a very long one still wraps after a "›".
     _MAX_W_PATH = 820
-    # THE tooltip text size — every tooltip in the app is this widget. History:
-    # 14 → 16 (May) → 14 → 15 (Nov).
     _FONT_PX = 15
     _H_PAD = 15   # horizontal layout margin; content budget = _MAX_W - 2*_H_PAD
     # Soft shadow, drawn by paintEvent in a transparent margin this wide around
@@ -235,13 +234,8 @@ class NAGOToolTip(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         _tk = self._tokens()
-        # Font lives on the label (set in __init__); only color/background
-        # vary by theme, so the stylesheet carries just those.
-        # font-size MUST be here too. The app-wide `QWidget { font-size: 14px }`
-        # rule in the QSS beats setFont() as soon as this stylesheet polishes
-        # the label, so the size set in __init__ was silently ignored and
-        # every change to it did nothing. The widget's own stylesheet wins
-        # over the app's.
+        # Repeat the measured font size here. On polish, the app-wide QWidget
+        # stylesheet would otherwise override the label's explicit QFont.
         self._lbl.setStyleSheet(
             f"color: {_tk['__T_TEXT__']}; background: transparent; "
             f"font-size: {self._FONT_PX}px;")
@@ -402,15 +396,10 @@ class NAGOToolTipFilter(QObject):
             return
         if tip.isVisible():
             tip.hide()
-        # Detach from the host window while idle. show_for() re-parents the
-        # tip into the hovered widget's top-level (Wayland popup anchoring),
-        # which transfers Qt OWNERSHIP — leaving it parented means any dialog
-        # closing deletes the tip's C++ side, and the stale-wrapper churn
-        # that follows corrupts SIP's registry walk during QApplication
-        # release (SEGV at `del app`, field crash 11-07-2026). Re-parenting
-        # to None on every hide shrinks the ownership window to only while
-        # the tip is visible. setParent() resets flags/attributes — re-apply
-        # (show_for() does the same on its side).
+        # Wayland needs the host as parent while the popup is visible. Detach
+        # on hide so closing a dialog cannot delete the native tooltip and
+        # leave a stale SIP wrapper at QApplication teardown. setParent resets
+        # flags and attributes, so restore them here and in show_for().
         if tip.parent() is not None:
             tip.setParent(None, NAGOToolTip._FLAGS)
             tip.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -440,35 +429,28 @@ def back_to(noun: str) -> str:
 
 
 # ── Add / Edit: header and Game page ──
-NO_LAUNCHER = ("No supported launcher found.\n\n"
-               "Install Steam, Heroic or Lutris to import games from it.")
-NWJS_BADGE = ("Running through the NW.js runtime instead of Proton.\n\n"
-              "The Proton settings stay as a fallback: if the runtime goes missing or "
-              "you turn it off, the game runs through Proton with its prefix as usual.\n\n"
-              "Turn it on or off in Edit → Game → NW.js runtime.")
-USE_NWJS = ("Runs this RPG Maker MV/MZ game on the Linux NW.js runtime instead of "
-            "Proton. No Wine prefix, and much faster.\n\n"
-            "If the runtime goes missing or you turn this off, the game simply runs "
-            "through Proton again. Nothing to fix.\n\n"
-            "Set the runtime in Settings → Tools. MangoHud doesn't work with it.\n\n"
-            "About one game in five breaks on upper/lower case in file names. Turn "
-            "this off if you get a black screen or \"Failed to load: img/...\".")
-STORE_URL = ("Link to the game's store page.\n\n"
-             "Adds \"Open Store Page\" to the game's right-click menu.")
-PREFIX_SCALE = ("Makes programs NAGO runs in a prefix match your screen, so they "
-                "aren't tiny.\n\n"
-                "Text: Windows fonts the prefix lacks show as Arial (or Inter if "
-                "there's no Arial), smoothed, instead of a blocky serif.\n\n"
-                "Applies to: Run in prefix, installers and Utilities. Games are never "
-                "scaled, and neither is winecfg.\n\n"
-                "Put back: as soon as the program closes. If NAGO crashes first, it's "
-                "put back at the next start.\n\n"
-                "Skipped: a prefix with its own DPI set in winecfg, or one where a "
-                "game is already running.\n\n"
-                "Launchers: a game started from inside a scaled launcher runs scaled "
-                "too, until the launcher closes.")
-INSTALLER_JP = ("Runs the installer with a Japanese locale, the same one a launch uses. "
-                "Also saved as the game's launch locale.\n\n"
+NO_LAUNCHER = "Install Steam, Heroic or Lutris to import games. NAGO couldn’t find any of them."
+NWJS_BADGE = ("This game uses the Linux version of NW.js.\n\n"
+              "To switch back to Proton, turn off NW.js in Edit → Game. NAGO keeps your "
+              "Proton settings and uses them if the runtime is missing.")
+USE_NWJS = ("Run this RPG Maker MV/MZ game on Linux without a Wine prefix.\n\n"
+            "Choose the NW.js runtime in Settings → Tools. MangoHud is unavailable in this "
+            "mode.\n\n"
+            "If you see a black screen or a “Failed to load” error, try turning this off. "
+            "Linux treats uppercase and lowercase file names differently.\n\n"
+            "NAGO falls back to Proton if the runtime is missing.")
+STORE_URL = ("Paste the game’s store page link here to add “Open Store Page” to its "
+             "right-click menu.")
+PREFIX_SCALE = ("Make text and controls easier to read in Windows installers, utilities and "
+                "programs you start with Run in prefix.\n\n"
+                "NAGO adjusts the scale and substitutes Arial or Inter for missing fonts. "
+                "It skips prefixes with custom DPI settings or a running game.\n\n"
+                "Games launched directly and winecfg keep their usual scale. A game opened "
+                "by a scaled launcher can inherit its scale.\n\n"
+                "NAGO restores the settings when the program closes, or on the next startup "
+                "after a crash.")
+INSTALLER_JP = ("Use Japanese language settings for the installer and save them for the "
+                "game.\n\n"
                 "Sets `LANG=ja_JP.UTF-8`, `HOST_LC_ALL=ja_JP.UTF-8` and `LANGUAGE=ja_JP`.")
 
 
@@ -485,52 +467,45 @@ def run_installer_browse(noun: str) -> str:
 # ── Proton page ──
 WINECFG = "Open Wine's settings (winecfg) for this prefix."
 WINETRICKS = "Open Winetricks to install DLLs and runtimes into this prefix."
-WINETRICKS_NEEDS = ("Winetricks needs GE-Proton, UMU-Proton or another Proton with "
-                    "protonfixes.\n\n"
-                    "Valve's own Proton (Experimental, 9.0, Hotfix) can't run it. Pick a "
-                    "different Proton to use this.")
-RUN_IN_PREFIX = ("Run a program inside this game's Wine prefix.\n\n"
-                 "Use it to install extra software the game needs, like Ubisoft Connect.")
+WINETRICKS_NEEDS = ("Choose a Proton build that includes protonfixes, such as GE-Proton or "
+                    "UMU-Proton.\n\n"
+                    "Valve’s Proton builds don’t include the support NAGO needs to run "
+                    "Winetricks.")
+RUN_IN_PREFIX = ("Run another Windows program in this game’s Wine prefix.\n\n"
+                 "Use this to install software the game needs, such as Ubisoft Connect.")
 STOP_INSTALLER = "Force-close this installer."
 STOP_RUN = "Force-close this program."
-WINE_ONLY_PROTON = "Not available with System Wine. This only works with Proton."
-GSTREAMER = ("Plays the game's videos through GStreamer instead of the default player.\n\n"
-             "Try it when videos worked in Proton 9 but broke in Proton 10 or newer.\n\n"
-             "Only Proton-CachyOS supports this. Sets `PROTON_MEDIA_FORCE_GST=1`.")
-WINED3D = ("Runs DirectX 10 and 11 through Wine's own OpenGL renderer instead of "
-           "Vulkan (DXVK).\n\n"
-           "Try it when a game crashes or shows a black screen.\n\n"
-           "Sets `PROTON_USE_WINED3D=1`.")
-LEGACY_DX = ("Runs old Direct3D 7, Direct3D 8 and DirectDraw games through Vulkan "
-             "(DXVK, D7VK).\n\n"
-             "Try it on older games that stutter or draw wrong. Needs GE-Proton or "
-             "Proton Wineland.")
+WINE_ONLY_PROTON = "Choose a Proton build to use this option. System Wine doesn’t support it."
+GSTREAMER = ("Try this if videos played in Proton 9 but stopped working after an upgrade.\n\n"
+             "Uses GStreamer for video playback on Proton-CachyOS. Sets "
+             "`PROTON_MEDIA_FORCE_GST=1`.")
+WINED3D = ("Try this if a DirectX 10 or 11 game crashes or shows a black screen.\n\n"
+           "Wine will use OpenGL in place of DXVK’s Vulkan renderer. Sets "
+           "`PROTON_USE_WINED3D=1`.")
+LEGACY_DX = ("Try this if an older game stutters or shows visual glitches.\n\n"
+             "Uses Vulkan through DXVK and D7VK for Direct3D 7, Direct3D 8 and DirectDraw. "
+             "Requires GE-Proton or Proton Wineland.")
 WOW64 = ("Runs 32-bit games through Wine's newer wow64 mode.\n\n"
          "Sets `PROTON_USE_WOW64=1`.")
-WAYLAND = ("Runs the game as a native Wayland window instead of through XWayland.\n\n"
-           "Sets `PROTON_ENABLE_WAYLAND=1`.")
-WAYLAND_UPSCALER = ("Off while AI upscaling is on.\n\n"
-                    "The upscaler needs the game on XWayland (`PROTON_ENABLE_WAYLAND=0`) "
-                    "to capture its window.")
-WAYLAND_FORCED_BY_HDR = ("On because HDR is on.\n\n"
-                         "HDR without Gamescope needs native Wayland "
-                         "(`PROTON_ENABLE_WAYLAND=1`). Turn on Gamescope or turn off HDR "
-                         "to change this.")
-JP_LOCALE = ("Runs the game with a Japanese locale, for Japanese games that show "
-             "garbled text or won't start.\n\n"
-             "Also used by Run in prefix, as set here, saved or not.\n\n"
+WAYLAND = ("Run the game directly on Wayland. Gamescope uses its own XWayland window.\n\n"
+           "Sets `PROTON_ENABLE_WAYLAND=1` and `PROTON_USE_WAYLAND=1` for direct Proton "
+           "launches.")
+WAYLAND_UPSCALER = ("AI upscaling needs XWayland to capture the game window. Turn off "
+                    "upscaling to use native Wayland.")
+WAYLAND_FORCED_BY_HDR = ("HDR needs native Wayland when Gamescope is off.\n\n"
+                         "To change this setting, turn on Gamescope or turn off HDR.")
+JP_LOCALE = ("Try this if a Japanese game won’t start or shows unreadable text.\n\n"
+             "Run in prefix uses this setting immediately, even before you save.\n\n"
              "Sets `LANG=ja_JP.UTF-8`, `HOST_LC_ALL=ja_JP.UTF-8` and `LANGUAGE=ja_JP`.")
-NO_ESYNC = ("Turns off esync. Try it if the game hangs or crashes on launch.\n\n"
-            "Works on GE-Proton and Proton-CachyOS. Valve's Proton 11 ignores it, so "
-            "leaving it on never hurts.\n\n"
-            "Sets `PROTON_NO_ESYNC=1`.")
-NO_FSYNC = ("Turns off fsync. Try it if turning off esync alone doesn't fix hangs.\n\n"
+NO_ESYNC = ("Disable esync if the game freezes or crashes at startup.\n\n"
+            "GE-Proton and Proton-CachyOS support `PROTON_NO_ESYNC=1`. Valve’s Proton 11 "
+            "ignores it.")
+NO_FSYNC = ("If the game still freezes with esync disabled, try disabling fsync too.\n\n"
             "Sets `PROTON_NO_FSYNC=1`.")
-NO_NTSYNC = ("Turns off ntsync.\n\n"
-             "GE-Proton versions disagree on the variable's name (10-9 reads one, 10-10 "
-             "and newer the other), so NAGO sets both. Proton-CachyOS has no ntsync "
-             "switch, so this does nothing there.\n\n"
-             "Sets `PROTON_NO_NTSYNC=1` and `PROTON_USE_NTSYNC=0`.")
+NO_NTSYNC = ("Disable ntsync on supported GE-Proton builds.\n\n"
+             "GE-Proton 10-9 and 10-10 use different settings, so NAGO sets both "
+             "`PROTON_NO_NTSYNC=1` and `PROTON_USE_NTSYNC=0`. This switch has no effect on "
+             "Proton-CachyOS.")
 
 
 def prefix_own(util: str) -> str:
@@ -553,70 +528,61 @@ def run_installer(noun: str) -> str:
 
 
 # ── Display page ──
-HDR = ("Turns on HDR for your monitors while the game runs, and back to SDR when it "
-       "closes.\n\n"
-       "Uses `kscreen-doctor` on KDE Plasma, or `gdctl` on GNOME 48 or newer. Without "
-       "either, this does nothing.\n\n"
-       "Works for every game type, Steam too, since it switches the monitor itself. "
-       "For Proton and GOG games it also sets `PROTON_ENABLE_WAYLAND=1` and "
-       "`PROTON_ENABLE_HDR=1`, so the game sends HDR.")
-HDR_STEAM = ("Switches the monitor to HDR while the game runs, and adds the HDR "
-             "variables to the Steam launch line below.\n\n"
-             "Uses `kscreen-doctor` on KDE Plasma, or `gdctl` on GNOME 48 or newer.")
-HDR_UPSCALER = ("Off while AI upscaling is on.\n\n"
-                "HDR needs native Wayland (`PROTON_ENABLE_WAYLAND=1`), but the upscaler "
-                "needs XWayland.")
-GAMESCOPE = ("Runs the game inside Gamescope, at your main screen's resolution.\n\n"
-             "With HDR on too, it adds `--hdr-enabled` and `DXVK_HDR=1`.\n\n"
-             "Not used for Steam games. Needs Gamescope installed.")
-GAMESCOPE_MISSING = ("Gamescope isn't installed.\n\n"
-                     "Install it with `sudo dnf install gamescope`, then reopen this "
-                     "window.")
-GAMESCOPE_UPSCALER = ("Off while AI upscaling is on.\n\n"
-                      "Gamescope draws the game in its own window, so the upscaler can't "
-                      "capture it.")
-MANGOHUD = ("Shows the MangoHud overlay (frame rate, temperatures) in this game.\n\n"
-            "Overrides any `MANGOHUD` value in the global or per-game environment "
-            "variables. When off, those apply as usual.\n\n"
-            "Needs MangoHud installed.")
-MANGOHUD_MISSING = ("MangoHud isn't installed.\n\n"
-                    "Install it with `sudo dnf install mangohud`, then reopen this window.")
-FPS_LIMIT = ("Caps the frame rate for this game, through MangoHud.\n\n"
-             "In game, Shift+F1 steps through the `fps_limit` list in your MangoHud "
-             "config, then 240. Your MangoHud.conf isn't changed.\n\n"
-             "Works with the MangoHud switch off too: the cap applies and the overlay "
-             "stays hidden (Right Shift+F12 shows it).")
-NWJS_NO_MANGOHUD = ("Not available with the NW.js runtime: MangoHud makes NW.js hang "
-                    "on launch.\n\n"
-                    "Turn off \"Run through the NW.js runtime\" to use it. Your setting "
-                    "here is kept.")
-FSR4 = ("Upgrades games with FSR 3.1 or newer to FSR 4, the newest version your "
-        "Proton has.\n\n"
-        "To pin a version, add `PROTON_FSR4_UPGRADE=4.0.0` to the environment "
-        "variables.\n\n"
-        "Needs GE-Proton or Proton-CachyOS.")
-OPTISCALER = ("Replaces the game's upscaler (DLSS, XeSS, FSR) with OptiScaler's.\n\n"
-              "NAGO puts it next to the game's exe while the game runs and takes it out "
-              "after, so store launchers (Rockstar, EA, Ubisoft...) never load it. Works "
-              "with any Proton.\n\n"
-              "In game, press Insert for its menu. Your changes there are kept for this "
-              "game.\n\n"
-              "Install or update it in Settings → Tools. Pair it with FSR4 Upgrade to "
-              "get FSR 4 through OptiScaler.")
-OPTI_METHOD = ("How OptiScaler gets loaded.\n\n"
-               "As a DLL: under one of its DLL names.\n\n"
-               "ASI loader: an ASI loader under that name loads "
-               "OptiScaler.asi.\n\n"
-               "Each game only works with some names. The game's page on the OptiScaler "
-               "wiki lists which.")
+HDR = ("Switch compatible monitors to HDR while the game runs.\n\n"
+       "NAGO uses `kscreen-doctor` on KDE Plasma or `gdctl` on GNOME 48 and newer. Without "
+       "either tool, NAGO can’t switch the display.\n\n"
+       "Direct Proton launches use native Wayland and HDR. With Gamescope, Gamescope "
+       "handles HDR instead.")
+HDR_STEAM = ("Switch your display to HDR while the game runs and add HDR settings to the "
+             "launch options below.\n\n"
+             "Copy the updated line into Steam. Display switching requires `kscreen-doctor` "
+             "on KDE Plasma or `gdctl` on GNOME 48 or newer.")
+HDR_UPSCALER = ("Turn off AI upscaling to use HDR. The upscaler captures an XWayland "
+                "window, while direct HDR needs native Wayland.")
+GAMESCOPE = ("Run the game in Gamescope at your main display’s resolution.\n\n"
+             "If you enable HDR and your Gamescope version supports it, NAGO adds "
+             "`--hdr-enabled` and sets `DXVK_HDR=1` for Proton.")
+GAMESCOPE_MISSING = ("Install Gamescope with your distribution’s package manager, then "
+                     "reopen this window.\n\n"
+                     "On Fedora, run `sudo dnf install gamescope`.")
+GAMESCOPE_UPSCALER = ("Turn off AI upscaling to use Gamescope. The upscaler can’t capture "
+                      "the game inside Gamescope’s window.")
+MANGOHUD = ("Show frame rate, temperatures and other performance stats while you play.\n\n"
+            "Turning this on overrides any `MANGOHUD` value you set globally or for this "
+            "game. Turning it off leaves your own settings in effect.")
+MANGOHUD_MISSING = ("Install MangoHud with your distribution’s package manager, then reopen "
+                    "this window.\n\n"
+                    "On Fedora, run `sudo dnf install mangohud`.")
+FPS_LIMIT = ("Limit this game’s frame rate with MangoHud.\n\n"
+             "Press Shift+F1 to cycle through your `fps_limit` values and 240 FPS. Your "
+             "MangoHud config file stays unchanged.\n\n"
+             "The limit works with the overlay hidden. Press Right Shift+F12 to show it. If "
+             "you set `MANGOHUD=0`, turn on MangoHud to use the limit.")
+NWJS_NO_MANGOHUD = ("MangoHud can cause NW.js to freeze at startup.\n\n"
+                    "Turn off the NW.js runtime to use MangoHud. NAGO keeps your "
+                    "preference.")
+FSR4 = ("Use the latest FSR 4 version your Proton build provides in games that support FSR "
+        "3.1 or newer.\n\n"
+        "Requires GE-Proton or Proton-CachyOS. To request a specific version, add a "
+        "variable such as `PROTON_FSR4_UPGRADE=4.0.0`.")
+OPTISCALER = ("Use OptiScaler to replace the game’s built-in upscaler. Press Insert while "
+              "playing to open its menu.\n\n"
+              "Choose how to manage OptiScaler in Settings → Tools. When NAGO manages it, "
+              "NAGO places the files beside the game while it runs and saves your choices "
+              "for that game.\n\n"
+              "Enable FSR4 Upgrade to use FSR 4 through OptiScaler.")
+OPTI_METHOD = ("Choose how the game loads OptiScaler.\n\n"
+               "In DLL mode, NAGO gives OptiScaler the DLL name you choose. In ASI mode, a "
+               "separate loader opens `OptiScaler.asi`.\n\n"
+               "Check the game’s OptiScaler wiki page for compatible names.")
 OPTI_AS_DLL = ("OptiScaler goes next to the game's exe under this name.\n\n"
                "Use the name the game's OptiScaler wiki page gives.")
-OPTI_AS_ASI = ("Loads OptiScaler.asi through an ASI loader with this name.\n\n"
-               "Auto: uses an ASI loader the game already has (ScriptHook, a mod "
-               "loader...), otherwise adds NAGO's under the first free name.")
-OPTIPATCHER = ("An OptiScaler plugin that unlocks DLSS and frame generation in "
-               "supported games without faking your GPU. Faster, with fewer crashes.\n\n"
-               "Only for games on its support list. A game update can break it.")
+OPTI_AS_ASI = ("Choose the DLL name for the loader that opens `OptiScaler.asi`.\n\n"
+               "Auto reuses an existing ASI loader if it finds one. Otherwise, NAGO adds "
+               "its own under the first available name.")
+OPTIPATCHER = ("Enable DLSS and frame generation in supported games without changing how "
+               "the game identifies your GPU.\n\n"
+               "Check OptiPatcher’s compatibility list. A game update can break support.")
 OPTI_INI_EDIT = ("Open this game's OptiScaler.ini in your text editor.\n\n"
                  "While the game runs, this is the file OptiScaler reads.")
 OPTI_INI_RESET = ("Reset this game's OptiScaler settings. The next launch starts from "
@@ -629,9 +595,9 @@ UPSCALE = ("Runs linux-rt-upscaler next to the game, for AI upscaling of the gam
 UPSCALE_MISSING = ("rt-upscaler isn't installed.\n\n"
                    "Install it with `pipx install linux-rt-upscaler`, then reopen this "
                    "window.")
-UPSCALE_MODEL = ("The upscaling model, from fastest to best looking: veryfast, faster, "
-                 "fast (the default), then 3x12 up to 8x32.\n\n"
-                 "4x24 is a good balance.")
+UPSCALE_MODEL = ("Choose how much processing time to spend on image quality.\n\n"
+                 "For speed, try veryfast, faster or fast (the default). For more detail, "
+                 "try 3x12 through 8x32. Start with 4x24 for a balance.")
 
 
 def hdr_monitors(names: list) -> str:
@@ -647,11 +613,12 @@ def upscale_crop(side: str) -> str:
 
 
 # ── Launch page ──
-LAUNCH_ARGS = ("Extra command-line options passed to the game's exe.\n\n"
-               "Not used for Steam games: Steam handles their launch options.")
-ENV_VARS = ("Environment variables for this game, like `DXVK_HUD=fps`.\n\n"
-            "Handy for DXVK and VKD3D tuning, Proton options, MangoHud or FSR. Put "
-            "quotes around values with spaces.")
+LAUNCH_ARGS = ("Enter extra options to pass to the game when it starts. For Steam games, "
+               "use Steam’s Launch Options.")
+ENV_VARS = ("Set variables for this game, such as `DXVK_HUD=fps`. Put quotes around values "
+            "that contain spaces.\n\n"
+            "Game settings override matching global variables. NAGO manages some variables "
+            "itself, including `WINEPREFIX`.")
 PRE_LAUNCH = "A command that runs once before the game starts."
 POST_EXIT = "A command that runs once after the game closes."
 def dll_hint_found(dlls: list) -> str:
@@ -673,35 +640,28 @@ def dll_hint_bad(group: str) -> str:
             "empty to turn the DLL off.")
 
 
-ADD_OVERRIDES = ("Adds them to `WINEDLLOVERRIDES` as `n,b`: the game folder's copy "
-                 "first, Wine's own if that fails.")
-GAME_USES = "Seen while the game ran. In colour: from the last run."
+ADD_OVERRIDES = ("Add these DLLs to `WINEDLLOVERRIDES`. The `n,b` setting tells Wine to try "
+                 "the game’s copy first and fall back to its own.")
+GAME_USES = ("These graphics APIs were detected while you played. Highlighted ones were "
+             "active during the last session.")
 GAME_USES_DX7 = ("2D DirectDraw, or Direct3D 3 to 7.\n\n"
                  "Run the game once with Legacy DirectX on to find out which.")
 GAME_USES_DD2D = "Legacy DirectX doesn't help 2D games."
 SHADERS_CLOSE_GAME = "Close the game first."
-SHADER_CACHE_PER_GAME = ("Games build shaders (the code that draws their effects) the first "
-                         "time they need them, which stutters, then keep them in a cache so "
-                         "the next launch is smooth.\n\n"
-                         "Off: every game shares one cache, 1 GB by default. Big games fill it "
-                         "and push each other's shaders out, so they get built again, with "
-                         "longer loads and stutter.\n\n"
-                         "On: each game keeps its own cache. You can see its size and clear it "
-                         "in Edit Game → Launch.\n\n"
-                         "Folder: ~/.cache/nago-launcher/shadercache, one subfolder per "
-                         "game.\n\n"
-                         "If you've raised `MESA_SHADER_CACHE_MAX_SIZE`, you can leave this off.")
-SHADERS_CLEAR = ("Deletes this game's shader cache.\n\n"
-                 "Shaders get built again on the next launch, so expect some stutter at "
-                 "first.")
-COMET = ("Turns on GOG's online features, like lobbies, achievements, stats, "
-         "leaderboards and friends.\n\n"
-         "GOG games expect GOG Galaxy's background service. comet is an open-source "
-         "stand-in for it. Without it, multiplayer is LAN only and achievements "
-         "aren't recorded.\n\n"
-         "NAGO starts comet right before the game, and it closes itself after.\n\n"
-         "Needs comet and a GOG sign-in, both in Settings → Tools. Without them the "
-         "game still runs, just without the online features.")
+SHADER_CACHE_PER_GAME = ("Give each game its own shader cache.\n\n"
+                         "Games can stutter while building shaders. With a shared cache, "
+                         "one game can push out another game’s shaders. Separate caches can "
+                         "reduce that stutter but may use more disk space.\n\n"
+                         "Check the size or clear a game’s cache in Edit Game → Launch. "
+                         "Each game has a folder under ~/.cache/nago-launcher/shadercache.\n\n"
+                         "If you’ve already increased `MESA_SHADER_CACHE_MAX_SIZE`, a "
+                         "shared cache may be enough.")
+SHADERS_CLEAR = ("Delete this game’s cached shaders. The game may stutter at first while it "
+                 "rebuilds them.")
+COMET = ("Use comet for GOG features such as achievements, friends and online lobbies.\n\n"
+         "Install comet and sign in to GOG in Settings → Tools. NAGO starts comet with the "
+         "game. If comet or your sign-in is missing, the game can still run without those "
+         "features.")
 
 # ── Steam launch options ──
 ST_GAMESCOPE = ("Runs the game inside Gamescope.\n\n"
@@ -709,61 +669,65 @@ ST_GAMESCOPE = ("Runs the game inside Gamescope.\n\n"
 ST_GS_W = "Output width, in pixels (`gamescope -W`)."
 ST_GS_H = "Output height, in pixels (`gamescope -H`)."
 ST_GS_R = "Refresh rate, in Hz (`gamescope -r`)."
-ST_MANGOHUD = "Shows the MangoHud overlay.\n\nAdds `MANGOHUD=1`."
+ST_MANGOHUD = ("Show performance stats while you play.\n\n"
+               "NAGO adds `MANGOHUD=1` or runs `mangohud` inside Gamescope so the overlay "
+               "appears on the game.")
 ST_NO_ESYNC = ("Turns off esync. Try it if the game hangs or crashes.\n\n"
                "Adds `PROTON_NO_ESYNC=1`.")
 ST_NO_FSYNC = ("Turns off fsync. Try it if turning off esync alone doesn't help.\n\n"
                "Adds `PROTON_NO_FSYNC=1`.")
 ST_WOW64 = ("Runs 32-bit games through Wine's newer wow64 mode.\n\n"
             "Adds `PROTON_USE_WOW64=1`.")
-ST_FPS = ("Starting frame-rate cap. Shift+F1 still steps through the `fps_limit` list "
-          "in your MangoHud.conf, then 240.\n\n"
-          "Needs MangoHud on, since this does nothing by itself.\n\n"
-          "Adds `MANGOHUD_CONFIG=read_cfg,fps_limit=...`. The `read_cfg` part keeps "
-          "your own MangoHud config in use instead of replacing it.")
+ST_FPS = ("Set the starting frame rate limit for Steam. Shift+F1 cycles through your "
+          "configured limits and 240 FPS.\n\n"
+          "If the overlay is off, NAGO runs MangoHud in the background unless you set "
+          "`MANGOHUD=0`. The `read_cfg` option keeps your MangoHud settings in effect.")
 ST_JP = ("Runs the game with a Japanese locale, for Japanese games that show garbled "
          "text.\n\n"
          "Adds `HOST_LC_ALL=ja_JP.UTF-8` and `LANG=ja_JP.UTF-8`. Proton needs "
          "`HOST_LC_ALL`: it starts Wine with `LC_ALL=C`, which ignores a plain "
          "`LANG`.\n\n"
          "Your system needs the ja_JP.UTF-8 locale installed.")
-ST_OPTI = ("Which DLL name Proton gives OptiScaler.\n\n"
-           "OptiScaler replaces the game's upscaler (DLSS, XeSS, FSR), and downloads "
-           "DLSS and XeSS into the prefix (about 300 MB).\n\n"
-           "Auto: Proton's default, `dxgi.dll`. Start here.\n\n"
-           "A name: only if the game ships its own `dxgi.dll`. That one would load "
-           "instead, and OptiScaler would never start.\n\n"
-           "NAGO can't check this for you, since a Steam game has no prefix NAGO can read. If "
-           "your Proton build doesn't have that name, it fails without a message.")
-ST_ENV = ("Extra `VAR=value` pairs, separated by spaces.\n\n"
-          "They go after the generated ones, so if a variable is in both, yours wins.")
-ST_ARGS = "Passed to the game, after `%command%`."
-ST_OUTPUT = ("Paste this line into Steam: right-click the game, then Properties → "
-             "General → Launch Options.")
-ST_COPY = "Copy the line"
+ST_OPTI = ("Start with Auto to use Proton’s default, `dxgi.dll`.\n\n"
+           "If the game already includes that file, choose another DLL name supported by "
+           "your Proton build. NAGO can’t check the files in Steam’s prefix. An unsupported "
+           "name can prevent OptiScaler from loading without showing an error.\n\n"
+           "Proton may download about 300 MB of DLSS and XeSS files into the prefix.")
+ST_ENV = ("Enter extra `VAR=value` pairs separated by spaces. Your values take precedence "
+          "over matching variables in the generated line.")
+ST_ARGS = ("Enter options for the game. NAGO places them after `%command%` in Steam’s "
+           "launch options.")
+ST_OUTPUT = ("Copy this line, then right-click the game in Steam. Open Properties → General "
+             "and paste it into Launch Options.")
+ST_COPY = "Copy launch options to the clipboard"
 ST_COPIED = "Copied!"
 
 # ── Save backups ──
-BK_FILES_ONLY = "Backs up save files only. Saves kept in the registry aren't covered yet."
-BK_STEAM_CLOUD = "Steam Cloud may already cover this, but a local copy never hurts."
+BK_FILES_ONLY = ("Only save files are backed up. Saves stored in the Windows registry "
+                 "aren’t included.")
+BK_STEAM_CLOUD = "Keep a local backup even if Steam Cloud syncs this game."
 BK_LINUX = "Backs up save files found in your Linux home folder."
-BK_LUDUSAVI = ("On: Ludusavi finds the saves, with your own paths as a fallback.\n\n"
-               "Off: skips Ludusavi and uses your own save paths.")
-BK_AUTO = "Backs up the saves when the game closes, without asking."
-BK_MATCH_UNCONFIRMED = ("Not confirmed. Click if this is the right game.\n\n"
-                        "Back up on exit stays off until you do.")
+BK_LUDUSAVI = ("Let Ludusavi find this game’s saves. NAGO uses your custom paths as a "
+               "fallback.\n\n"
+               "Turn this off to use only the paths you choose.")
+BK_AUTO = "Back up this game’s saves automatically when you close it."
+BK_MATCH_UNCONFIRMED = ("Check the game title, then click here to confirm it. Automatic "
+                        "backups stay off until you confirm.")
 BK_MATCH_CONFIRMED = "Confirmed. Pick another game from the list to change it."
-BK_MATCH_BOX = "The game Ludusavi backs up for this entry. Pick another from the list, or type its name to search."
-BK_MATCH_WEAK = "Weak match (found by folder name or a loose name search). Check it."
-BK_AUTO_NEEDS_MATCH = "Confirm the Ludusavi match first (the ? next to it)."
-BK_AUTO_NEEDS_PATHS = "Set save paths first."
-BK_SHOW = "Lists this game's backups. Restore one, or move old ones to the Trash."
+BK_MATCH_BOX = "Choose the game Ludusavi should look up. Type part of its name to search."
+BK_MATCH_WEAK = ("Check the title before confirming. NAGO found a possible match using the "
+                 "folder name or a similar game title.")
+BK_AUTO_NEEDS_MATCH = ("Check the game title and click the question mark next to it to "
+                       "enable automatic backups.")
+BK_AUTO_NEEDS_PATHS = ("Choose where this game stores its saves before enabling automatic "
+                       "backups.")
+BK_SHOW = "View this game’s backups, restore a version or move old backups to the Trash."
 BK_PATHS_EDIT = "Edit this game's save paths."
 BK_PATHS_SET = "Set this game's save paths."
 BK_PATHS_LUDUSAVI = ("Ludusavi is finding this game's saves. Turn it off to set the paths "
                      "yourself.")
 BK_DELETE = ("Move the selected backup to the Trash.\n\n"
-             "Backups built on top of it (differential ones) go with it.")
+             "This also moves any differential backups that depend on it.")
 BK_DELETE_ALL = "Move every backup of this game to the Trash."
 
 # ── Art ──
@@ -782,67 +746,57 @@ def art_remove(kind: str) -> str:
 CHECK_UPDATES = "Check for updates"          # the button labels come from these
 INSTALL_UPDATE = "Install update"            # first words: keep them first
 PROTON_RESCAN = "Look for newly installed Proton versions."
-CARD_SIZE = "Default: 180 px"
-PLAY_BUTTON = ("Shows a play button on a game's cover when you hover it. Click it to "
-               "start the game.\n\n"
-               "Off: no button. Double-click the cover to play.")
-RATING = ("Shows a row of stars on a game's cover when you hover it, so you can rate "
-          "it.\n\n"
-          "Off: no stars, and the name stays put instead of sliding up to make room.")
-TRAY_ON_LAUNCH = ("When a game starts, NAGO hides itself in the system tray, out of "
-                  "your way.\n\n"
-                  "Click the tray icon to bring it back, or turn on Restore on exit.")
-TRAY_SHOW_ON_EXIT = ("Brings NAGO back from the tray when you close the game it hid "
-                     "for (with several games running, when the last one closes).\n\n"
-                     "Only does something with Hide on launch on. Off: NAGO stays in the "
-                     "tray until you click its icon.")
-TRAY_ON_CLOSE = ("Closing NAGO's window hides it in the system tray instead of "
-                 "quitting, so it keeps tracking playtime and backing up saves of "
-                 "running games.\n\n"
-                 "To really quit, use Quit in the tray icon's menu.")
+CARD_SIZE = f"Default: {DEFAULTS['card_width']} px"
+PLAY_BUTTON = ("Show a Play button when you hover over a game cover. If you hide the "
+               "button, double-click the cover to play.")
+RATING = ("Show rating stars when you hover over a game cover. Turn this off to hide the "
+          "stars and keep the game name in place.")
+TRAY_ON_LAUNCH = ("Hide NAGO in the system tray when a game starts.\n\n"
+                  "Click the tray icon to bring it back, or enable Restore on exit.")
+TRAY_SHOW_ON_EXIT = ("Bring NAGO back when the last running game closes.\n\n"
+                     "This works with Hide on launch. If you leave it off, click the tray "
+                     "icon to reopen NAGO.")
+TRAY_ON_CLOSE = ("Keep NAGO running in the system tray when you close the window. It will "
+                 "keep tracking playtime and backing up saves.\n\n"
+                 "To exit completely, choose Quit from the tray icon’s menu.")
 HOVER_DETAILS = ("Show the name, playtime and the dark name fade only on the card under "
                  "your mouse.")
 SMOOTH_SCROLL = ("Smooth out mouse-wheel scrolling in the library.\n\n"
                  "Touchpads aren't affected: they're already smooth.")
 SGDB_SHOW = "Show or hide the key"
-GLOBAL_ENV = ("Used for every Proton and native game.\n\n"
-              "A game's own variables override these.")
+GLOBAL_ENV = ("Set default variables for Proton and native games. You can override them for "
+              "individual games.")
 REMOVE_VAR = "Remove variable"
 ADD_VAR = "Add variable"
-ENV_MANAGED = ("NAGO sets this variable itself, from your prefix, Proton and install "
-               "folder settings, so a value here is ignored.\n\n"
-               "Change the matching setting instead.")
+ENV_MANAGED = ("NAGO sets this variable automatically and ignores values entered here. "
+               "Change the corresponding prefix, Proton or install folder setting instead.")
 COMET_TOOL = ("Stands in for GOG Galaxy's background service.\n\n"
               "GOG games need it for online lobbies, achievements and friends. Without "
               "it, multiplayer is LAN only.")
-COMET_USER = ("The name comet shows to games. It isn't checked against your GOG "
-              "account: anything works.")
+COMET_USER = ("Choose the name comet shows to games. It can be different from your GOG "
+              "account name.")
 GOG_SIGNIN = ("You sign in on gog.com in your browser, so NAGO never sees your "
               "password. Only the login token is saved.")
-GOG_OPEN = ("Opens GOG's login page in your browser.\n\n"
-            "After signing in, copy the address from the address bar. NAGO watches the "
-            "clipboard for 2 minutes and picks up the code by itself.\n\n"
-            "Only GOG login addresses are read. Nothing else is read or kept.")
+GOG_OPEN = ("Sign in to GOG in your browser, then copy the full address from the address "
+            "bar.\n\n"
+            "For up to two minutes, NAGO checks copied text for the GOG sign-in link. It "
+            "uses the code automatically and discards unrelated text. Leaving the Tools tab "
+            "stops the check.")
 GOG_SUBMIT = "Sign in with the pasted code"
 GOG_LOGOUT = "Sign out. Removes NAGO's saved login token."
-NWJS_RUNTIME = ("The `nw` program from a Linux NW.js download (nwjs.io).\n\n"
-                "RPG Maker MV/MZ games are NW.js apps, so even Windows-only ones can run "
-                "natively with it: faster, and no Wine prefix. When you pick a game's "
-                "exe, NAGO checks for this and offers the choice.\n\n"
-                "One runtime serves every game, and nothing is copied into game "
-                "folders. About one game in five still breaks on upper/lower case in "
-                "file names: switch that game back to Proton.")
+NWJS_RUNTIME = ("Select the `nw` executable from the Linux version of NW.js at nwjs.io.\n\n"
+                "One runtime can run multiple RPG Maker MV/MZ games without copying files "
+                "into their folders. If a game can’t find files because of differences in "
+                "capitalization, switch it back to Proton.")
 NWJS_PICK = "Select the file called “nw” (no extension) inside the extracted NW.js folder."
 NWJS_UNSET = "Not set: RPG Maker games run through Proton."
-OPTI_MANAGER = ("Who provides OptiScaler for your games.\n\n"
-                "By NAGO: NAGO drops its own copy next to the game's exe while the game "
-                "runs, so only the game loads it, never its launcher. Every DLL name "
-                "works, plus ASI mode, OptiPatcher and a saved ini per game.\n\n"
-                "By Proton: the Proton build downloads its own copy into the prefix. "
-                "Needs GE-Proton 11 or newer, or Proton-CachyOS. Every program in the "
-                "prefix loads it, launchers too, and only dxgi, d3d12, dbghelp or winmm "
-                "work.\n\n"
-                "If NAGO's copy isn't installed yet, games use Proton's.")
+OPTI_MANAGER = ("Choose how to install OptiScaler.\n\n"
+                "By NAGO places a copy beside the game while it runs. This supports ASI "
+                "loading, OptiPatcher and separate settings for each game.\n\n"
+                "By Proton installs a copy in the prefix, so launchers can load it too. "
+                "Requires GE-Proton 11 or newer or Proton-CachyOS. Supported names include "
+                "`dxgi`, `d3d12`, `dbghelp` and `winmm`.\n\n"
+                "If NAGO’s copy is missing, NAGO falls back to Proton’s version.")
 OPTI_TOOL = "Turn it on per game in Edit → Display."
 ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
             "Only needed for games set to load OptiScaler through an ASI loader "

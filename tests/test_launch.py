@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from nago_launcher import launch, launch_build as build, library_page, tools
+from nago_launcher import config, launch, launch_build as build, library_page
 from nago_launcher.library_page import LibraryPage
 
 
@@ -36,7 +36,9 @@ class LaunchTests(unittest.TestCase):
         self.mock(patch.object(build, "_per_game_shader_cache_on", return_value=False))
         self.age = self.mock(patch.object(build, "_umu_since", return_value=None))
         self.local = self.mock(patch.object(build, "_newest_local_auto_proton", return_value="/local"))
-        self.save = self.mock(patch.object(tools, "merge_save_config"))
+        self.mock(patch.object(config, "CFG_PATH", home / "config.json"))
+        self.mock(patch.object(config, "_config_cache", None))
+        self.save = self.mock(patch.object(config, "_write_locked"))
 
     def mock(self, context):
         self.addCleanup(context.stop)

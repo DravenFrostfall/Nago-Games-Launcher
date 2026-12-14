@@ -10,9 +10,9 @@ from PyQt6.QtCore import pyqtSignal, QObject
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
+from .config import load_config
 from .common import APP_NAME, VERSION
 from .logs import _NAGOLog
-from .db import load_config
 from .gog import sweep_orphan_comets
 from .assets import LOGO_PATH
 from .theme import _apply_palette, _apply_stylesheet
@@ -225,7 +225,8 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     # _apply_stylesheet (called below) also calls _apply_palette, but doing it
     # here first ensures file dialogs and message boxes that Qt creates before
     # MainWindow inherit the correct palette from the start.
-    _apply_palette(app, load_config())
+    profile = load_config()
+    _apply_palette(app, profile)
 
     # Install NAGO's custom style proxy — draws checkboxes using Phosphor icons.
     app.setStyle(NAGOStyle("Fusion"))
@@ -243,7 +244,7 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     app.installEventFilter(_edit_menu_filter)
 
     # Load and apply stylesheet with accent color from config.
-    _apply_stylesheet(app, load_config())
+    _apply_stylesheet(app, profile)
 
     # Clear comet instances orphaned by a previous hard crash — a crash skips
     # closeEvent, so yesterday's comet would still hold port 9977 and get
@@ -281,28 +282,11 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
 
     exit_code = app.exec()
 
-    # PIN app AND win IN MODULE GLOBALS — do not remove.
-    #
-    # History: `del app` SEGV'd (SIP registry walk, see below). Removing the
-    # explicit teardown (build 16:40) did NOT fix it — the 21:13 core dump
-    # shows the same SEGV from _PyEval_FrameClearAndPop: `app` is a LOCAL, so
-    # returning from this function clears the frame, drops the last reference,
-    # and deallocs QApplication anyway. Same walk, new trigger.
-    #
-    # The dealloc itself is the problem: sipWrapper_dealloc →
-    # release_QApplication → sip_api_visit_wrappers → cleanup_qobject, which
-    # SEGVs on Python 3.14 + SIP 13.11 whenever ANY wrapper in the process has
-    # gone stale (upstream SIP bug — not fixable from here; per-wrapper
-    # hand-deletion was tried 11-07-2026 and lost to whack-a-mole).
-    #
-    # So: park both objects in module globals. Refcount can never reach zero,
-    # dealloc never runs, the walk never happens. main() calls os._exit()
-    # right after we return — the OS reclaims everything; this "leak" lives
-    # for microseconds. Background workers are already stopped via the
-    # _NAGOThread registry before exec() returns, so nothing is mid-write.
-    #
-    # DELETE THIS WORKAROUND when Fedora ships python-pyqt6-sip 13.12+
-    # (check: dnf list python-pyqt6-sip).
+    # Keep both wrappers alive until main calls os._exit(). Returning with
+    # only local references would release QApplication as the frame unwinds.
+    # Python 3.14 with SIP 13.11 walks every wrapper at this point, and one
+    # stale wrapper can segfault in cleanup_qobject. _NAGOThread workers have
+    # already stopped. Recheck teardown on Fedora with SIP 13.12 or newer.
     global _PINNED_QT_ROOTS
     _PINNED_QT_ROOTS = (app, win)
 

@@ -2,7 +2,7 @@
 import json
 from unittest.mock import Mock
 
-from nago_launcher import db, library_page
+from nago_launcher import config as profile, db, library_page
 from nago_launcher.settings_page import SettingsPage
 from profile_case import DesktopCase
 
@@ -10,7 +10,7 @@ from profile_case import DesktopCase
 class LibraryTests(DesktopCase):
     def setUp(self):
         super().setUp()
-        self.page = library_page.LibraryPage(db.load_config())
+        self.page = library_page.LibraryPage(profile.load_config())
         self.page._initial_done = True
 
     def test_filtered_reordering_preserves_hidden_and_unmatched_slots(self):
@@ -66,12 +66,12 @@ class LibraryTests(DesktopCase):
 
 class SettingsTests(DesktopCase):
     def test_save_merges_background_changes_and_revert_drops_unsaved_edits(self):
-        settings = SettingsPage(db.load_config())
+        settings = SettingsPage(profile.load_config())
         settings._add_env_row("WINEDLLOVERRIDES", "dinput8=n,b")
         settings._pg_shader_cache_chk.setChecked(True)
-        db.merge_save_config({"umu_checked": {"runtime": 123}})
+        profile.merge_save_config({"umu_checked": {"runtime": 123}})
         settings._save()
-        saved = json.loads(db.CFG_PATH.read_text())
+        saved = json.loads(profile.CFG_PATH.read_text())
         self.assertEqual(saved["umu_checked"], {"runtime": 123})
         self.assertTrue(saved["per_game_shader_cache"])
         self.assertEqual(saved["global_env"], "WINEDLLOVERRIDES=dinput8=n,b")

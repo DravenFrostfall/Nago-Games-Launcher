@@ -16,12 +16,13 @@ from PyQt6.QtWidgets import (
     QStyleOptionButton, QWidget,
 )
 
+from .config import get_setting
 from .common import (
     _human_size, LUDUSAVI_AUTO_BACKUPS, LUDUSAVI_BACKUPS, LUDUSAVI_MANUAL_BACKUPS,
     NAGO_SAVE_BACKUPS, UTIL_NOUN,
 )
 from .logs import _NAGOLog
-from .db import db_con, format_playtime, load_config
+from .db import db_con, format_playtime
 from .assets import PH
 from .theme import _current_theme, _pill_sizes, _t, _tint, DEFAULT_ACCENT
 from .icons import _load_phosphor_font, _ph_family, _ph_fill_family
@@ -867,10 +868,10 @@ class GameCard(QFrame):
         )
         # Respect the "show play button" setting — read from config at card creation.
         # Updated live via update_play_button() when settings change.
-        self._play_button_enabled = bool(load_config().get("show_play_button", True))
+        self._play_button_enabled = bool(get_setting("show_play_button"))
         # Respect the "show rating" setting — hover star row + name slide.
         # Updated live via update_show_rating() when settings change.
-        self._show_rating = bool(load_config().get("show_rating", True))
+        self._show_rating = bool(get_setting("show_rating"))
         # Star row must sit ABOVE the hover overlay so it receives mouse events
         # (the overlay covers the whole card and would swallow clicks otherwise).
         self._star_row.raise_()

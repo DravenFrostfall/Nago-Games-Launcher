@@ -1,7 +1,7 @@
 """Use real SQLite migrations and filesystem fixtures. Never delete a game."""
 from unittest.mock import patch
 
-from nago_launcher import backup_engine as backups, db, prefix, removal
+from nago_launcher import backup_engine as backups, config as profile, db, prefix, removal
 from profile_case import ProfileCase
 
 
@@ -107,7 +107,7 @@ class PrefixTests(ProfileCase):
         self.con.commit()
         self.prefixes = self.root / "prefixes"
         self.prefixes.mkdir()
-        db.merge_save_config({"prefixes_path": str(self.prefixes)})
+        profile.merge_save_config({"prefixes_path": str(self.prefixes)})
         self.game = dict(id=1, game_type="proton", name="Demo", prefix_owned=1)
 
     def test_legacy_recovery_prefers_exact_id_and_pins_across_rename(self):

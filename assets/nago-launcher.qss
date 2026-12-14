@@ -65,68 +65,6 @@ QTabWidget#dlgTabs QTabBar::tab:selected {
     border-bottom: 2px solid __ACCENT__;
 }
 
-/* ── Settings island ── */
-QFrame#settingsIsland {
-    background: transparent;
-    border: none;
-}
-QWidget#settingsTabBar {
-    background: transparent;
-}
-QPushButton#settingsTabBtn {
-    background: transparent;
-    border: none;
-    border-top: 2px solid transparent;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
-    border-bottom-left-radius: 0px;
-    border-bottom-right-radius: 0px;
-    padding: 9px 20px 10px 20px;
-    color: __T_TEXT6__;
-    font-size: 14px;
-    font-weight: 600;
-}
-QPushButton#settingsTabBtn:hover {
-    color: __T_TEXT3__;
-    background: __T_BTN_HOVER_OVERLAY__;
-}
-/* Island colour has its own token (__T_ISLAND_BG__) so the island can differ
-   from the sidebar and from the settingsSection cards it holds. The checked
-   tab must match the island exactly — it is drawn as part of it. */
-QPushButton#settingsTabBtn:checked {
-    background: __T_ISLAND_BG__;
-    border: 1px solid __T_BORDER__;
-    border-bottom: 2px solid transparent;
-    border-top: 2px solid __ACCENT__;
-    padding: 9px 20px 12px 20px;
-    margin-bottom: -4px;
-    color: __T_TEXT__;
-}
-
-/* ── Settings page themed widgets ── */
-QFrame#settingsSep {
-    background: __T_BORDER2__;
-    border: none;
-    max-height: 1px;
-    min-height: 1px;
-    margin: 4px 0;
-}
-
-/* Vertical separator. settingsSep pins max-height:1px, which is right for a
-   horizontal rule but collapses a vertical one to a 1x1 dot regardless of
-   setFixedSize(). Same colour, clamp on the other axis. */
-QFrame#settingsVSep {
-    background: __T_BORDER2__;
-    border: none;
-    max-width: 1px;
-    min-width: 1px;
-    margin: 0 0;
-}
-QLabel#settingsMuted {
-    font-size: 12px;
-    color: __T_TEXT4__;
-    background: transparent;
-}
 QLabel#settingsPill {
     font-size: 11px;
     color: __T_PILL_FG__;
@@ -964,8 +902,6 @@ QWidget#libraryViewport { background: __T_BG__; }
    pointer leaving the button. __T_PRESS__ is a dedicated value per theme,
    darker than hover in both: 20 vs 66 dark, 213 vs 240 light.
 
-   settingsTabBtn is intentionally absent: it is a toggle, and its :checked rule
-   is the feedback. phIcon likewise: transparent background, nothing to darken.
    ═══════════════════════════════════════════════════════════════════════════ */
 QPushButton#primary:pressed {
     background: __ACCENT_DARK__;

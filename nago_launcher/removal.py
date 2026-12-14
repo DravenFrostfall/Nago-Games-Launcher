@@ -15,13 +15,14 @@ from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
 
+from .config import load_config, merge_save_config
 from .common import (
     _home_short, _human_size, _MONTH_ABBR, ART_PATH, NAGO_HOME, NAGO_SAVE_BACKUPS,
     PREFIXES_PATH, THUMB_CACHE, TOOLS_HOME, UMU_HOME, UTIL_NOUN, UTIL_NOUN_PLURAL,
     XDG_DATA,
 )
 from .logs import _NAGOLog
-from .db import db_con, load_config, merge_save_config
+from .db import db_con
 from .gog import COMET_XDG_DATA
 from .icons import ph_label
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox
@@ -101,19 +102,6 @@ _ARCHIVE_RUNTIME_COLS = (
     "no_ntsync", "legacy_mediaconv", "video_decode_mode", "vn_jp_locale",
     "legacy_dx",
 )
-
-
-# Legacy DirectX via Vulkan (Proton tab › Fixes). Direct3D 8 through DXVK, and
-# DirectDraw / Direct3D 7 through D7VK — older games, many visual novels among
-# them, where Wine's own OpenGL path stutters or draws wrong. Opt-in per game:
-# both builds keep it off by default. GE-Proton and Proton Wineland read
-# different names for D7VK; each is inert on the build that doesn't read it
-# (checked in both launch scripts, Nov 2026).
-_LEGACY_DX_ENV = {
-    "PROTON_DXVK_D3D8": "1",     # both
-    "PROTON_USE_D7VK": "1",      # GE-Proton
-    "PROTON_D7VK_DDRAW": "1",    # Proton Wineland
-}
 
 
 def _runtime_family(game_type: str) -> str:

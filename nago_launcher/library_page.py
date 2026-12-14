@@ -20,20 +20,23 @@ from PyQt6.QtWidgets import (
     QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from . import library_model, theme
+from .config import browse_dir, clean_sgdb_key, get_setting, remember_browse_dir
 from .common import (
     _fmt_stamp_short, _pil_image, _util, _utils, ART_PATH,
     NAGO_HOME, UTIL_NOUN,
 )
 from .logs import _NAGOLog, log_command, log_env
 from .db import (
+    db_category_positions, db_get_game, db_update_game,
     _save_icon_bytes, db_con, db_get_categories, db_get_game_categories,
-    db_set_game_categories, load_config, merge_save_config,
+    db_set_game_categories,
 )
 from .gog import (
     _comet_reap, _parse_upscale_crop, _upscaler_log_pump, COMET_PORT,
     SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL,
 )
-from .theme import _set_card_style_flags, DEFAULT_ACCENT
+from .theme import _set_card_style_flags
 from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothScroller
 from .prefix import (
@@ -50,7 +53,7 @@ from .backup_ui import run_job
 from .saves_ui import (
     ManualBackupWorker,
 )
-from .proton import resolve_proton_value
+from .proton import proton_directory, resolve_proton_value
 from .processes import (
     _any_pid_alive, _count_wineprefix_processes, _DX_APIS, _DX_DDRAW_SETTLED,
     _dx_game_pid, _DX_RULES, _DX_SCAN_AT, _dx_scan_maps, _dx_verdict,
@@ -79,7 +82,6 @@ from .cards import GameCard
 from .game_dialog import GameDialog
 from .art_dialogs import _art_src_of, _set_art_src, ArtPickerDialog
 from .launch_build import fill_plan, LaunchAbort, new_plan, runner_flags
-from . import theme  # live settings: read as theme.NAME so changes are seen
 
 
 # ── Library Page ───────────────────────────────────────────────────────────────
@@ -177,9 +179,8 @@ class LibraryPage(QWidget):
         # off the steam:// URL, so we watch registry.vdf instead.
         # Maps appid_str -> (game_id, post_exit_cmd_string, launched_at_monotonic).
         self._steam_watched: dict[str, tuple] = {}
-        # appids confirmed running at least once this launch. The exit used to
-        # read the card's is_running, which a library rebuild resets — a game
-        # closing right after a rebuild was then treated as "never started".
+        # Track Steam app IDs independently of cards. Rebuilding the grid resets card
+        # state and must not hide a subsequent game exit.
         self._steam_seen: set = set()
         # appid -> pids last seen carrying it, and when the full /proc scan
         # last ran (see the Steam part of _poll_running_games).
@@ -217,12 +218,8 @@ class LibraryPage(QWidget):
         # A permanently-running 2s timer costs nothing measurable but blocks
         # CPU deep-idle for no reason while the library just sits open.
         self._build()
-        # First load of the cards: MainWindow calls _initial_reload right after
-        # the window's first frame. This used to be a 0 ms timer, meant to let
-        # the window paint first — but a 0 ms timer fires before the compositor
-        # has shown the window, so both grids (cards, DB, cover worker) were
-        # built while the user was still looking at nothing. The timer below
-        # is only a fallback for a page whose window never reports a frame.
+        # MainWindow loads cards after the first frame. A zero-delay timer can run before
+        # the compositor shows it. Fall back if the frame signal never arrives.
         QTimer.singleShot(1500, self._initial_reload)
 
     def _build(self):
@@ -236,7 +233,7 @@ class LibraryPage(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.container = _LibraryGrid()
         self.container.setObjectName("libraryGrid")
-        self.container.set_accent(self.config.get("accent_color", DEFAULT_ACCENT))
+        self.container.set_accent(get_setting("accent_color", self.config))
         self.container.reorder_requested.connect(self._reorder_games)
         self.scroll.setObjectName("libraryScroll")
         self.scroll.viewport().setObjectName("libraryViewport")
@@ -247,7 +244,7 @@ class LibraryPage(QWidget):
             self.scroll,
             blocked=lambda: self.container._drag_src_card is not None,
             on_glide_changed=self.container._set_gliding)
-        self._smooth.enabled = bool(self.config.get("smooth_scroll", True))
+        self._smooth.enabled = bool(get_setting("smooth_scroll", self.config))
         self.container._glide_cancel = self._smooth.cancel
         # Auto-hide: the handle is transparent while idle (QSS sbIdle rule)
         # and snaps back on any scroll, hover or drag. No fade on purpose —
@@ -478,44 +475,16 @@ class LibraryPage(QWidget):
 
     def _apply_filter(self, filter_text: str = "", category_id: int = None,
                       _reflow: bool = True):
-        """Show/hide existing cards to match the current view + search.
-        No DB access, no widget creation. Safe to call on every keystroke."""
+        """Apply the current view and search without recreating cards."""
         self._current_category_id = category_id
         self._current_filter_text = filter_text
-
-        ft = filter_text.lower()
-
+        positions = None
         if category_id is not None:
-            con = db_con()
-            rows = con.execute(
-                "SELECT game_id, sort_pos FROM game_categories WHERE category_id=?",
-                (category_id,)
-            ).fetchall()
-            con.close()
-            cat_sort = {gid: pos for gid, pos in rows}
-            visible = [
-                g for g in self._all_games
-                if g["id"] in cat_sort
-                and (not ft or ft in g["name"].lower())
-                and (self._show_hidden == bool(g.get("hidden", 0)))
-            ]
-            visible.sort(key=lambda g: (cat_sort[g["id"]], g["name"].lower()))
-        else:
-            visible = [
-                g for g in self._all_games
-                if (not ft or ft in g["name"].lower())
-                and (self._show_hidden == bool(g.get("hidden", 0)))
-            ]
-
+            with closing(db_con()) as con:
+                positions = db_category_positions(con, category_id)
+        visible, total = library_model.filter_games(
+            self._all_games, filter_text, hidden=self._show_hidden, positions=positions)
         self._games = visible
-        # The top bar's count: what this view holds, whatever is typed in the
-        # search box (with "show hidden" on, the view is the hidden ones).
-        if ft:
-            _in_view = (lambda g: g["id"] in cat_sort) if category_id is not None else (lambda g: True)
-            total = sum(1 for g in self._all_games
-                        if _in_view(g) and self._show_hidden == bool(g.get("hidden", 0)))
-        else:
-            total = len(visible)
         self.last_count = -1 if (not visible and not getattr(self, "_initial_done", False)) else total
         self.view_count.emit(self.last_count)
 
@@ -536,7 +505,7 @@ class LibraryPage(QWidget):
                 # and the Tools page, and "No games yet" on an empty Tools
                 # grid reads wrong.
                 _noun = "tools" if self._is_tool else "games"
-                if ft:
+                if filter_text:
                     empty_msg = "No matches found"
                     hint_msg = "Clear the search or try another name"
                 elif self._show_hidden:
@@ -589,7 +558,7 @@ class LibraryPage(QWidget):
 
     def _startup_steam_sync(self):
         """Launch a background Steam playtime fetch. Called once at startup."""
-        key = self.config.get("steam_api_key", "").strip()
+        key = get_setting("steam_api_key", self.config).strip()
         if not key:
             return
         # The Tools page runs this too; neither page asks Steam's API for
@@ -659,22 +628,14 @@ class LibraryPage(QWidget):
             card.apply_composed_cover(img, getattr(self, "_thumb_scrim", True))
 
     def _launch_game(self, game: dict):
-        # Phase 1 of 2 — guard, then run all blocking pre-launch work
-        # (HDR probes/enable, pre-launch cmd, gamescope probes) in a
-        # _LaunchPrepWorker thread. Phase 2 (_launch_game_phase2) continues
-        # on the main thread once prep is done. Split so a hung pre-launch
-        # command or stalled display probe can no longer freeze the UI —
-        # previously up to ~57s of accumulated subprocess timeouts ran
-        # inline on the Qt main thread.
+        # Run blocking display probes and user commands in _LaunchPrepWorker. Its ready
+        # signal resumes the launch on the Qt main thread.
         from .launch import _LaunchPrepWorker  # late import: launch imports this module
         gid = game.get("id")
         if (gid in self._running_games
                 or gid in self._launching_games
                 or any(e[0] == gid for e in self._steam_watched.values())):
-            # Say why. This used to return in total silence, which made a
-            # wedged tracker indistinguishable from a broken launch: the card
-            # showed running, Play did nothing, and nothing anywhere recorded
-            # a reason. Name the condition in both the log and the status bar.
+            # Report which tracker blocked the launch in the log and status bar.
             if gid in self._running_games:
                 _why = "NAGO still has it marked as running"
             elif gid in self._launching_games:
@@ -693,11 +654,8 @@ class LibraryPage(QWidget):
                 f"{game.get('name', 'Game')} won't start — {_why}. "
                 f"Use Force Terminate to clear it.")
             return
-        # Everything that can stop a launch is checked HERE, before prep
-        # touches the display or runs the user's pre-launch command. Phase 2
-        # used to discover a missing Steam / appid / umu / Wine, or the user
-        # cancelling the NW.js question, only after HDR had already been
-        # switched on — and several of those returns left it on.
+        # Check runners and resolve prompts before changing HDR or running user commands.
+        # Cancellation must leave the display untouched.
         clicked = time.monotonic()
         try:
             _pre_notes = self._preflight_launch(game)
@@ -707,10 +665,7 @@ class LibraryPage(QWidget):
             self._launch_clicked[gid] = clicked
             self._set_card_running(gid, False, launching=True)
             self.status_message.emit(f"Launching {game['name']}…")
-            # Start this launch's record now, so lines the prep worker logs (HDR
-            # timeouts, pre-launch command failures, gamescope probe fallbacks)
-            # survive into it as 'Pre-launch notes'. Phase 2 used to clear here
-            # and silently dropped them.
+            # Clear the log before the worker starts so its warnings survive into phase 2.
             _NAGOLog.clear_launch()
             for _ln in _pre_notes:
                 _NAGOLog.launch(_ln)
@@ -852,7 +807,7 @@ class LibraryPage(QWidget):
         # the question is asked at most once per game and the entry stops
         # claiming NW.js the moment the user declines.
         if bool(game.get("use_nwjs")) and not _nwjs_active:
-            _nwjs_cfg_path = (load_config().get("nwjs_path", "") or "").strip()
+            _nwjs_cfg_path = (get_setting("nwjs_path") or "").strip()
             _nw_why = ("no runtime is set in Settings" if not _nwjs_cfg_path
                        else f"not found at:\n{_nwjs_cfg_path}"
                        if not Path(_nwjs_cfg_path).is_file()
@@ -905,7 +860,7 @@ class LibraryPage(QWidget):
         _needs_runner = (not _nwjs_active
                          and (gtype in ("proton", "gog") or _nwjs_fallback))
         if _needs_runner:
-            _proton = game.get("proton_path") or self.config.get("default_proton", "")
+            _proton = game.get("proton_path") or get_setting("default_proton", self.config)
             if _proton == SYSTEM_WINE_SENTINEL:
                 if not shutil.which("wine"):
                     _NAGOLog.session(f"[warn] launch cancelled — '{gname}': System Wine not found")
@@ -1350,23 +1305,12 @@ class LibraryPage(QWidget):
                               lambda: _finished("backup still running after 5 min — "
                                                 "running it anyway"))
         # Read the game row from DB so we have a fresh copy with all fields.
-        con = None
-        game = None
         try:
-            con = db_con()
-            cur = con.execute("SELECT * FROM games WHERE id=?", (gid,))
-            row = cur.fetchone()
-            if row:
-                cols = [d[0] for d in cur.description]
-                game = dict(zip(cols, row))
+            game = db_get_game(gid)
         except Exception as e:
             _NAGOLog.session(f"[auto-backup] DB read failed for game {gid}: {e}")
             _finished()
             return
-        finally:
-            if con:
-                try: con.close()
-                except Exception: pass
 
         if not game:
             _finished()
@@ -2057,7 +2001,7 @@ class LibraryPage(QWidget):
                     # value is higher, so it can't shrink a fresh local bump).
                     self._flush_playtime(gid, final=True)
                     # ── Steam exit: sync authoritative playtime (background) ─
-                    _key = self.config.get("steam_api_key", "")
+                    _key = get_setting("steam_api_key", self.config)
                     if _key:
                         _w = SteamPlaytimeWorker(_key)
                         def _on_exit_pt(bulk, _gid=gid, _appid=appid):
@@ -2249,7 +2193,7 @@ class LibraryPage(QWidget):
                 # umu reports the display name, which can differ from the
                 # folder (CachyOS: 'Proton-CachyOS Latest' in '...-x86_64_v3').
                 # A pinned real folder is what ran.
-                pp = (row[2] or self.config.get("default_proton", "") or "").strip()
+                pp = (row[2] or get_setting("default_proton", self.config) or "").strip()
                 if pp and pp not in (UMU_DEFAULT_SENTINEL, "GE-Proton", SYSTEM_WINE_SENTINEL):
                     ppd = Path(pp)
                     if ppd.name == "proton":
@@ -2366,47 +2310,7 @@ class LibraryPage(QWidget):
             # Keep the runner, tool prefix and edited playtime in one transaction.
             try:
                 with closing(db_con()) as con, con:
-                    updated = con.execute("""
-                        UPDATE games SET name=?, exe_path=?, game_type=?, proton_path=?,
-                                         umu_enabled=?, umu_gameid=?, umu_store=?,
-                                         launch_args=?, env_vars=?, vn_jp_locale=?,
-                                         use_wined3d=?, use_wow64=?, use_wayland=?,
-                                         no_esync=?, no_fsync=?, no_ntsync=?,
-                                         legacy_mediaconv=?, video_decode_mode=?,
-                                         pre_launch_cmd=?, post_exit_cmd=?,
-                                         auto_backup=?, use_ludusavi=?,
-                                         gamescope_enabled=?,
-                                         upscale_enabled=?, upscale_model=?, upscale_crop=?,
-                                         hdr_enabled=?, hdr_monitor=?, gog_id=?,
-                                         fsr4_upgrade=?, optiscaler_dll=?, fsr4_indicator=?,
-                                         mangohud_enabled=?, fps_limit=?, rating=?, store_url=?,
-                                         install_dir=?,
-                                         is_tool=?, tool_dpi=?, use_comet=?,
-                                         steam_opts=?, use_nwjs=?
-                        WHERE id=?
-                    """, (d["name"], d["exe_path"], d["game_type"], d["proton_path"],
-                          d["umu_enabled"], d["umu_gameid"], d["umu_store"],
-                          d["launch_args"], d["env_vars"], d.get("vn_jp_locale", 0),
-                          d.get("use_wined3d", 0), d.get("use_wow64", 0), d.get("use_wayland", 0),
-                          d.get("no_esync", 0), d.get("no_fsync", 0), d.get("no_ntsync", 0),
-                          d.get("legacy_mediaconv", 0), d.get("video_decode_mode", "default"),
-                          d["pre_launch_cmd"], d["post_exit_cmd"],
-                          d.get("auto_backup", 0),
-                          d.get("use_ludusavi", 1),
-                          d.get("gamescope_enabled", 0),
-                          d.get("upscale_enabled", 0), d.get("upscale_model", "fast"),
-                          d.get("upscale_crop", ""),
-                          d.get("hdr_enabled", 0), d.get("hdr_monitor", ""), d.get("gog_id", ""),
-                          d.get("fsr4_upgrade", ""), d.get("optiscaler_dll", ""), d.get("fsr4_indicator", 0),
-                          d.get("mangohud_enabled", 0), d.get("fps_limit", 0), d.get("rating", 0), d.get("store_url", ""),
-                          d.get("install_dir", ""),
-                          d.get("is_tool", 0), d.get("tool_dpi", 0), d.get("use_comet", 0),
-                          d.get("steam_opts", ""), d.get("use_nwjs", 0),
-                          game["id"]))
-                    con.execute("UPDATE games SET legacy_dx=? WHERE id=?",
-                                (d.get("legacy_dx", 0), game["id"]))
-                    if updated.rowcount != 1:
-                        raise sqlite3.DatabaseError("Entry no longer exists")
+                    db_update_game(con, game["id"], d)
                     if _now_tool:
                         choice = (d.get("_prefix_dropdown_choice") or "").strip()
                         if choice or game.get("prefix_owned") == 0:
@@ -2452,7 +2356,7 @@ class LibraryPage(QWidget):
     def _make_card(self, game: dict) -> "GameCard":
         """A card wired to this page. The one place cards are built, so a new
         card action can't be connected in one spot and forgotten in another."""
-        card = GameCard(game, accent_color=self.config.get("accent_color", DEFAULT_ACCENT))
+        card = GameCard(game, accent_color=get_setting("accent_color", self.config))
         card.launch_requested.connect(self._launch_game)
         card.edit_requested.connect(self._edit_game)
         card.delete_requested.connect(self._delete_game)
@@ -2470,12 +2374,7 @@ class LibraryPage(QWidget):
 
     def _entry_row(self, gid: int) -> "dict | None":
         try:
-            con = db_con()
-            cur = con.execute("SELECT * FROM games WHERE id=?", (gid,))
-            r = cur.fetchone()
-            cols = [d[0] for d in cur.description]
-            con.close()
-            return dict(zip(cols, r)) if r else None
+            return db_get_game(gid)
         except Exception as e:
             _NAGOLog.session(f"[warn] _entry_row({gid}): {e}")
             return None
@@ -2724,23 +2623,16 @@ class LibraryPage(QWidget):
         # The card no longer belongs in this view — re-filter in-place
         self._apply_filter(self._current_filter_text, self._current_category_id)
 
-    def _prefix_peers_running(self, pfx: str, exclude_gid: int) -> list[str]:
-        """Names of OTHER currently-running entries whose prefix is the same
-        folder as `pfx`. Checks this page AND its sibling grid, because Library
-        and Tools are separate LibraryPage instances with separate
-        _running_games dicts — a tool sharing a game's prefix lives in the other
-        one. Compares RESOLVED paths so a symlinked or trailing-slash variant
-        still matches. Never raises; on error it returns what it has, and an
-        empty list simply means 'sweep is safe'."""
+    def _running_prefix_rows(self, pfx: str, exclude_gid: int):
+        """Yield matching games and tools from both grids, including symlink aliases."""
         try:
             target = _norm_prefix_path(pfx)   # also folds a trailing 'pfx'
         except Exception:
-            return []
+            return
         pages = [self]
         sib = getattr(self, "_sibling_page", None)
         if sib is not None:
             pages.append(sib)
-        names: list[str] = []
         for page in pages:
             try:
                 running = list(getattr(page, "_running_games", {}).keys())
@@ -2760,10 +2652,11 @@ class LibraryPage(QWidget):
                 except Exception:
                     continue
                 if rp == target:
-                    nm = row.get("name") or "(unnamed)"
-                    if nm not in names:
-                        names.append(nm)
-        return names
+                    yield row
+
+    def _prefix_peers_running(self, pfx: str, exclude_gid: int) -> list[str]:
+        rows = self._running_prefix_rows(pfx, exclude_gid)
+        return list(dict.fromkeys(row.get("name") or "(unnamed)" for row in rows))
 
     def _prefix_peer_runner_mismatch(self, pfx: str, exclude_gid: int,
                                      this_runner: str) -> list[str]:
@@ -2786,53 +2679,16 @@ class LibraryPage(QWidget):
         """
         def _norm(val: str) -> str:
             val = (val or "").strip()
-            if not val or val in (UMU_DEFAULT_SENTINEL, "GE-Proton", SYSTEM_WINE_SENTINEL):
-                return val
             try:
-                p = Path(val).resolve()
-                if p.is_file() and p.name == "proton":
-                    return str(p.parent)
-                if p.is_dir():
-                    return str(p)
-            except Exception:
-                pass
-            return val
+                return proton_directory(val)
+            except (OSError, RuntimeError, ValueError):
+                return val
 
         mine = _norm(this_runner)
-        try:
-            target = _norm_prefix_path(pfx)   # also folds a trailing 'pfx'
-        except Exception:
-            return []
-        pages = [self]
-        sib = getattr(self, "_sibling_page", None)
-        if sib is not None:
-            pages.append(sib)
-        out: list[str] = []
-        for page in pages:
-            try:
-                running = list(getattr(page, "_running_games", {}).keys())
-                rows = getattr(page, "_all_games", [])
-            except Exception:
-                continue
-            for rgid in running:
-                if rgid == exclude_gid:
-                    continue
-                row = next((g for g in rows if g.get("id") == rgid), None)
-                if row is None:
-                    continue
-                if (row.get("game_type") or "") not in ("proton", "gog"):
-                    continue
-                try:
-                    rp = _norm_prefix_path(resolve_prefix(row, persist=False))
-                except Exception:
-                    continue
-                if rp != target:
-                    continue
-                if _norm(row.get("proton_path") or "") != mine:
-                    nm = row.get("name") or "(unnamed)"
-                    if nm not in out:
-                        out.append(nm)
-        return out
+        return list(dict.fromkeys(
+            row.get("name") or "(unnamed)"
+            for row in self._running_prefix_rows(pfx, exclude_gid)
+            if _norm(row.get("proton_path") or "") != mine))
 
     def _force_terminate_game(self, game: dict):
         """Force-kill a running game and everything it spawned (gamescope,
@@ -2873,13 +2729,8 @@ class LibraryPage(QWidget):
             self.status_message.emit(f"Launch cancelled: {gname}")
             return
 
-        # Resolve the prefix id-anchored, exactly like _delete_prefix does.
-        # Previously this used a bespoke `stored if Path(stored).exists() else
-        # get_game_prefix(...)` fallback, which had two faults: get_game_prefix
-        # mkdir()s the folder (a force-KILL must never create a prefix), and a
-        # stored path that isn't currently on disk — e.g. a prefix on an
-        # unmounted drive — silently fell through to the DERIVED path, so the
-        # sweep targeted the wrong prefix entirely.
+        # A forced stop must never create a prefix or redirect the sweep to another folder
+        # when a pinned drive is unmounted. Use the same ID-based resolution as deletion.
         pfx = ""
         peers: list[str] = []
         if gtype in ("proton", "gog"):
@@ -3185,7 +3036,7 @@ class LibraryPage(QWidget):
 
         # Runner first: umu for Proton, system wine for System Wine entries.
         _runner = _resolve_prefix_run_runner(resolve_proton_value(
-            game.get("proton_path") or self.config.get("default_proton", ""),
+            game.get("proton_path") or get_setting("default_proton", self.config),
             self.config)[0])
         if _runner["error"]:
             NAGOMessageBox.warning(self, _runner["error_title"], _runner["error"])
@@ -3194,15 +3045,14 @@ class LibraryPage(QWidget):
 
         downloads = Path.home() / "Downloads"
         fallback_dir = str(downloads) if downloads.exists() else str(Path.home())
-        start_dir = self.config.get("last_browse_dir", fallback_dir)
+        start_dir = browse_dir(fallback_dir)
         exe_path, _ = QFileDialog.getOpenFileName(
             self, "Select File to Run in Prefix", start_dir,
             "Windows files (*.exe *.msi *.bat *.cmd);;All files (*)"
         )
         if not exe_path:
             return
-        self.config["last_browse_dir"] = str(Path(exe_path).parent)
-        merge_save_config({"last_browse_dir": self.config["last_browse_dir"]})
+        remember_browse_dir(self.config, exe_path)
 
         # Prefix resolution — resolve_prefix(), the same as the game launch, so
         # this can never install into a different folder than the game runs in.
@@ -3326,44 +3176,18 @@ class LibraryPage(QWidget):
         """Move src_id to just before target_id in the sort order.
         target_id == -1 means append at end.
         Persists sort_pos as clean contiguous integers."""
-        if src_id == target_id:
-            return
-        cat_id = getattr(self, "_current_category_id", None)
-        ids = [g["id"] for g in self._games]
-        if src_id not in ids:
-            return
-        if target_id != -1 and target_id not in ids:
+        cat_id = self._current_category_id
+        new_order = library_model.move_before([g["id"] for g in self._games], src_id, target_id)
+        if new_order is None:
             return
 
-        new_order = [gid for gid in ids if gid != src_id]
-        if target_id == -1:
-            new_order.append(src_id)
-        else:
-            tgt_idx = new_order.index(target_id)
-            new_order.insert(tgt_idx, src_id)
-
-        if new_order == ids:
-            return
-
-        # Replace only the slots occupied by visible cards. Numbering the
-        # filtered subset from zero collides with hidden and unmatched cards.
         con = db_con()
         try:
-            scope = self._all_games
-            if cat_id is not None:
-                positions = dict(con.execute(
-                    "SELECT game_id, sort_pos FROM game_categories WHERE category_id=?",
-                    (cat_id,)
-                ))
-                scope = sorted((g for g in scope if g["id"] in positions),
-                               key=lambda g: (positions[g["id"]], g["name"].lower()))
-
-            visible = set(ids)
-            if not visible.issubset(g["id"] for g in scope):
-                return  # category membership changed during the drag
-            replacements = iter(new_order)
-            full_order = [next(replacements) if g["id"] in visible else g["id"]
-                          for g in scope]
+            positions = db_category_positions(con, cat_id) if cat_id is not None else None
+            scope = library_model.category_order(self._all_games, positions)
+            full_order = library_model.replace_visible_slots(scope, new_order)
+            if full_order is None:
+                return
             if cat_id is None:
                 con.executemany("UPDATE games SET sort_pos=? WHERE id=?", enumerate(full_order))
             else:
@@ -3389,7 +3213,7 @@ class LibraryPage(QWidget):
         """Right-click › Change Art…: the Game art window, saved straight to
         the game (no Edit dialog in between). Opens without an API key too —
         local files still work."""
-        key = self.config.get("sgdb_key", "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key", self.config))
         row = self._entry_row(game["id"]) or game
         def _cur(k):
             v = (row.get(k) or "").strip()
@@ -3495,7 +3319,7 @@ class LibraryPage(QWidget):
             # has from the _NAGOThread base.
             self._dw.stop_safely()
             self._dw = None
-        self._dw = SGDBWorker(self.config.get("sgdb_key", ""))
+        self._dw = SGDBWorker(get_setting("sgdb_key", self.config))
         self._dw.cover_downloaded.connect(self._on_cover_downloaded)
         self._dw.error.connect(lambda e: (
             self.status_message.emit(f"Cover error: {e}"),

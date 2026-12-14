@@ -15,11 +15,12 @@ from PyQt6.QtWidgets import (
     QLineEdit, QMenu, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from .config import browse_dir, remember_browse_dir
 from .common import (
     _force_ipv4, _img_session, _is_net_unreachable, _pil_image, _requests,
 )
 from .logs import _NAGOLog
-from .db import db_con, load_config, merge_save_config
+from .db import db_con
 from .theme import _current_theme, _t, DARK_TOKENS, LIGHT_TOKENS
 from .icons import ph_icon
 from .widgets_base import _ElideLabel, _NAGODialog, NAGOMessageBox
@@ -315,34 +316,14 @@ class CoverPickerDialog(_NAGODialog):
         layout.addLayout(footer)
 
     def _browse_local(self):
-        """Cover picker — dedicated last_cover_dir, NOT the shared
-        last_browse_dir.
-
-        Eight browse sites share last_browse_dir, and that is right for seven
-        of them: executables, install folders, the prefixes root and the NW.js
-        runtime all live in the same part of the filesystem, so inheriting each
-        other's last location is useful. Cover art does not — it comes from
-        ~/Pictures or a downloads folder. Sharing the key meant picking a cover
-        sent the next Add Game browse to ~/Pictures, and browsing for an exe
-        sent the next cover dialog into the games folder.
-
-        Same precedent as the dedicated Proton-install key (see _browse_proton_
-        archive): a browse whose natural directory is unrelated gets its own.
-
-        Falls back to last_browse_dir when last_cover_dir has never been set,
-        so the first use after upgrading is no worse than before; it never
-        writes back to the shared key.
-        """
-        cfg = load_config()
-        start_dir = (cfg.get("last_cover_dir", "")
-                     or cfg.get("last_browse_dir", "")
-                     or str(Path.home()))
+        """Remember artwork separately from game executables."""
+        start_dir = browse_dir(key="last_cover_dir")
         path, _ = QFileDialog.getOpenFileName(
             self, f"Select {self._noun} Image", start_dir,
             "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"
         )
         if path:
-            merge_save_config({"last_cover_dir": str(Path(path).parent)})
+            remember_browse_dir(None, path, key="last_cover_dir")
             self.local_path_input.setText(path)
 
     def _update_selection_label(self):
@@ -1275,13 +1256,12 @@ class ArtPickerDialog(_NAGODialog):
             return
         what, k = acts[a]
         if what == "browse":
-            cfg = load_config()
-            start = cfg.get("last_cover_dir", "") or cfg.get("last_browse_dir", "") or str(Path.home())
+            start = browse_dir(key="last_cover_dir")
             path, _ = QFileDialog.getOpenFileName(
                 self, f"Select {self._NOUN[k]} Image", start,
                 "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico)")
             if path:
-                merge_save_config({"last_cover_dir": str(Path(path).parent)})
+                remember_browse_dir(None, path, key="last_cover_dir")
                 self._choose(k, ("local", path))
         elif what == "clear":
             self._choose(k, ("clear",))

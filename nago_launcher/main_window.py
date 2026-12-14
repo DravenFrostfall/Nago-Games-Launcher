@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
+from .config import get_setting, load_config, merge_save_config
 from .licenses import ensure_tool_licenses
 from .wine_reg import restore_stale_dpi
 from .common import (
@@ -19,15 +20,16 @@ from .common import (
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .db import (
+    db_get_game, db_insert_game,
     db_add_category, db_con, db_delete_category, db_get_categories,
     db_get_game_categories, db_rename_category, db_set_game_categories, init_db,
-    load_config, merge_save_config, steam_playtime_for_appid,
+    steam_playtime_for_appid,
 )
 from .gog import sweep_orphan_comets
 from .assets import LOGO_PATH
 from .theme import (
     _apply_stylesheet, _current_theme, _set_card_style_flags, _t, _tint,
-    DARK_TOKENS, DEFAULT_ACCENT, DEFAULT_ACCENT2, LIGHT_TOKENS,
+    DARK_TOKENS, DEFAULT_ACCENT2, LIGHT_TOKENS,
 )
 from .icons import (
     _ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT, ph_icon, refresh_ph_icons, store_icon,
@@ -53,7 +55,6 @@ from .settings_page import SettingsPage
 from .library_page import DragBar, LibraryPage
 from .launch import _log_session_info, PrefixStats
 from .pages import HistoryPage, LogsPage, SettingsDialog
-from . import theme  # live settings: read as theme.NAME so changes are seen
 from . import tooltips as tips
 
 
@@ -91,14 +92,16 @@ class MainWindow(QMainWindow):
         # Restore saved window geometry, or use defaults. Wrapped in try/except so a
         # corrupted config.json (non-numeric width/height/x/y from a hand-edit or a
         # partial write) can never lock the user out — we silently fall back to defaults.
-        win_cfg = self.config.get("window", {})
+        win_cfg = self.config.get("window")
+        if not isinstance(win_cfg, dict):
+            win_cfg = {}
         try:
             w = max(int(win_cfg.get("width",  1280)), min_w)
             h = max(int(win_cfg.get("height", 800)),  min_h)
             self.resize(w, h)
             if "x" in win_cfg and "y" in win_cfg:
                 self.move(int(win_cfg["x"]), int(win_cfg["y"]))
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             _NAGOLog.session(f"[warn] bad window geometry in config, using defaults: {e}")
             self.resize(1280, 800)
         if win_cfg.get("maximized"):
@@ -167,8 +170,8 @@ class MainWindow(QMainWindow):
         running. Never pops up a window the user hid some other way."""
         if not getattr(self, "_hidden_for_game", False) or self.isVisible():
             return
-        if not (self.config.get("tray_on_game_run", False)
-                and self.config.get("tray_show_on_exit", True)):
+        if not (get_setting("tray_on_game_run", self.config)
+                and get_setting("tray_show_on_exit", self.config)):
             return
         for _pg in (self.library_page, self.tools_page):
             if getattr(_pg, "_running_games", None) or getattr(_pg, "_steam_watched", None):
@@ -208,11 +211,12 @@ class MainWindow(QMainWindow):
 
         try:
             con = db_con()
-            cols_desc = [d[0] for d in con.execute("SELECT * FROM games LIMIT 0").description]
-            rows = con.execute(
+            cur = con.execute(
                 "SELECT * FROM games WHERE last_played IS NOT NULL AND is_tool=0 "
                 "ORDER BY last_played DESC LIMIT 5"
-            ).fetchall()
+            )
+            cols_desc = [d[0] for d in cur.description]
+            rows = cur.fetchall()
             con.close()
         except Exception as e:
             _NAGOLog.session(f"[warn] _populate_tray_recent: DB read failed: {e}")
@@ -244,7 +248,7 @@ class MainWindow(QMainWindow):
         _ka = getattr(self, "_keepawake", None)
         if _ka is not None:
             _ka.wake()
-        if self.config.get("tray_on_game_run", False):
+        if get_setting("tray_on_game_run", self.config):
             if self.isVisible():
                 self._hidden_for_game = True     # Show on game exit brings it back
             self.hide()
@@ -254,7 +258,7 @@ class MainWindow(QMainWindow):
         """Launch a game from the tray menu using the existing launch path.
         Only restore the window if tray_on_game_run is off — otherwise stay
         minimized, the launch hook will keep the tray visible."""
-        if not self.config.get("tray_on_game_run", False):
+        if not get_setting("tray_on_game_run", self.config):
             self._tray_restore()
         self.library_page._launch_game(game)
 
@@ -275,7 +279,7 @@ class MainWindow(QMainWindow):
                 running_names.append(name)
 
         if running_names and not self._confirmed_quit \
-                and not (self.config.get("tray_on_close", False) and not self._force_quit):
+                and not (get_setting("tray_on_close", self.config) and not self._force_quit):
             game_list = "\n".join(f"  • {n}" for n in running_names)
             plural = "a game is" if len(running_names) == 1 else "games are"
             msg = (f"The following {plural} still running:\n\n"
@@ -298,7 +302,7 @@ class MainWindow(QMainWindow):
 
         # ── Tray on close ─────────────────────────────────────────────────────
         # _force_quit is set by _tray_quit — skip tray intercept so save runs.
-        if self.config.get("tray_on_close", False) and not self._force_quit:
+        if get_setting("tray_on_close", self.config) and not self._force_quit:
             event.ignore()
             self.hide()
             self._tray.show()
@@ -522,7 +526,7 @@ class MainWindow(QMainWindow):
         self._cat_scroll.setObjectName("transparentBg")
         self._cat_container = _CatDropContainer()
         self._cat_container.setObjectName("transparentBg")
-        self._cat_container.set_accent(self.config.get("accent_color", DEFAULT_ACCENT))
+        self._cat_container.set_accent(get_setting("accent_color", self.config))
         self._cat_container.reorder_requested.connect(self._reorder_categories)
         self._cat_vbox = QVBoxLayout(self._cat_container)
         self._cat_vbox.setContentsMargins(0, 0, 0, 0)
@@ -643,7 +647,7 @@ class MainWindow(QMainWindow):
         self._show_hidden_btn.setToolTip(tips.show_hidden("games"))
         self._show_hidden_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._show_hidden_btn.toggled.connect(self._on_toggle_show_hidden)
-        self._apply_hidden_btn_style(self.config.get("accent_color", DEFAULT_ACCENT))
+        self._apply_hidden_btn_style(get_setting("accent_color", self.config))
         # Eye filters what the search shows, so it sits left of it; + and
         # gear follow right after the box, the same 8 px away as the eye.
         # The free space goes to one stretch before the window controls.
@@ -1207,14 +1211,8 @@ class MainWindow(QMainWindow):
         # the Library's own state — otherwise a filter typed on the Tools page
         # would linger in the box while the Library filters by its own text.
         self._enter_grid(self.library_page, cat_id)
-        # Persist for next launch — written immediately so a crash/kill before
-        # closeEvent still saves the last category. These keys were previously
-        # piggybacking on the old wholesale save_config(self.config) in
-        # closeEvent; that save was removed in the config-clobber fix (12-07),
-        # exposing that they were never explicitly persisted. 12-07.
-        self.config["last_view"] = "category"
-        self.config["last_category_id"] = cat_id
-        merge_save_config({"last_view": "category", "last_category_id": cat_id})
+        # Save the last category immediately so it survives an unexpected exit.
+        merge_save_config({"last_view": "category", "last_category_id": cat_id}, live=self.config)
 
     def _cat_context_menu(self, pos, cat_id: int, btn: QPushButton):
         menu = QMenu(self)
@@ -1322,9 +1320,7 @@ class MainWindow(QMainWindow):
         self._set_actions_apply(True)
         self._set_add_label("Add game")
         self._enter_grid(self.library_page, None)
-        self.config["last_view"] = "library"
-        self.config["last_category_id"] = None
-        merge_save_config({"last_view": "library", "last_category_id": None})
+        merge_save_config({"last_view": "library", "last_category_id": None}, live=self.config)
 
     def _show_tools(self):
         """Tools grid — top-level peer of Library, fed by is_tool=1. Flat grid:
@@ -1342,9 +1338,7 @@ class MainWindow(QMainWindow):
         self._set_actions_apply(True)
         self._set_add_label(f"Add {UTIL_NOUN.lower()}")
         self._enter_grid(self.tools_page, None)
-        self.config["last_view"] = "tools"
-        self.config["last_category_id"] = None
-        merge_save_config({"last_view": "tools", "last_category_id": None})
+        merge_save_config({"last_view": "tools", "last_category_id": None}, live=self.config)
 
     def _show_history(self):
         """History list — not a card grid: the search box filters it, Add and
@@ -1364,9 +1358,7 @@ class MainWindow(QMainWindow):
         self.search_box.setPlaceholderText("Search history…")
         self._set_actions_apply(False)
         self.history_page.refresh()
-        self.config["last_view"] = "history"
-        self.config["last_category_id"] = None
-        merge_save_config({"last_view": "history", "last_category_id": None})
+        merge_save_config({"last_view": "history", "last_category_id": None}, live=self.config)
 
     def _history_changed(self):
         try:
@@ -1491,9 +1483,10 @@ class MainWindow(QMainWindow):
             history_saves_to_game(con, h, new_id)
             con.execute("DELETE FROM history WHERE id=?", (hid,))
             con.commit()
-            cur = con.execute("SELECT * FROM games WHERE id=?", (new_id,))
-            g = dict(zip([d[0] for d in cur.description], cur.fetchone()))
+            g = db_get_game(new_id, con=con)
             con.close()
+            if g is None:
+                raise RuntimeError("Restored game is missing")
         except Exception as e:
             _NAGOLog.session(f"[history] restore insert for {name}: {e}")
             NAGOMessageBox.critical(self, "Restore", f"Couldn't restore {name}.\n\n{e}")
@@ -1574,7 +1567,7 @@ class MainWindow(QMainWindow):
             self._resync_hover(self.btn_settings)
 
     def _restyle_logs_drawer(self):
-        acc = self.config.get("accent_color", DEFAULT_ACCENT)
+        acc = get_setting("accent_color", self.config)
         self._logs_split.setStyleSheet(
             f"QSplitter#logsSplit::handle {{ background: {_t('#26272b', '#e4e4e9')};"
             f" border-top: 1px solid {_t('#333438', '#d4d4da')}; }}"
@@ -1595,7 +1588,7 @@ class MainWindow(QMainWindow):
         if open_ == self._logs_drawer.isVisible():
             return
         if open_:
-            h = int(self.config.get("logs_drawer_h", 300) or 300)
+            h = get_setting("logs_drawer_h", self.config)
             total = self._logs_split.height()
             h = max(160, min(h, max(160, total - 200)))
             self._logs_drawer.show()
@@ -1606,8 +1599,7 @@ class MainWindow(QMainWindow):
         else:
             h = self._logs_drawer.height()
             if h >= 160:
-                self.config["logs_drawer_h"] = h
-                merge_save_config({"logs_drawer_h": h})
+                merge_save_config({"logs_drawer_h": h}, live=self.config)
             self._logs_drawer.hide()
             # Nothing to tail into while closed; refresh() restarts it on open.
             self.logs_page._stop_watcher()
@@ -1620,8 +1612,8 @@ class MainWindow(QMainWindow):
 
     def _restore_last_view(self):
         """Restore the view the user had open last time. Falls back to Library."""
-        last_view = self.config.get("last_view", "library")
-        last_cat  = self.config.get("last_category_id")
+        last_view = get_setting("last_view", self.config)
+        last_cat  = get_setting("last_category_id", self.config)
         if last_view == "tools":
             self._show_tools()
             return
@@ -1875,11 +1867,7 @@ class MainWindow(QMainWindow):
         if _accepted:
             QTimer.singleShot(0, self._prefix_stats.refresh_list)
             d = dlg.result_data
-            # The Steam store-URL autofill that used to live here is gone: the
-            # URL is derived in GameCard's context menu from the appid, so
-            # persisting a copy at add time wrote a value nothing reads and
-            # left older rows (added before the autofill existed) permanently
-            # without one. Non-Steam types still store whatever the user typed.
+            # GameCard derives Steam store URLs from the app ID. Store only user input.
             d["store_url"] = (d.get("store_url") or "").strip()
             # Persist the shared prefix and ownership with the row, before any
             # install, archive or orphan handling can assign a different prefix.
@@ -1887,55 +1875,8 @@ class MainWindow(QMainWindow):
             _prefix_override_applied = bool(_prefix_override_path)
             con = db_con()
             try:
-                con.execute("""
-                    INSERT INTO games (name, exe_path, game_type, proton_path,
-                                       umu_enabled, umu_gameid, umu_store,
-                                       launch_args, env_vars, vn_jp_locale,
-                                       use_wined3d, use_wow64, use_wayland,
-                                       no_esync, no_fsync, no_ntsync,
-                                       legacy_mediaconv, video_decode_mode,
-                                       pre_launch_cmd, post_exit_cmd,
-                                       auto_backup, use_ludusavi,
-                                       gamescope_enabled,
-                                       upscale_enabled, upscale_model, upscale_crop,
-                                       hdr_enabled, hdr_monitor,
-                                       gog_id,
-                                       fsr4_upgrade, optiscaler_dll, fsr4_indicator,
-                                       install_dir, store_url, is_tool,
-                                       tool_dpi, use_comet, steam_opts, use_nwjs,
-                                       mangohud_enabled, fps_limit, legacy_dx, rating,
-                                       prefix_path, prefix_owned, sort_pos, added_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                            ?, ?, ?, ?,
-                            ?, ?,
-                            ?, ?, ?,
-                            ?, ?, ?, ?, ?, ?,
-                            (SELECT COALESCE(MAX(sort_pos), 0) + 1 FROM games),
-                            datetime('now'))
-                """, (d["name"], d["exe_path"], d["game_type"], d["proton_path"],
-                      d["umu_enabled"], d["umu_gameid"], d["umu_store"],
-                      d["launch_args"], d["env_vars"], d.get("vn_jp_locale", 0),
-                      d.get("use_wined3d", 0), d.get("use_wow64", 0), d.get("use_wayland", 0),
-                      d.get("no_esync", 0), d.get("no_fsync", 0), d.get("no_ntsync", 0),
-                      d.get("legacy_mediaconv", 0), d.get("video_decode_mode", "default"),
-                      d["pre_launch_cmd"], d["post_exit_cmd"],
-                      d.get("auto_backup", 0),
-                      d.get("use_ludusavi", 1),
-                      d.get("gamescope_enabled", 0),
-                      d.get("upscale_enabled", 0), d.get("upscale_model", "fast"),
-                      d.get("upscale_crop", ""),
-                      d.get("hdr_enabled", 0), d.get("hdr_monitor", ""),
-                      d.get("gog_id", ""),
-                      d.get("fsr4_upgrade", ""), d.get("optiscaler_dll", ""), d.get("fsr4_indicator", 0),
-                      d.get("install_dir", ""), d.get("store_url", ""),
-                      d.get("is_tool", 0),
-                      d.get("tool_dpi", 0), d.get("use_comet", 0),
-                      d.get("steam_opts", ""), d.get("use_nwjs", 0),
-                      d.get("mangohud_enabled", 0), d.get("fps_limit", 0),
-                      d.get("legacy_dx", 0), d.get("rating", 0),
-                      _prefix_override_path, int(not _prefix_override_applied)))
+                new_id = db_insert_game(con, d, _prefix_override_path)
                 con.commit()
-                new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
                 # Remember whether this entry belongs to the Tools grid so the
                 # post-add view switch lands on the page that shows it.
                 self._added_is_tool = bool(d.get("is_tool", 0))
@@ -2093,7 +2034,7 @@ class MainWindow(QMainWindow):
                 if d["game_type"] == "steam" and d.get("exe_path"):
                     minutes = steam_playtime_for_appid(
                         d["exe_path"].strip(),
-                        api_key=self.config.get("steam_api_key", "")
+                        api_key=get_setting("steam_api_key", self.config)
                     )
                     if minutes > 0:
                         con.execute("UPDATE games SET playtime_minutes=? WHERE id=?",
@@ -2329,12 +2270,8 @@ class MainWindow(QMainWindow):
                 con.close()
             # Insert the new card in-place — no full rebuild, no flash.
             # Re-query the saved row so we get DB-generated fields (added_at, sort_pos).
-            _con2 = db_con()
-            _row = _con2.execute("SELECT * FROM games WHERE id=?", (new_id,)).fetchone()
-            _cols = [desc[0] for desc in _con2.execute("SELECT * FROM games LIMIT 0").description]
-            _con2.close()
-            if _row:
-                new_game = dict(zip(_cols, _row))
+            new_game = db_get_game(new_id)
+            if new_game:
                 # Route the in-place card insert to the grid that actually shows
                 # this entry — a tool goes to the Tools page, not the Library.
                 lp = self.tools_page if new_game.get("is_tool") else self.library_page
@@ -2391,27 +2328,25 @@ class MainWindow(QMainWindow):
         return out
 
     def _on_config_saved(self, cfg: dict):
-        old_width  = self.config.get("card_width",   theme.CARD_W)
-        old_accent = self.config.get("accent_color", DEFAULT_ACCENT)
-        old_theme  = self.config.get("theme", "dark")
-        old_pfx    = (self.config.get("prefixes_path") or "").strip()
-        old_hover_details = bool(self.config.get("card_hover_details", True))
+        old_width  = get_setting("card_width", self.config)
+        old_accent = get_setting("accent_color", self.config)
+        old_theme  = get_setting("theme", self.config)
+        old_pfx    = (get_setting("prefixes_path", self.config) or "").strip()
+        old_hover_details = bool(get_setting("card_hover_details", self.config))
         self.config = cfg
-        if (cfg.get("prefixes_path") or "").strip() != old_pfx:
+        if (get_setting("prefixes_path", cfg) or "").strip() != old_pfx:
             # New prefixes folder: re-read the list (measures what's new).
             self._prefix_stats.refresh_list()
         self.library_page.update_config(cfg)
         self.tools_page.update_config(cfg)
 
-        width_changed  = cfg.get("card_width",   theme.CARD_W)          != old_width
-        accent_changed = cfg.get("accent_color", DEFAULT_ACCENT)  != old_accent
-        theme_changed  = cfg.get("theme", "dark")                 != old_theme
+        width_changed  = get_setting("card_width", cfg) != old_width
+        accent_changed = get_setting("accent_color", cfg) != old_accent
+        theme_changed  = get_setting("theme", cfg) != old_theme
 
         if width_changed or accent_changed or theme_changed:
             # _apply_stylesheet also calls _apply_palette — handles theme switch
             _apply_stylesheet(QApplication.instance(), cfg)
-            # Proton count pill uses pillState property — refresh it
-            self.settings_page._refresh_count_pill_theme()
             # Accent swatch rings depend on theme — re-style so the selected
             # swatch doesn't keep a stale border color after a theme switch.
             self.settings_page._refresh_swatch_borders()
@@ -2424,7 +2359,7 @@ class MainWindow(QMainWindow):
 
         if (accent_changed or theme_changed) and not width_changed:
             # Update hover overlay accent on all existing cards without rebuilding
-            new_accent = cfg.get("accent_color", DEFAULT_ACCENT)
+            new_accent = get_setting("accent_color", cfg)
             for _g in (self.library_page, self.tools_page):
                 for card in _g._cards.values():
                     card.update_accent(new_accent)
@@ -2436,9 +2371,9 @@ class MainWindow(QMainWindow):
 
 
         # Apply play button + rating visibility to all cards immediately
-        show_play = bool(cfg.get("show_play_button", True))
-        show_rating = bool(cfg.get("show_rating", True))
-        hover_details = bool(cfg.get("card_hover_details", True))
+        show_play = bool(get_setting("show_play_button", cfg))
+        show_rating = bool(get_setting("show_rating", cfg))
+        hover_details = bool(get_setting("card_hover_details", cfg))
         _set_card_style_flags(cfg)
         for _g in (self.library_page, self.tools_page):
             for card in _g._cards.values():
@@ -2446,7 +2381,7 @@ class MainWindow(QMainWindow):
                 card.update_show_rating(show_rating)
                 card.update_card_look(hover_details)
             # Smooth scrolling toggle — scroller checks the flag per wheel event
-            _g._smooth.enabled = bool(cfg.get("smooth_scroll", True))
+            _g._smooth.enabled = bool(get_setting("smooth_scroll", cfg))
 
         if width_changed or hover_details != old_hover_details:
             # Cards must be rebuilt at the new size — or, for Hover details,
@@ -2504,15 +2439,11 @@ class MainWindow(QMainWindow):
             _lp._read_gamelog(full=True)
         self._prefix_stats.refresh_list()
         try:
-            con = db_con()
-            row = con.execute("SELECT * FROM games WHERE id=?", (gid,)).fetchone()
-            cols = [d[0] for d in con.execute("SELECT * FROM games LIMIT 0").description]
-            con.close()
+            game = db_get_game(gid)
         except Exception:
             return
-        if not row:
+        if not game:
             return
-        game = dict(zip(cols, row))
         if game.get("game_type") in ("proton", "gog") or game.get("prefix_path"):
             try:
                 self._prefix_stats.remeasure(str(resolve_prefix(game, persist=False)))

@@ -6,13 +6,38 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from nago_launcher import combos, db, pages, prefix, settings_page
+from nago_launcher import combos, config as profile, pages, prefix, settings_page
 from profile_case import DesktopCase
 
 
 class PersistenceTests(DesktopCase):
+    def test_all_switches_use_the_same_keys_for_load_revert_and_save(self):
+        page = settings_page.SettingsPage(profile.load_config())
+        controls = {
+            "show_play_button": page._show_play_btn_chk,
+            "show_rating": page._show_rating_chk,
+            "smooth_scroll": page._smooth_scroll_chk,
+            "card_hover_details": page._hover_details_chk,
+            "tray_on_game_run": page._tray_on_game_run,
+            "tray_on_close": page._tray_on_close,
+            "tray_show_on_exit": page._tray_show_on_exit,
+            "per_game_shader_cache": page._pg_shader_cache_chk,
+        }
+        for key, switch in controls.items():
+            self.assertEqual(switch.isChecked(), profile.DEFAULTS[key])
+            switch.setChecked(not profile.DEFAULTS[key])
+        page._save()
+        self.assertTrue(page._last_save_ok)
+        saved = json.loads(profile.CFG_PATH.read_text())
+        for key, switch in controls.items():
+            self.assertEqual(saved[key], not profile.DEFAULTS[key])
+            switch.setChecked(profile.DEFAULTS[key])
+        page.revert()
+        for key, switch in controls.items():
+            self.assertEqual(switch.isChecked(), saved[key])
+
     def test_cancel_restores_manager_and_disabled_tray_choice(self):
-        cfg = db.merge_save_config({"optiscaler_manager": "proton",
+        cfg = profile.merge_save_config({"optiscaler_manager": "proton",
                                     "tray_on_game_run": False, "tray_show_on_exit": True})
         page = settings_page.SettingsPage(cfg)
         dialog = pages.SettingsDialog(page, None)
@@ -25,40 +50,40 @@ class PersistenceTests(DesktopCase):
         self.assertTrue(page._tray_show_on_exit.isChecked())
         page._smooth_scroll_chk.setChecked(False)
         page._save()
-        self.assertEqual(db.load_config()["optiscaler_manager"], "proton")
-        self.assertTrue(db.load_config()["tray_show_on_exit"])
+        self.assertEqual(profile.load_config()["optiscaler_manager"], "proton")
+        self.assertTrue(profile.load_config()["tray_show_on_exit"])
 
     def test_browse_does_not_restore_stale_snapshot(self):
-        page = settings_page.SettingsPage(db.load_config())
+        page = settings_page.SettingsPage(profile.load_config())
 
         def choose(*args):
-            db.merge_save_config({"umu_version": "new"})
+            profile.merge_save_config({"umu_version": "new"})
             return str(self.root / "proton"), ""
 
         self.replace(combos.QFileDialog, "getOpenFileName", choose)
         page.proton_selector._browse()
         page._save()
-        db._config_cache = None
-        cfg = db.load_config()
+        profile._config_cache = None
+        cfg = profile.load_config()
         self.assertEqual(cfg["last_proton_browse_dir"], str(self.root))
         self.assertEqual(cfg["umu_version"], "new")
 
     def test_concurrent_merges_survive_reload(self):
         updates = {f"worker{i}": i for i in range(24)}
         with ThreadPoolExecutor(max_workers=6) as pool:
-            list(pool.map(lambda key: db.merge_save_config({key: updates[key]}), updates))
-        disk = json.loads(db.CFG_PATH.read_text())
-        self.assertEqual(db.load_config(), disk)
+            list(pool.map(lambda key: profile.merge_save_config({key: updates[key]}), updates))
+        disk = json.loads(profile.CFG_PATH.read_text())
+        self.assertEqual(profile.load_config(), disk)
         self.assertEqual({key: disk[key] for key in updates}, updates)
 
     def test_prefix_validation_matches_launch_and_rejects_relative_paths(self):
-        page = settings_page.SettingsPage(db.load_config())
+        page = settings_page.SettingsPage(profile.load_config())
         warning = self.replace(settings_page.NAGOMessageBox, "warning")
         page.prefix_path_input.setText("relative/path")
         page._save()
         warning.assert_called_once()
         self.assertFalse(page._last_save_ok)
-        self.assertNotIn("prefixes_path", db.load_config())
+        self.assertNotIn("prefixes_path", profile.load_config())
         with patch.dict(os.environ, NAGO_TEST_DRIVE=str(self.root)):
             page.prefix_path_input.setText("$NAGO_TEST_DRIVE/prefixes")
             page._save()
@@ -69,16 +94,16 @@ class PersistenceTests(DesktopCase):
         self.assertEqual(prefix.get_prefixes_root(), self.root / "prefixes")
 
     def test_nested_config_edits_cannot_mutate_cache(self):
-        cfg = db.merge_save_config({"window": {"width": 720}})
+        cfg = profile.merge_save_config({"window": {"width": 720}})
         cfg["window"]["width"] = 900
-        db.load_config()["window"].clear()
-        self.assertEqual(db.load_config()["window"], {"width": 720})
+        profile.load_config()["window"].clear()
+        self.assertEqual(profile.load_config()["window"], {"width": 720})
 
     def test_settings_in_fresh_interpreter(self):
-        page = settings_page.SettingsPage(db.load_config())
+        page = settings_page.SettingsPage(profile.load_config())
         page._opti_mgr_combo.setCurrentIndex(1)
         page._scale_combo.setCurrentIndex(page._scale_combo.findData("144"))
-        page._light_theme_chk.setChecked(True)
+        page._theme_light.click()
         page._add_env_row("NAGO_FLAG", "value=1")
         page._save()
         self.assertTrue(page._last_save_ok)
@@ -86,14 +111,60 @@ class PersistenceTests(DesktopCase):
 import sys
 from pathlib import Path
 from PyQt6.QtWidgets import QApplication
-from nago_launcher import db, settings_page, wine_reg, optiscaler
-db.CFG_PATH = Path(sys.argv[1])
+from nago_launcher import config as profile, settings_page, wine_reg, optiscaler
+profile.CFG_PATH = Path(sys.argv[1])
 app = QApplication([])
-page = settings_page.SettingsPage(db.load_config())
+page = settings_page.SettingsPage(profile.load_config())
 assert page._opti_mgr_combo.currentData() == optiscaler.optiscaler_manager() == 'proton'
 assert page._scale_combo.currentData() == '144'
 assert wine_reg._scale_dpi() == 144
-assert page._light_theme_chk.isChecked()
+assert page._theme_light.isChecked()
 assert page._collect_global_env() == 'NAGO_FLAG=value=1'
 """
-        subprocess.run([sys.executable, "-c", code, str(db.CFG_PATH)], check=True, timeout=15)
+        subprocess.run([sys.executable, "-c", code, str(profile.CFG_PATH)], check=True, timeout=15)
+
+    def test_visible_controls_survive_cancel_and_reopen(self):
+        cfg = profile.merge_save_config({"steam_api_key": "old", "theme": "dark"})
+        page = settings_page.SettingsPage(cfg)
+        self.assertFalse(hasattr(page, "_panel"))
+        saves = []
+        page.config_saved.connect(saves.append)
+        dialog = pages.SettingsDialog(page)
+        page._theme_light.click()
+        page._theme_light.click()
+        self.assertTrue(page._theme_light.isChecked())
+        self.assertFalse(page._theme_dark.isChecked())
+        nw = self.root / "nw"
+        nw.touch()
+        self.replace(settings_page.QFileDialog, "getOpenFileName", return_value=(str(nw), ""))
+        page._v2_go("tools")
+        page._nw_browse_btn.click()
+        self.assertEqual(page._nwjs_hint.text(), "Ready")
+        page.v2_cancel_btn.click()
+        self.assertTrue(page._theme_dark.isChecked())
+        self.assertEqual(page._nwjs_hint.text(), "Not set")
+        self.assertFalse(saves)
+        reopened = pages.SettingsDialog(page)
+        page._theme_light.click()
+        page._nw_browse_btn.click()
+        profile.merge_save_config({"steam_api_key": "new"})
+        page.v2_save_btn.click()
+        self.assertEqual(len(saves), 1)
+        self.assertEqual(saves[0]["steam_api_key"], "new")
+        self.assertEqual(saves[0]["theme"], "light")
+        self.assertEqual(saves[0]["nwjs_path"], str(nw))
+
+    def test_tools_status_and_gog_signin_visibility(self):
+        self.replace(settings_page, "get_comet_version", return_value="1.0")
+        login = self.replace(settings_page, "gog_is_logged_in", return_value=True)
+        page = settings_page.SettingsPage(profile.load_config())
+        self.assertTrue(page._gog_signin_row.isHidden())
+        self.assertFalse(page._gog_logout_btn.isHidden())
+        self.assertTrue(page.comet_username_input.isEnabled())
+        self.assertEqual(page._comet_install_btn.text().strip(), "Check")
+        login.return_value = False
+        page._refresh_gog_login_state()
+        self.assertFalse(page._gog_signin_row.isHidden())
+        self.assertTrue(page._gog_logout_btn.isHidden())
+        page._gog_status("Error", "Full message")
+        self.assertEqual(page._gog_note.text(), "Full message")

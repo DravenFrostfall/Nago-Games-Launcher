@@ -29,11 +29,11 @@ from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal
 
+from .config import get_setting, merge_save_config, read_config
 from .common import OPTISCALER_GAMES, OPTISCALER_HOME, _requests
 from .logs import _NAGOLog
-from .db import load_config, merge_save_config
 from .threads import _NAGOThread
-from .prefix import _norm_prefix_path
+from .prefix import _norm_prefix_path, iter_wine_prefixes
 from .upscalers import OPTISCALER_DLL_NAMES
 
 
@@ -107,7 +107,7 @@ def make_opti_setting(method: str, dll: str = "", loader: str = "auto",
 # ── Installed version ─────────────────────────────────────────────────────────
 def optiscaler_installed_dir() -> "Path | None":
     """Folder of the installed release, or None when OptiScaler isn't installed."""
-    tag = (load_config().get("optiscaler_version") or "").strip()
+    tag = (read_config("optiscaler_version") or "").strip()
     if not tag:
         return None
     d = _VERSIONS / tag
@@ -121,13 +121,13 @@ def get_optiscaler_version() -> str:
 
 
 def asi_loader_file() -> "Path | None":
-    tag = (load_config().get("optiscaler_asi_loader") or "").strip()
+    tag = (read_config("optiscaler_asi_loader") or "").strip()
     f = _ASI_HOME / tag / "dinput8.dll" if tag else None
     return f if f and f.is_file() else None
 
 
 def optipatcher_file() -> "Path | None":
-    tag = (load_config().get("optiscaler_optipatcher") or "").strip()
+    tag = (read_config("optiscaler_optipatcher") or "").strip()
     f = _PATCHER_HOME / tag / _PATCHER_ASSET if tag else None
     return f if f and f.is_file() else None
 
@@ -143,12 +143,12 @@ def optiscaler_update_text(current: str, latest: str) -> str:
 
 def get_asi_loader_version() -> str:
     """Installed Ultimate ASI Loader release ('v9.1.0'), or ''."""
-    return (load_config().get("optiscaler_asi_loader") or "") if asi_loader_file() else ""
+    return (read_config("optiscaler_asi_loader") or "") if asi_loader_file() else ""
 
 
 def get_optipatcher_version() -> str:
     """Installed OptiPatcher build ('2026-12-10-8b0898b3'), or ''."""
-    return (load_config().get("optiscaler_optipatcher") or "") if optipatcher_file() else ""
+    return (read_config("optiscaler_optipatcher") or "") if optipatcher_file() else ""
 
 
 # ── Who runs OptiScaler: NAGO or Proton ───────────────────────────────────────
@@ -162,7 +162,7 @@ PROTON_OPTISCALER_NAMES = ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll")
 
 
 def optiscaler_manager() -> str:
-    return "proton" if load_config().get("optiscaler_manager") == "proton" else "nago"
+    return "proton" if get_setting("optiscaler_manager") == "proton" else "nago"
 
 
 def optiscaler_route() -> "tuple[str, str]":
@@ -188,23 +188,10 @@ def _prefix_busy(wineprefix: str) -> int:
     want = _norm_prefix_path(wineprefix) if wineprefix else ""
     if not want:
         return 0
-    found = 0
     try:
-        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
-    except Exception:
+        return sum(path == want for _, path in iter_wine_prefixes())
+    except OSError:
         return 0
-    for pid_dir in pids:
-        try:
-            raw = (pid_dir / "environ").read_bytes()
-        except Exception:
-            continue
-        for item in raw.split(b"\x00"):
-            if item.startswith(b"WINEPREFIX="):
-                val = item[11:].decode("utf-8", "surrogateescape")
-                if val and _norm_prefix_path(val) == want:
-                    found += 1
-                break
-    return found
 
 
 # ── Per-run ini tweaks ────────────────────────────────────────────────────────

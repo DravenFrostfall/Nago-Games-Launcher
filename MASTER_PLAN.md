@@ -1,6 +1,6 @@
 # NAGO master plan
 
-**Phase 1 is in progress. Real hardware verification remains open.**
+**Phase 2 is complete. Phase 3 is next. Phase 1 real hardware verification remains open.**
 
 Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop integration, visual identity and existing features. Improve reliability first, then make the code easier to change and measure performance before optimizing it.
 
@@ -17,6 +17,11 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 14 Dec 2026 | Completed the [exception handling audit](docs/exception-handling-audit.md). Added 16 failure tests. All 65 tests passed at 100% and 150% Qt scale. Real runner and display checks remain open. |
 | 14 Dec 2026 | Completed the [settings persistence audit](docs/settings-persistence-audit.md). Added nine tests and exercised the production Add Game insert. All 74 tests passed at 100% and 150% Qt scale. |
 | 14 Dec 2026 | Established [repeatable benchmarks](benchmarks/README.md) and a [40-start baseline](docs/performance-baseline.md). Warm rebuilds reached 1.94 s at 500 games. |
+| 14 Dec 2026 | [Removed redundant layouts](docs/layout-cleanup.md) from Settings and Add/Edit. Verified 32 offscreen views and added three regression tests. |
+| 14 Dec 2026 | Consolidated shared helpers for Add/Edit storage, runner paths, prefix checks, dialog sections and saved sizes. Added [eight tests](tests/isolated/cases_helpers.py). All 87 passed at both scales and 32 offscreen renders matched the original build. |
+| 14 Dec 2026 | Pruned dated comments and retained compatibility notes. Revised 71 tooltips and checked their Qt layouts in light and dark themes at 100% and 150% scaling. All 87 regression tests passed at both scales. |
+| 14 Dec 2026 | Centralized JSON settings and atomic updates, including umu timestamps. Added eight tests. All 95 passed at both scales, 32 offscreen views matched and the startup smoke benchmark completed with and without artwork. |
+| 14 Dec 2026 | Completed Phase 2 with 13 more tests, including a System Wine regression for disabled controls. All 108 tests passed at both scales. Compared 2,560 Steam launch lines and 32 offscreen views with the pre-step code. All matched. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 
@@ -43,11 +48,13 @@ Update the checkboxes and add a dated or linked checkpoint when a milestone land
 
 ### Phase 2 — Internal cleanup
 
-- [ ] Inventory controls, signal connections, defaults, persistence keys and dependencies before removing old layouts.
-- [ ] Finish the Settings V2 migration. Replace hidden legacy tabs and remove old construction once Save and Revert work directly with the current controls.
-- [ ] Apply the same review to Add/Edit Game. Measure construction time and widget counts before and after.
-- [ ] Consolidate duplicate helpers, configuration reads and writes, database access and compatibility rules. Separate UI state from application decisions.
-- [ ] Prune obsolete implementation history. Keep explanations of Wine quirks, Qt bugs and unusual Linux behavior.
+- [x] Inventory controls, signal connections, defaults, persistence keys and dependencies before removing old layouts.
+- [x] Finish the Settings V2 migration. Replace hidden legacy tabs and remove old construction once Save and Revert work directly with the current controls.
+- [x] Apply the same review to Add/Edit Game. Measure construction time and widget counts before and after.
+- [x] Consolidate repeated helpers and duplicated logic across dialogs, database operations and runner compatibility checks.
+- [x] Prune obsolete implementation history. Keep explanations of Wine quirks, Qt bugs and unusual Linux behavior.
+- [x] Centralize profile defaults, reads and writes in [config.py](nago_launcher/config.py).
+- [x] Separate UI state from application decisions. [Game settings](nago_launcher/game_settings.py) keeps saved choices distinct from temporary display constraints and checks automatic backup eligibility. [Steam options](nago_launcher/steam_options.py) builds the launch line from saved fields and shares [compatibility flags and FPS settings](nago_launcher/launch_options.py) with direct launches. The [library model](nago_launcher/library_model.py) handles filtering and drag order. Prefix location validation lives in [config.py](nago_launcher/config.py).
 
 ### Phase 3 — Architectural restructuring
 

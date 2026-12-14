@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer
 
+from .config import get_setting
 from .common import APP_NAME
 from .logs import _NAGOLog
 from .prefix import parse_env_lines
@@ -23,7 +24,7 @@ from .prefix import parse_env_lines
 # standard "don't go idle" request only while a controller has been used
 # within the idle window. Walk away and it lets go, so normal dimming (and
 # OLED burn-in protection) still works.
-# Overrides (Rule 12), read from the entry's env vars, then the global env
+# Overrides, read from the entry's env vars, then the global env
 # vars, then NAGO's own environment:
 #   NAGO_CONTROLLER_KEEPAWAKE=0   off
 #   NAGO_CONTROLLER_IDLE_MIN=<n>  idle window in minutes (default 5)
@@ -298,7 +299,7 @@ class _ControllerKeepAwake(QObject):
         per_game = LibraryPage._parse_env_vars(game.get("env_vars") or "")
         if key in per_game:
             return str(per_game[key]).strip()
-        glob = parse_env_lines((self._cfg() or {}).get("global_env", ""))
+        glob = parse_env_lines(get_setting("global_env", self._cfg() or {}))
         if key in glob:
             return str(glob[key]).strip()
         return os.environ.get(key, "").strip()

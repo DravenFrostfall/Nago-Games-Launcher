@@ -7,6 +7,7 @@ from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication
 
+from .config import CARD_WIDTH_MAX, CARD_WIDTH_MIN, DEFAULTS, get_setting
 from .assets import _nago_asset
 
 
@@ -117,7 +118,7 @@ ACCENT_COLORS = {
     "#92400e": "#d08a4e",   # brown
     "#475569": "#94a3b8",   # slate
 }
-DEFAULT_ACCENT  = "#4f46e5"
+DEFAULT_ACCENT  = DEFAULTS["accent_color"]
 DEFAULT_ACCENT2 = "#818cf8"
 
 
@@ -147,10 +148,7 @@ DARK_TOKENS: dict[str, str] = {
     "__T_PRESS__":            "#141417",
     "__T_DIALOG_BG__":       "#18181b",
     "__T_SECTION_BG__":      "#222227",
-    # Settings island (and its checked tab): its own level so the island
-    # never matches the sidebar or the cards it holds. Disabled fields: a
-    # level above the card so they read greyed-out, not invisible.
-    "__T_ISLAND_BG__":       "#2c2c32",
+    # Disabled fields sit one level above the card.
     "__T_INPUT_DIS_BG__":    "#2c2c32",
     "__T_DISABLED_BG__":     "#26262b",
     "__T_CARD_BG__":         "#222227",
@@ -223,7 +221,6 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_PRESS__":            "#d4d4dc",
     "__T_DIALOG_BG__":       "#ffffff",
     "__T_SECTION_BG__":      "#ececf1",
-    "__T_ISLAND_BG__":       "#dcdce2",
     "__T_INPUT_DIS_BG__":    "#dcdce2",
     "__T_DISABLED_BG__":     "#e6e6ea",
     "__T_CARD_BG__":         "#ffffff",
@@ -318,7 +315,7 @@ def _darken_hex(hex_color: str, amount: int = 20) -> str:
                   max(0, c.blue()-amount)).name()
 
 
-CARD_W = 180
+CARD_W = DEFAULTS["card_width"]
 COVER_H = CARD_W * 3 // 2   # true 2:3 ratio, no clipping ever
 CARD_H = COVER_H              # no strip — name lives inside cover over gradient
 CARD_RADIUS  = round(CARD_W * 0.0667)  # ~12px at 175px; scales with card width
@@ -328,7 +325,7 @@ COVER_RADIUS = CARD_RADIUS - 2          # inner edge; offset by the 2px card bor
 def _apply_card_width(width: int):
     """Update all CARD_W-derived module globals. Call before reload()."""
     global CARD_W, COVER_H, CARD_H, CARD_RADIUS, COVER_RADIUS
-    CARD_W       = max(140, min(280, int(width)))
+    CARD_W       = max(CARD_WIDTH_MIN, min(CARD_WIDTH_MAX, int(width)))
     COVER_H      = CARD_W * 3 // 2
     CARD_H       = COVER_H
     CARD_RADIUS  = round(CARD_W * 0.0667)
@@ -420,8 +417,8 @@ def _card_shadow_px() -> "QPixmap":
 def _apply_palette(app: "QApplication", cfg: dict):
     """Set Qt's application-wide QPalette for dark or light theme.
     Called from _apply_stylesheet — no need to call directly."""
-    theme = cfg.get("theme", "dark")
-    accent = cfg.get("accent_color", DEFAULT_ACCENT)
+    theme = get_setting("theme", cfg)
+    accent = get_setting("accent_color", cfg)
     pal = QPalette()
     _c  = QColor
     if theme == "light":
@@ -472,9 +469,9 @@ def _apply_palette(app: "QApplication", cfg: dict):
 def _apply_stylesheet(app: "QApplication", cfg: dict):
     """Load QSS, substitute theme tokens then accent tokens, apply to app.
     Also updates the QPalette via _apply_palette."""
-    _apply_card_width(cfg.get("card_width", CARD_W))
-    theme   = cfg.get("theme", "dark")
-    accent  = cfg.get("accent_color", DEFAULT_ACCENT)
+    _apply_card_width(get_setting("card_width", cfg))
+    theme   = get_setting("theme", cfg)
+    accent  = get_setting("accent_color", cfg)
     accent2 = ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
     app.setProperty("nagoAccent",  accent)
     app.setProperty("nagoAccent2", accent2)
@@ -513,4 +510,4 @@ _CARD_HOVER_DETAILS = True
 
 def _set_card_style_flags(cfg: dict) -> None:
     global _CARD_HOVER_DETAILS
-    _CARD_HOVER_DETAILS = bool(cfg.get("card_hover_details", True))
+    _CARD_HOVER_DETAILS = bool(get_setting("card_hover_details", cfg))

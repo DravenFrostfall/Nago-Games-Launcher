@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+from .config import get_setting
 from .common import _requests, TOOLS_HOME
 from .logs import _NAGOLog
 
@@ -400,7 +401,7 @@ def spawn_comet(config: dict):
     if not COMET_BIN.exists():
         return None, "comet is not installed — see Settings > Tools."
 
-    username = (config.get("comet_username") or "").strip()
+    username = (get_setting("comet_username", config) or "").strip()
     if not username:
         return None, "comet needs a player name — set one in Settings > Tools, under comet."
 

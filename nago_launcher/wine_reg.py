@@ -11,9 +11,10 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
+from .config import get_setting
 from .common import NAGO_HOME
 from .logs import _NAGOLog
-from .prefix import _norm_prefix_path
+from .prefix import _norm_prefix_path, iter_wine_prefixes
 from .display import _display_probe
 
 
@@ -358,23 +359,10 @@ def _prefix_busy(pfx: str) -> bool:
     if not pfx:
         return True
     want = _norm_prefix_path(pfx)
-    me = str(os.getpid())
     try:
-        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit() and p.name != me]
-    except Exception:
+        return any(path == want for _, path in iter_wine_prefixes(skip_pid=str(os.getpid())))
+    except OSError:
         return True
-    for pid_dir in pids:
-        try:
-            raw = (pid_dir / "environ").read_bytes()
-        except Exception:
-            continue
-        for item in raw.split(b"\x00"):
-            if item.startswith(b"WINEPREFIX="):
-                val = item[11:].decode("utf-8", "surrogateescape")
-                if val and _norm_prefix_path(val) == want:
-                    return True
-                break
-    return False
 
 
 def _reg_escape(s: str):
@@ -601,8 +589,7 @@ def _scale_dpi() -> int:
     """The DPI the Settings rule asks for: 0 = Off. 'auto' (the default)
     follows the desktop's scale; a number is a fixed DPI."""
     try:
-        from .db import load_config   # late import: db is heavier, avoid cycles
-        v = str(load_config().get("prefix_scale", "auto")).strip().lower()
+        v = str(get_setting("prefix_scale")).strip().lower()
     except Exception:
         v = "auto"
     if v == "off":
@@ -883,25 +870,10 @@ def _wine_procs_by_prefix(prefixes) -> dict:
     if not want:
         return out
     try:
-        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
-    except Exception:
+        matches = [(proc, path) for proc, path in iter_wine_prefixes() if path in want]
+    except OSError:
         return out
-    for pid_dir in pids:
-        try:
-            raw = (pid_dir / "environ").read_bytes()
-        except Exception:
-            continue
-        hit = None
-        for item in raw.split(b"\x00"):
-            if item.startswith(b"WINEPREFIX="):
-                val = item[11:].decode("utf-8", "surrogateescape")
-                if val:
-                    n = _norm_prefix_path(val)
-                    if n in want:
-                        hit = n
-                break
-        if hit is None:
-            continue
+    for pid_dir, hit in matches:
         try:
             argv0 = (pid_dir / "cmdline").read_bytes().split(b"\x00", 1)[0]
             argv0 = argv0.decode("utf-8", "replace")

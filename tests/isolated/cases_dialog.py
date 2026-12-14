@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from PyQt6.QtWidgets import QDialog
 
-from nago_launcher import db, game_dialog, launch, launch_build, main_window, settings_page
+from nago_launcher import config as profile, game_dialog, launch, launch_build, main_window, settings_page
 from nago_launcher.game_dialog import GameDialog
 from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
@@ -19,7 +19,7 @@ class DialogTests(DesktopCase):
         self.replace(game_dialog._HDRScanWorker, "start", lambda worker: worker.finished.emit())
         self.replace(game_dialog.NAGOMessageBox, "warning", side_effect=AssertionError)
         self.replace(game_dialog, "find_steam_games", return_value=[dict(name="Demo", appid="123")])
-        self.config = db.load_config()
+        self.config = profile.load_config()
         self.page = LibraryPage(self.config)
         self.exe = self.root / "Demo Game.exe"
         self.exe.touch()
@@ -113,6 +113,22 @@ class DialogTests(DesktopCase):
         self.assertIn("--hdr-enabled", p.cmd)
         self.assertEqual(p.env["DXVK_HDR"], "1")
         self.assertEqual(p.env["PROTON_USE_WAYLAND"], "0")
+
+    def test_system_wine_restrictions_survive_display_changes(self):
+        dialog = GameDialog(self.config, self.row())
+        self.addCleanup(dialog.reject)
+        dialog._hdr_cb.setChecked(True)
+        with patch.object(dialog.proton_selector, "selected_path",
+                          return_value=game_dialog.SYSTEM_WINE_SENTINEL):
+            dialog._on_type_change(dialog.type_combo.currentIndex())
+            dialog._upscale_cb.setChecked(True)
+            dialog._upscale_cb.setChecked(False)
+            for cb in (dialog._hdr_cb, dialog._no_esync_cb, dialog._no_fsync_cb,
+                       dialog._no_ntsync_cb, dialog._fsr4_cb):
+                self.assertFalse(cb.isEnabled())
+        dialog._sync_wine_toggle_state()
+        self.assertTrue(dialog._hdr_cb.isEnabled())
+        self.assertTrue(dialog._hdr_cb.isChecked())
 
     def test_missing_tools_preserve_disabled_preferences(self):
         self.con.execute("UPDATE games SET mangohud_enabled=1, gamescope_enabled=1, "
@@ -213,7 +229,7 @@ class DialogTests(DesktopCase):
         settings._add_env_row("GAME_MODE", "global")
         settings._add_env_row("SAMPLE", "a=b")
         settings._save()
-        self.config = db.load_config()
+        self.config = profile.load_config()
         d = GameDialog(self.config)
         d.type_combo.setCurrentIndex(d.type_combo.findData("proton"))
         d._install_dir_input.setText(str(self.root))
@@ -227,8 +243,8 @@ class DialogTests(DesktopCase):
         d._save()
         self.add_dialog(d)
         self.assertEqual(self.game_id, 2)
-        db._config_cache = None
-        self.config = db.load_config()
+        profile._config_cache = None
+        self.config = profile.load_config()
         self.page = LibraryPage(self.config)
         row = self.row()
         self.assertEqual((row["fps_limit"], row["mangohud_enabled"]), (90, 1))
@@ -276,3 +292,18 @@ class DialogTests(DesktopCase):
         self.assertEqual(row["is_tool"], 1)
         self.assertEqual(row["prefix_path"], str(shared))
         self.assertEqual(row["prefix_owned"], 0)
+
+    def test_only_steam_builds_launch_options_and_switching_preserves_them(self):
+        add = GameDialog(self.config)
+        edit = GameDialog(self.config, self.row())
+        self.assertFalse(hasattr(add, "_st_output"))
+        self.assertFalse(hasattr(edit, "_st_output"))
+        self.assertFalse(hasattr(add, "_pt_stat_widget"))
+        self.assertEqual(edit._pt_minutes_staged, 42)
+        add.type_combo.setCurrentIndex(add.type_combo.findData("steam"))
+        output = add._st_output
+        add._st_args_input.setText("-windowed")
+        add.type_combo.setCurrentIndex(add.type_combo.findData("proton"))
+        add.type_combo.setCurrentIndex(add.type_combo.findData("steam"))
+        self.assertIs(add._st_output, output)
+        self.assertIn("%command% -windowed", output.toPlainText())

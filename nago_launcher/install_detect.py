@@ -7,13 +7,11 @@ from pathlib import Path
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QPushButton,
-    QSizeGrip, QVBoxLayout,
+    QVBoxLayout,
 )
 
-from .logs import _NAGOLog
-from .db import load_config, merge_save_config
 from .icons import ph_icon
-from .widgets_base import _NAGODialog, LeftDoubleClickList, NAGOCheckBox
+from .widgets_base import _ResizableDialog, LeftDoubleClickList, NAGOCheckBox
 
 
 _HOURS_AGO_MAX = 6      # "5 hours ago" is the last clock count; then "Today"/"Yesterday"
@@ -500,7 +498,7 @@ def compute_install_result(pfx, pre_set, pre_uninstall) -> dict:
             "folder_mode": False, "install_dir": "", "name": ""}
 
 
-class _InstalledExePicker(_NAGODialog):
+class _InstalledExePicker(_ResizableDialog):
     """Pick the launch exe from the set an installer just added to the prefix."""
 
     def __init__(self, candidates: list, all_candidates: list, prefix: str,
@@ -574,21 +572,7 @@ class _InstalledExePicker(_NAGODialog):
         dlg_btns.addWidget(ok)
         layout.addLayout(dlg_btns)
 
-        self._grip = QSizeGrip(self)
-        self._grip.setFixedSize(16, 16)
-
-        # Restore the saved dialog size, falling back to a sensible default.
-        # Wrapped so a corrupt/hand-edited config.json can never break the dialog.
-        _saved = load_config().get("installed_exe_picker", {})
-        try:
-            w = int(_saved.get("width", 0))
-            h = int(_saved.get("height", 0))
-        except (ValueError, TypeError):
-            w = h = 0
-        if w >= self._min_w and h >= self._min_h:
-            self.resize(w, h)
-        else:
-            self.resize(self._min_w, 420 + self._SHADOW * 2)
+        self._setup_resize("installed_exe_picker", self._min_w, 420 + self._SHADOW * 2)
 
     def _repopulate(self):
         self._list.clear()
@@ -609,28 +593,3 @@ class _InstalledExePicker(_NAGODialog):
         if 0 <= r < len(self._active):
             self.selected = self._active[r]
         self.accept()
-
-    def done(self, r):
-        # Persist the current size on every close path (Use this exe / Skip / Esc).
-        # merge_save_config rather than load->mutate->save_config: it can't
-        # clobber an unrelated setting written between the read and the write.
-        try:
-            merge_save_config({"installed_exe_picker": {
-                "width": self.width(), "height": self.height()
-            }})
-        except Exception as e:
-            _NAGOLog.session(f"[warn] could not save exe-picker dialog size: {e}")
-        super().done(r)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # Park the grip at the dialogRoot's inner bottom-right corner, just
-        # inside the shadow margin. Without this it sits at (0, 0), over the
-        # title, with a resize cursor in the wrong corner.
-        if hasattr(self, "_grip"):
-            s = self._SHADOW
-            self._grip.move(
-                self.width()  - s - self._grip.width(),
-                self.height() - s - self._grip.height(),
-            )
-            self._grip.raise_()

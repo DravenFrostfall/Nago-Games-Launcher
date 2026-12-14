@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
     QStylePainter, QVBoxLayout, QWidget,
 )
 
-from .db import load_config, merge_save_config
+from .config import browse_dir, remember_browse_dir
 from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from .theme import _t
 from .icons import ph_icon
@@ -1454,20 +1454,13 @@ class ProtonComboBox(QWidget):
         # Selecting the proton binary directly is also strictly more
         # precise than the old approach, which picked a folder and then
         # guessed proton lived inside it.
-        cfg = load_config()
-        start_dir = cfg.get("last_proton_browse_dir", str(Path.home()))
+        start_dir = browse_dir(key="last_proton_browse_dir")
         path, _ = QFileDialog.getOpenFileName(
             self.window(), "Select Proton Executable", start_dir
         )
         if not path:
             return ""
-        folder = str(Path(path).parent)
-        merge_save_config({"last_proton_browse_dir": folder})
-        if self._config is not None:
-            # Keep the live in-memory copy in sync too, so anything else in
-            # this same session reading self._config sees the fresh value
-            # without needing its own disk round-trip.
-            self._config["last_proton_browse_dir"] = folder
+        remember_browse_dir(self._config, path, key="last_proton_browse_dir")
         return path
 
     def _refresh_installs(self):

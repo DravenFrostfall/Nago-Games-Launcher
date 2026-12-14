@@ -3,7 +3,7 @@ import json
 import sqlite3
 from unittest.mock import patch
 
-from nago_launcher import backup_engine as engine, db, library_page, main_window
+from nago_launcher import backup_engine as engine, config as profile, db, library_page, main_window
 from nago_launcher import prefix, removal, save_safety, saves_ui
 from profile_case import DesktopCase
 
@@ -21,7 +21,7 @@ class RemovalSafety(DesktopCase):
         self.con.execute("INSERT INTO games(name,game_type,exe_path,prefix_path) "
                          "VALUES ('Demo','proton','demo.exe',?)", (str(self.pfx),))
         self.con.commit()
-        self.page = library_page.LibraryPage(db.load_config())
+        self.page = library_page.LibraryPage(profile.load_config())
         self.game = self.page._entry_row(1)
         self.wipe = self.replace(self.page, "_wipe_in_background")
         self.box = self.replace(library_page, "NAGOMessageBox")
@@ -106,10 +106,10 @@ class RemovalSafety(DesktopCase):
 
     def test_pending_wipes_are_quarantined(self):
         paths = [str(self.pfx)]
-        db.merge_save_config({"pending_wipes": paths})
+        profile.merge_save_config({"pending_wipes": paths})
         db.init_db()
-        self.assertEqual(db.load_config()["quarantined_wipes"], paths)
-        self.assertFalse(db.load_config()["pending_wipes"])
+        self.assertEqual(profile.load_config()["quarantined_wipes"], paths)
+        self.assertFalse(profile.load_config()["pending_wipes"])
         self.assertEqual(removal._wipe_paths(paths), paths)
         self.assertTrue(self.save.exists())
 

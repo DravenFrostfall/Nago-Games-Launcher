@@ -12,12 +12,13 @@ from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal
 
+from .config import get_setting, merge_config_map, merge_save_config, read_config
 from .common import (
     _requests, LUDUSAVI_BIN, LUDUSAVI_CONFIG_DIR, LUDUSAVI_HOME, THUMB_CACHE,
     TOOLS_HOME, UMU_BIN, UMU_HOME, WINETRICKS_BIN, WINETRICKS_URL,
 )
 from .logs import _NAGOLog
-from .db import load_config, merge_save_config, steam_bulk_playtime_fetch
+from .db import steam_bulk_playtime_fetch
 from .gog import COMET_BIN, COMET_HOME, gog_login, GOGAuthError, UMU_DEFAULT_SENTINEL
 from .prefix import NAGO_MANAGED_ENV
 from .display import _hdr_capable_connectors
@@ -129,7 +130,7 @@ class UmuInstallWorker(_NAGOThread):
 
             # Skip download if the installed version already matches latest.
             if UMU_BIN.exists() and tag:
-                current = (load_config().get("umu_version") or "").strip()
+                current = (read_config("umu_version") or "").strip()
                 if current.lstrip("v") == tag.lstrip("v"):
                     self.progress.emit("Already up to date.")
                     self.finished_ok.emit(tag)
@@ -174,12 +175,8 @@ class UmuInstallWorker(_NAGOThread):
                         )
                         return
 
-            # If the asset is a raw umu-run zipapp, just move it. Otherwise extract from the tar.
-            # Swap the new file in with one atomic replace. The old code deleted
-            # umu-run first and wrote the new one in place, so a failed write
-            # (disk full, crash) left no umu at all while the saved version
-            # still named the old one — and a launch during the copy saw a
-            # missing or half-written file.
+            # Publish umu-run atomically so concurrent launches see a complete file and a
+            # failed update leaves the installed version usable.
             _new_bin = UMU_BIN.with_name(UMU_BIN.name + ".new")
             if asset_name == "umu-run":
                 tmp_path.chmod(0o755)
@@ -468,7 +465,7 @@ _UMU_CHECK_EVERY_S = 24 * 3600
 
 def _umu_checked() -> dict:
     try:
-        return dict(load_config().get("umu_checked") or {})
+        return dict(read_config("umu_checked") or {})
     except Exception:
         return {}
 
@@ -484,12 +481,10 @@ def _umu_since(key: str) -> "float | None":
 
 def _umu_mark(keys: list[str]) -> None:
     """Record attempts together on the UI thread after umu reaches startup."""
-    d = _umu_checked()
-    d.update(dict.fromkeys(keys, int(time.time())))
     try:
-        merge_save_config({"umu_checked": d})
-    except Exception:
-        pass
+        merge_config_map("umu_checked", dict.fromkeys(keys, int(time.time())))
+    except (OSError, ValueError, TypeError) as exc:
+        _NAGOLog.session(f"[warn] Could not save umu check times ({type(exc).__name__})")
 
 
 def _ago(sec: float) -> str:
@@ -535,7 +530,7 @@ def _per_game_shader_cache_on() -> bool:
     shared cache stays warm across games, and with a raised
     MESA_SHADER_CACHE_MAX_SIZE nothing gets evicted — per-game folders then
     only add first-launch stutter. On, it's worth it with Mesa's 1 GB default."""
-    return bool(load_config().get("per_game_shader_cache", False))
+    return bool(get_setting("per_game_shader_cache"))
 
 
 # ── Winetricks integration ─────────────────────────────────────────────────────
@@ -608,8 +603,7 @@ class WinetricksInstallWorker(_NAGOThread):
             self.progress.emit("Checking winetricks…")
             TOOLS_HOME.mkdir(parents=True, exist_ok=True)
 
-            cfg = load_config()
-            stored_etag = (cfg.get("winetricks_etag") or "").strip()
+            stored_etag = (read_config("winetricks_etag") or "").strip()
 
             # Send If-None-Match so GitHub can respond with 304 if unchanged.
             headers = {}
@@ -692,7 +686,7 @@ def get_ludusavi_version() -> str:
     if _ludusavi_version_cache is not None:
         return _ludusavi_version_cache
     if LUDUSAVI_BIN.exists():
-        tag = (load_config().get("ludusavi_version") or "").strip()
+        tag = (read_config("ludusavi_version") or "").strip()
         if tag:
             _ludusavi_version_cache = tag
             return _ludusavi_version_cache
@@ -713,7 +707,7 @@ def get_ludusavi_version() -> str:
             _key = f"{sys_bin}|{int(os.stat(sys_bin).st_mtime)}"
         except OSError:
             _key = ""
-        _memo = load_config().get("ludusavi_sys_version") or {}
+        _memo = read_config("ludusavi_sys_version") or {}
         if _key and isinstance(_memo, dict) and _memo.get("key") == _key and _memo.get("ver"):
             _ludusavi_version_cache = _memo["ver"]
             return _ludusavi_version_cache
@@ -779,7 +773,7 @@ def get_comet_version() -> str:
     if not COMET_BIN.exists():
         _comet_version_cache = ""
         return _comet_version_cache
-    tag = (load_config().get("comet_version") or "").strip()
+    tag = (read_config("comet_version") or "").strip()
     if tag:
         _comet_version_cache = tag
         return _comet_version_cache
@@ -834,7 +828,7 @@ class CometInstallWorker(_NAGOThread):
                 return
 
             if COMET_BIN.exists() and tag:
-                current = (load_config().get("comet_version") or "").strip()
+                current = (read_config("comet_version") or "").strip()
                 if current.lstrip("v") == tag.lstrip("v"):
                     self.progress.emit("Already up to date.")
                     self.finished_ok.emit(tag)
@@ -986,7 +980,7 @@ class LudusaviInstallWorker(_NAGOThread):
 
             # Skip download if the installed version already matches latest.
             if LUDUSAVI_BIN.exists() and tag:
-                current = (load_config().get("ludusavi_version") or "").strip()
+                current = (read_config("ludusavi_version") or "").strip()
                 if current.lstrip("v") == tag.lstrip("v"):
                     self.progress.emit("Already up to date.")
                     self.finished_ok.emit(tag)

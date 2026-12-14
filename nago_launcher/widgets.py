@@ -14,11 +14,12 @@ from PyQt6.QtGui import (
     QPen, QPixmap,
 )
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QScrollArea,
     QPushButton, QSizePolicy, QSlider, QStyle, QStyledItemDelegate, QVBoxLayout,
     QWidget,
 )
 
+from .widgets_base import _HairLine
 from .common import THUMB_CACHE
 from .theme import _current_theme, _t, _tint, DARK_TOKENS
 from .icons import ph_icon
@@ -238,6 +239,13 @@ class _ImportListDelegate(QStyledItemDelegate):
         p.restore()
 
 
+def _section_accent():
+    app = QApplication.instance()
+    key, fallback = (("nagoAccent", "#6366f1") if _current_theme() == "light"
+                     else ("nagoAccent2", "#818cf8"))
+    return (app.property(key) or fallback) if app else fallback
+
+
 class _SegTab(QPushButton):
     """One segment of the Edit/Add dialogs' section bar (horizontal tabs).
     Same small API the old left nav had — setActive / setStatus — so every
@@ -257,14 +265,11 @@ class _SegTab(QPushButton):
         self._repaint_icon()
 
     def _repaint_icon(self):
-        app = QApplication.instance()
         lt = _current_theme() == "light"
-        acc = (app.property("nagoAccent") or "#6366f1") if app else "#6366f1"
-        acc2 = (app.property("nagoAccent2") or "#818cf8") if app else "#818cf8"
         if not self.isEnabled():
             col = "#c6c6ce" if lt else _tint("#3d3d44")
         elif self._active:
-            col = acc if lt else acc2
+            col = _section_accent()
         else:
             col = "#71717a" if lt else _tint("#7e7e88")
         self.setIcon(ph_icon(self._icon_name, 18, col))
@@ -288,28 +293,71 @@ class _SegTab(QPushButton):
         pass
 
 
+def section_title(text: str) -> QLabel:
+    label = QLabel(text.upper())
+    label.setObjectName("sectionLabel")
+    return label
+
+
+def section_divider() -> QFrame:
+    line = _HairLine()
+    line.setFrameShape(QFrame.Shape.HLine)
+    line.setObjectName("dialogSepFlush")
+    line.setFixedHeight(1)
+    return line
+
+
+def section_pane():
+    pane = QFrame()
+    pane.setObjectName("settingsSection")
+    pane.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    layout = QVBoxLayout(pane)
+    layout.setContentsMargins(12, 10, 12, 10)
+    layout.setSpacing(0)
+    return pane, layout
+
+
+def section_page():
+    page = QWidget()
+    page.setObjectName("v2Page")
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(12)
+    # A long label must not force the entire page wider than its viewport.
+    # Preserve vertical size hints so short screens can still scroll.
+    page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+    return page, layout
+
+
+def section_scroll(page):
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setObjectName("v2Scroll")
+    # Style before attaching the page to avoid re-polishing every child.
+    scroll.setStyleSheet(
+        "QScrollArea#v2Scroll, QWidget#qt_scrollarea_viewport,"
+        " QWidget#v2Page { background: transparent; border: none; }")
+    scroll.setWidget(page)
+    return scroll
+
+
+def add_section(nav, stack, icon, label, page, on_select):
+    item = _SegTab(icon, label)
+    item.clicked.connect(on_select)
+    nav.addWidget(item, 1)
+    scroll = section_scroll(page)
+    stack.addWidget(scroll)
+    return item, scroll
+
+
 def _v2_segbar() -> "tuple[QFrame, QHBoxLayout]":
     """The rounded bar the section tabs sit in (Edit + Add dialogs)."""
-    app = QApplication.instance()
-    lt = _current_theme() == "light"
-    acc = (app.property("nagoAccent") or "#6366f1") if app else "#6366f1"
-    acc2 = (app.property("nagoAccent2") or "#818cf8") if app else "#818cf8"
     bar = QFrame()
     bar.setObjectName("v2SegBar")
-    # A shade above the window, framed by one light outline all the way
-    # round (it used to be lit on top, dark below — on a card that read as
-    # no edge at all). The chosen button is a step lighter than the bar.
-    bar.setStyleSheet(
-        "QFrame#v2SegBar { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
-        f" stop:0 {_t('#26262b', '#ffffff')}, stop:1 {_t('#1f1f24', '#f4f4f7')});"
-        f" border: 1px solid {_t('#45454e', '#cfcfd7')}; border-radius: 14px; }}"
-        "QFrame#v2SegBar QPushButton { border: none; border-radius: 10px;"
-        " background: transparent; padding: 0 8px; font-size: 13px; font-weight: 600;"
-        f" color: {_t('#a1a1aa', '#52525b')}; }}"
-        f"QFrame#v2SegBar QPushButton:hover {{ background: {_t('#2c2c32', '#ececf1')}; }}"
-        f"QFrame#v2SegBar QPushButton:checked {{ background: {_t('#3a3a43', '#e1e1e7')};"
-        f" color: {acc if lt else acc2}; }}"
-        f"QFrame#v2SegBar QPushButton:disabled {{ color: {_t('#3d3d44', '#c6c6ce')}; }}")
+    _v2_segbar_restyle(bar)
     # No drop shadow: it spilled past the bar's own rect and whatever row
     # held it cut it off flat (Settings → Theme, the choice bars).
     h = QHBoxLayout(bar)
@@ -319,15 +367,18 @@ def _v2_segbar() -> "tuple[QFrame, QHBoxLayout]":
 
 
 def _v2_segbar_restyle(bar: "QFrame"):
-    """Re-derive an existing section bar's theme/accent colours in place (a
-    persistent bar outlives a theme or accent change; dialog bars are
-    rebuilt on every open). The shadow part only matters for a bar that
-    still carries one — new bars don't."""
-    fresh = _v2_segbar()[0]
-    bar.setStyleSheet(fresh.styleSheet())
-    eff, src = bar.graphicsEffect(), fresh.graphicsEffect()
-    if isinstance(eff, QGraphicsDropShadowEffect) and isinstance(src, QGraphicsDropShadowEffect):
-        eff.setColor(src.color())
+    # Keep the selected button lighter than the surrounding bar.
+    bar.setStyleSheet(
+        "QFrame#v2SegBar { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+        f" stop:0 {_t('#26262b', '#ffffff')}, stop:1 {_t('#1f1f24', '#f4f4f7')});"
+        f" border: 1px solid {_t('#45454e', '#cfcfd7')}; border-radius: 14px; }}"
+        "QFrame#v2SegBar QPushButton { border: none; border-radius: 10px;"
+        " background: transparent; padding: 0 8px; font-size: 13px; font-weight: 600;"
+        f" color: {_t('#a1a1aa', '#52525b')}; }}"
+        f"QFrame#v2SegBar QPushButton:hover {{ background: {_t('#2c2c32', '#ececf1')}; }}"
+        f"QFrame#v2SegBar QPushButton:checked {{ background: {_t('#3a3a43', '#e1e1e7')};"
+        f" color: {_section_accent()}; }}"
+        f"QFrame#v2SegBar QPushButton:disabled {{ color: {_t('#3d3d44', '#c6c6ce')}; }}")
 
 
 def _tight_btn(btn, h: int):
@@ -347,10 +398,6 @@ _RADIO_GAP = 6       # between the dot and a button's own icon
 def _seg_radio_paint(btn: "QPushButton"):
     """Draw btn's icon: a radio dot (accent ring + dot when checked, grey
     ring when not), followed by the button's own icon if it has one."""
-    app = QApplication.instance()
-    lt = _current_theme() == "light"
-    acc = (app.property("nagoAccent") or "#6366f1") if app else "#6366f1"
-    acc2 = (app.property("nagoAccent2") or "#818cf8") if app else "#818cf8"
     on = btn.isChecked()
     base = getattr(btn, "_radio_base", None)
     w = _RADIO + ((_RADIO_GAP + _RADIO) if base is not None else 0)
@@ -360,7 +407,7 @@ def _seg_radio_paint(btn: "QPushButton"):
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    col = QColor((acc if lt else acc2) if on else _t("#71717a", "#a1a1aa"))
+    col = QColor(_section_accent() if on else _t("#71717a", "#a1a1aa"))
     p.setPen(QPen(col, 1.6))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawEllipse(QRectF(2, 2, 14, 14))

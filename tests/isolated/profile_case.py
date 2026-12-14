@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from nago_launcher import db
+from nago_launcher import config as profile, db
 
 
 class ProfileCase(unittest.TestCase):
@@ -18,13 +18,13 @@ class ProfileCase(unittest.TestCase):
         home = Path(os.environ["NAGO_TEST_HOME"])
         self.assertEqual(Path.home(), home)
         self.assertTrue(db.DB_PATH.is_relative_to(home))
-        self.assertTrue(db.CFG_PATH.is_relative_to(home))
+        self.assertTrue(profile.CFG_PATH.is_relative_to(home))
         tmp = tempfile.TemporaryDirectory(dir=home)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.replace(db, "DB_PATH", self.root / "games.db")
-        self.replace(db, "CFG_PATH", self.root / "config.json")
-        self.replace(db, "_config_cache", None)
+        self.replace(profile, "CFG_PATH", self.root / "config.json")
+        self.replace(profile, "_config_cache", None)
 
     def connect(self):
         con = db.db_con()

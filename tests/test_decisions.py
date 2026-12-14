@@ -1,0 +1,123 @@
+"""Application decisions run without a Qt application, SQLite or installed runners."""
+
+from itertools import product
+import unittest
+from unittest.mock import Mock
+
+from nago_launcher import game_settings, library_model, steam_options
+
+
+class DisplayTests(unittest.TestCase):
+    def test_temporary_constraints_leave_saved_choices_intact(self):
+        for kind, hdr, gs, upscale, wayland in product(("proton", "gog"), *[(False, True)] * 4):
+            with self.subTest(kind=kind, hdr=hdr, gs=gs, upscale=upscale, wayland=wayland):
+                prefs = game_settings.DisplayPreferences(wayland, hdr, gs, upscale, True)
+                state = prefs.resolve(kind, gamescope_installed=True, upscale_installed=True,
+                                      system_wine=False)
+                self.assertEqual(state.hdr, hdr and not upscale)
+                self.assertEqual(state.gamescope, gs and not upscale)
+                self.assertEqual(state.wayland, not upscale and (wayland or (hdr and not gs)))
+                self.assertEqual(state.wayland_enabled, not upscale and (gs or not hdr))
+                self.assertEqual(prefs.saved_fields(kind), {
+                    "use_wayland": int(wayland), "hdr_enabled": int(hdr),
+                    "gamescope_enabled": int(gs), "upscale_enabled": int(upscale),
+                    "mangohud_enabled": 1,
+                })
+
+    def test_steam_keeps_monitor_hdr_separate_from_wrappers(self):
+        prefs = game_settings.DisplayPreferences(False, True, True, True, True)
+        self.assertEqual(prefs.saved_fields("steam"), {
+            "use_wayland": 0, "hdr_enabled": 1, "gamescope_enabled": 0,
+            "upscale_enabled": 0, "mangohud_enabled": 0,
+        })
+
+    def test_missing_tools_do_not_block_hdr(self):
+        prefs = game_settings.DisplayPreferences(False, True, True, True, False)
+        state = prefs.resolve("proton", gamescope_installed=False, upscale_installed=False,
+                              system_wine=False)
+        self.assertTrue(state.hdr)
+        self.assertTrue(state.requires_wayland)
+        self.assertFalse(state.gamescope_enabled)
+
+
+class SteamOptionsTests(unittest.TestCase):
+    def test_paste_preserves_quotes_and_wrapper_arguments(self):
+        line = 'A="a b" -game gamemoderun -w %COMMAND% +fps 60 %command%'
+        self.assertEqual(steam_options.split_paste(line, "-old", in_env=True),
+                         ('A="a b" gamemoderun -w', "-game +fps 60 -old"))
+        self.assertEqual(steam_options.split_paste("X=1", line, in_env=False),
+                         ('X=1 A="a b" gamemoderun -w', "-game +fps 60"))
+        self.assertIsNone(steam_options.split_paste("A=2", "-game", in_env=True))
+
+    def test_legacy_and_invalid_settings(self):
+        options, saved = steam_options.load_options('{"no_ntsync":1,"fsr4_ver":"4.0.2"}')
+        self.assertTrue(saved)
+        self.assertEqual(options["ntsync"], "off")
+        self.assertEqual(options["fsr4_ver"], "1")
+        options, _ = steam_options.load_options('{"no_ntsync":1,"ntsync":"on"}')
+        self.assertEqual(options["ntsync"], "on")
+        for value in ("", "[]", "null", "{"):
+            self.assertEqual(steam_options.load_options(value), (steam_options.DEFAULTS, False))
+
+    def test_steam_overrides_and_one_command(self):
+        probe = Mock()
+        line = steam_options.build_line(dict(
+            gamescope=1, hdr=1, fsr4_ver="1", gs_w="1920", gs_h="0", gs_r="bad",
+            env='PROTON_USE_WAYLAND=1 PROTON_FSR4_UPGRADE=4.0.0 -windowed',
+            args="%COMMAND% -skip"), probe)
+        self.assertEqual(line, "DXVK_HDR=1 PROTON_UPSCALER_UPGRADE=1 PROTON_USE_WAYLAND=1 "
+                         "PROTON_FSR4_UPGRADE=4.0.0 gamescope -W 1920 -f --hdr-enabled -- "
+                         "%command% -windowed -skip")
+        probe.assert_not_called()
+
+    def test_hidden_fps_limit_and_explicit_disable(self):
+        opts = dict(fps_limit=60, gamescope=1, env="MANGOHUD_CONFIG=read_cfg,gpu_temp")
+        line = steam_options.build_line(opts, lambda: [90, 60])
+        self.assertIn("MANGOHUD_CONFIG=read_cfg,gpu_temp,fps_limit=60+90+240,no_display=1", line)
+        self.assertTrue(line.endswith("gamescope -f -- mangohud %command%"))
+        opts["env"] = "MANGOHUD=0"
+        self.assertNotIn("fps_limit", steam_options.build_line(opts, lambda: []))
+
+
+class GameSettingsTests(unittest.TestCase):
+    def test_automatic_backup_requirements(self):
+        available = game_settings.auto_backup_available
+        args = dict(installed=True, title="Demo", confirmed=False, has_paths=False)
+        self.assertFalse(available(ludusavi=True, checked=False, **args))
+        self.assertTrue(available(ludusavi=True, checked=True, **args))
+        args["confirmed"] = True
+        self.assertTrue(available(ludusavi=True, checked=False, **args))
+        args["installed"] = False
+        self.assertFalse(available(ludusavi=True, checked=False, **args))
+        self.assertFalse(available(ludusavi=False, checked=False, **args))
+        args["has_paths"] = True
+        self.assertTrue(available(ludusavi=False, checked=False, **args))
+
+    def test_legacy_locale_cleanup_preserves_individual_overrides(self):
+        clean = game_settings.clean_game_env
+        self.assertEqual(clean("LANG=ja_JP.UTF-8"), "LANG=ja_JP.UTF-8")
+        self.assertEqual(clean("LANG=ja_JP.UTF-8 LC_ALL=ja_JP.UTF-8 LANGUAGE=ja_JP X=2"), "X=2")
+
+    def test_storage_formats(self):
+        self.assertEqual(game_settings.crop_value(["", "0", "-1", "x"]), "")
+        self.assertEqual(game_settings.crop_value(["20", "0", "1", ""]), "20,0,1,0")
+        self.assertEqual(game_settings.store_url(" example.org "), "https://example.org")
+        self.assertEqual(game_settings.store_url(""), "")
+
+
+class LibraryModelTests(unittest.TestCase):
+    def test_category_count_excludes_hidden_but_includes_nonmatches(self):
+        rows = [dict(id=1, name="Zed"), dict(id=2, name="Red"), dict(id=3, name="Solo"),
+                dict(id=4, name="Red", hidden=1)]
+        matches, total = library_model.filter_games(rows, "ED", hidden=False,
+                                                   positions={1: 1, 2: 1, 3: 0, 4: 0})
+        self.assertEqual([g["id"] for g in matches], [2, 1])
+        self.assertEqual(total, 3)
+        self.assertEqual(library_model.filter_games(rows, "", hidden=False, positions={}), ([], 0))
+
+    def test_drag_rejects_stale_membership_and_keeps_unseen_slots(self):
+        moved = library_model.move_before([1, 3], 1, -1)
+        scope = [{"id": n} for n in (1, 2, 3)]
+        self.assertEqual(library_model.replace_visible_slots(scope, moved), [3, 2, 1])
+        self.assertIsNone(library_model.replace_visible_slots(scope[:2], moved))
+        self.assertIsNone(library_model.move_before([1, 3], 1, 2))

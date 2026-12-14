@@ -13,10 +13,11 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QMessageBox, QProxyStyle,
-    QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle, QVBoxLayout,
+    QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QSlider, QStyle, QVBoxLayout,
     QWidget,
 )
 
+from .config import merge_save_config, read_config
 from .assets import PH
 from .theme import _current_theme, _t, _tint, DARK_TOKENS, LIGHT_TOKENS
 from .icons import _load_phosphor_font, _ph_family, ph_label
@@ -209,6 +210,47 @@ class _NAGODialog(QDialog):
             painter.setBrush(QColor(0, 0, 0, alpha))
             painter.drawRoundedRect(sr, 12 + i * 0.5, 12 + i * 0.5)
         painter.end()
+
+
+class _ResizableDialog(_NAGODialog):
+    """Remember dialog dimensions while preserving existing profile formats."""
+
+    def _setup_resize(self, key, width, height, *, pair=False):
+        self._size_key = key
+        self._size_pair = pair
+        self._grip = QSizeGrip(self)
+        self._grip.setFixedSize(16, 16)
+        saved = read_config(key)
+        try:
+            if pair and isinstance(saved, list) and len(saved) == 2:
+                width, height = (max(self.minimumWidth(), int(saved[0])),
+                                 max(self.minimumHeight(), int(saved[1])))
+            elif not pair and isinstance(saved, dict):
+                w, h = int(saved.get("width", 0)), int(saved.get("height", 0))
+                if w >= self.minimumWidth() and h >= self.minimumHeight():
+                    width, height = w, h
+        except (ValueError, TypeError, OverflowError):
+            pass  # Keep both defaults for malformed profile entries.
+        self.resize(min(width, self.maximumWidth()), min(height, self.maximumHeight()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_grip"):
+            # Keep the system resize handle just inside the shadow.
+            self._grip.move(self.width() - self._SHADOW - self._grip.width(),
+                            self.height() - self._SHADOW - self._grip.height())
+            self._grip.raise_()
+
+    def done(self, result):
+        from .logs import _NAGOLog
+
+        size = ([self.width(), self.height()] if self._size_pair else
+                {"width": self.width(), "height": self.height()})
+        try:
+            merge_save_config({self._size_key: size})
+        except Exception as exc:
+            _NAGOLog.session(f"[warn] could not save {self._size_key} size: {exc}")
+        super().done(result)
 
 
 class NAGOMessageBox(_NAGODialog):
@@ -495,9 +537,6 @@ class NAGOSmoothScroller(QObject):
         bar = scroll_area.verticalScrollBar()
         self._anim = QPropertyAnimation(bar, b"value", self)
         self._anim.setDuration(dur)
-        # OutSine — gentlest of the Out curves. History: OutCubic felt
-        # heavy at 110ms; OutQuad (tried 18-07) felt worse; OutCubic@85
-        # felt twitchy. OutSine@95 = soft settle without the Cubic tail; 130 picked 08-11 on hardware (95 was too short to notice).
         self._anim.setEasingCurve(QEasingCurve.Type.OutSine)
         self._anim.finished.connect(self._on_finished)
         scroll_area.viewport().installEventFilter(self)

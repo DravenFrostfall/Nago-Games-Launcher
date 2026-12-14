@@ -7,7 +7,10 @@ python3 -m unittest discover -s tests -v
 QT_SCALE_FACTOR=1.5 python3 -m unittest discover -s tests -v
 ```
 
-The outer run includes the launch tests and one entry for the isolated suite.
+Run the standalone display, backup, Steam option and library rules without Qt
+or a game database using `python3 -m unittest discover -s tests -p test_decisions.py -v`.
+
+The outer run includes these checks, launch tests and one entry for the isolated suite.
 The isolated suite prints its own results. To run just that suite, use
 `python3 -m unittest discover -s tests -p test_profiles.py -v`.
 

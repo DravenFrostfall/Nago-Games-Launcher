@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from .config import clean_sgdb_key, get_setting
 from .common import ART_PATH, _home_short, _human_size
 from .logs import _NAGOLog
 from . import terminal_capture
@@ -559,10 +560,10 @@ class HistoryPage(QWidget):
         from .art_dialogs import ArtPickerDialog
         from .art_workers import SGDBWorker
         from .common import ART_PATH
-        from .db import _save_icon_bytes, load_config
+        from .db import _save_icon_bytes
         hid, name = int(row["id"]), row.get("name") or ""
         cur = (row.get("icon_path") or "").strip()
-        key = (load_config().get("sgdb_key", "") or "").strip().strip('"').strip("'")
+        key = clean_sgdb_key(get_setting("sgdb_key"))
         dlg = ArtPickerDialog(key, name, {"icon": cur if cur and Path(cur).is_file() else ""},
                               self.window(), only=("icon",))
         if dlg.exec() != QDialog.DialogCode.Accepted:

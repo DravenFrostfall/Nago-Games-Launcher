@@ -1,16 +1,12 @@
-"""SQLite database setup and access, config.json load/save, Steam playtime, categories, and stored icons."""
+"""SQLite database setup and access, Steam playtime, categories, and stored icons."""
 
-from copy import deepcopy
+from contextlib import closing
 import io
-import json
-import os
-import tempfile
-import threading
 import sqlite3
 from pathlib import Path
 
 from .common import (
-    _pil_image, _requests, ART_PATH, CFG_PATH, DB_PATH, HISTORY_ICONS, HISTORY_ICONS_OLD,
+    _pil_image, _requests, ART_PATH, DB_PATH, HISTORY_ICONS, HISTORY_ICONS_OLD,
     OPTISCALER_GAMES, OPTISCALER_GAMES_OLD, PREFIXES_PATH, TOOLS_HOME, XDG_DATA,
 )
 from .logs import _NAGOLog
@@ -494,64 +490,60 @@ def db_con():
     return con
 
 
-_config_lock = threading.RLock()
-_config_cache: dict | None = None                       # None = not yet loaded
+def db_get_game(game_id: int, *, con=None) -> dict | None:
+    """Read the whole row. A supplied connection belongs to the caller."""
+    if con is None:
+        with closing(db_con()) as connection:
+            return db_get_game(game_id, con=connection)
+    cur = con.execute("SELECT * FROM games WHERE id=?", (game_id,))
+    row = cur.fetchone()
+    return dict(zip((col[0] for col in cur.description), row)) if row else None
 
 
-def load_config():
-    """Read the current profile, keeping cache initialization serialized with writes."""
-    with _config_lock:
-        return _load_config_locked()
+# Add and Edit share exactly these columns. Only these fixed identifiers go
+# into SQL. Dialog-only data, artwork, prefix ownership and playtime have
+# separate lifecycles and must never leak into an ordinary settings update.
+_GAME_REQUIRED = (
+    "name", "exe_path", "game_type", "proton_path", "umu_enabled", "umu_gameid",
+    "umu_store", "launch_args", "env_vars", "pre_launch_cmd", "post_exit_cmd",
+)
+_GAME_DEFAULTS = {
+    "vn_jp_locale": 0, "use_wined3d": 0, "use_wow64": 0, "use_wayland": 0,
+    "no_esync": 0, "no_fsync": 0, "no_ntsync": 0, "legacy_mediaconv": 0,
+    "video_decode_mode": "default", "legacy_dx": 0, "auto_backup": 0,
+    "use_ludusavi": 1, "gamescope_enabled": 0, "upscale_enabled": 0,
+    "upscale_model": "fast", "upscale_crop": "", "hdr_enabled": 0,
+    "hdr_monitor": "", "gog_id": "", "fsr4_upgrade": "", "optiscaler_dll": "",
+    "fsr4_indicator": 0, "mangohud_enabled": 0, "fps_limit": 0, "rating": 0,
+    "store_url": "", "install_dir": "", "is_tool": 0, "tool_dpi": 0,
+    "use_comet": 0, "steam_opts": "", "use_nwjs": 0,
+}
+_GAME_FIELDS = (*_GAME_REQUIRED, *_GAME_DEFAULTS)
 
 
-def _load_config_locked():
-    from .theme import DEFAULT_ACCENT  # late import: theme imports this module
-    global _config_cache
-    if _config_cache is not None:
-        return deepcopy(_config_cache)  # return a copy so callers can't mutate the cache
-    CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if CFG_PATH.exists():
-        with open(CFG_PATH) as f:
-            _config_cache = json.load(f)
-    else:
-        _config_cache = {
-            "sgdb_key": "", "steam_api_key": "", "default_proton": "",
-            "umu_default_enabled": True, "global_env": "",
-            "accent_color": DEFAULT_ACCENT, "card_width": 180,
-        }
-    return deepcopy(_config_cache)
-
-def save_config(cfg: dict):
-    """Replace the whole profile. Use merge_save_config for individual updates."""
-    with _config_lock:
-        _save_config_locked(cfg)
+def _game_values(data):
+    return tuple(data[k] for k in _GAME_REQUIRED) + tuple(
+        data.get(k, default) for k, default in _GAME_DEFAULTS.items())
 
 
-def _save_config_locked(cfg: dict):
-    global _config_cache
-    CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    # Serialize before touching disk. Replace on the same filesystem so a
-    # failed write cannot truncate the last working profile.
-    payload = json.dumps(cfg, indent=2)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=CFG_PATH.parent, delete=False,
-                                         mode="w", encoding="utf-8") as f:
-            tmp = Path(f.name)
-            f.write(payload)
-        os.replace(tmp, CFG_PATH)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-    _config_cache = deepcopy(cfg)  # update cache to match what was written
+def db_insert_game(con, data: dict, prefix_override: str) -> int:
+    """Insert a dialog entry, including borrowed prefix ownership, without committing."""
+    cur = con.execute(
+        f"INSERT INTO games ({', '.join(_GAME_FIELDS)}, prefix_path, prefix_owned, sort_pos, added_at) "
+        f"VALUES ({', '.join('?' for _ in _GAME_FIELDS)}, ?, ?, "
+        "(SELECT COALESCE(MAX(sort_pos), 0) + 1 FROM games), datetime('now'))",
+        (*_game_values(data), prefix_override, int(not prefix_override)))
+    return cur.lastrowid
 
-def merge_save_config(partial: dict) -> dict:
-    """Keep the entire read-modify-write operation atomic across NAGO threads."""
-    with _config_lock:
-        cfg = _load_config_locked()
-        cfg.update(partial)
-        _save_config_locked(cfg)
-        return cfg
+
+def db_update_game(con, game_id: int, data: dict):
+    """Update shared settings in the caller's edit transaction."""
+    assignments = ", ".join(f"{key}=?" for key in _GAME_FIELDS)
+    cur = con.execute(f"UPDATE games SET {assignments} WHERE id=?",
+                      (*_game_values(data), game_id))
+    if cur.rowcount != 1:
+        raise sqlite3.DatabaseError("Entry no longer exists")
+
 
 # ── Steam playtime helpers ─────────────────────────────────────────────────────
 def steam_playtime_for_appid(appid: str, api_key: str) -> int:
@@ -702,6 +694,12 @@ def db_delete_category(cid: int):
         con.commit()
     finally:
         con.close()
+
+def db_category_positions(con, category_id: int) -> dict[int, int]:
+    return dict(con.execute(
+        "SELECT game_id, sort_pos FROM game_categories WHERE category_id=?", (category_id,)
+    ))
+
 
 def db_get_game_categories(game_id: int) -> list[int]:
     con = db_con()

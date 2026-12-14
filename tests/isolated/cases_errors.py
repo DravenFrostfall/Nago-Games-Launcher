@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import QThread
-from nago_launcher import backup_engine, backup_ui, db, game_dialog, launch, library_page, run_in_prefix
+from nago_launcher import backup_engine, backup_ui, config as profile, game_dialog, launch, library_page, run_in_prefix
 from nago_launcher import settings_page, threads, wine_reg
 from nago_launcher.logs import _NAGOLog
 from profile_case import DesktopCase
@@ -14,7 +14,7 @@ from profile_case import DesktopCase
 class ErrorTests(DesktopCase):
     def setUp(self):
         super().setUp()
-        self.page = library_page.LibraryPage(db.load_config())
+        self.page = library_page.LibraryPage(profile.load_config())
         self.page._hdr_games = {}
         self.con = self.connect()
         self.con.execute("INSERT INTO games(name,exe_path,game_type,ludusavi_title,ludusavi_confirmed) "
@@ -134,18 +134,18 @@ class ErrorTests(DesktopCase):
         self.assertEqual(dialog.game["custom_save_paths"], self.page._entry_row(1)["custom_save_paths"])
 
     def test_settings_failure_preserves_disk_and_cache_then_retries(self):
-        db.merge_save_config({"per_game_shader_cache": False})
-        old = db.CFG_PATH.read_bytes()
-        page = settings_page.SettingsPage(db.load_config())
+        profile.merge_save_config({"per_game_shader_cache": False})
+        old = profile.CFG_PATH.read_bytes()
+        page = settings_page.SettingsPage(profile.load_config())
         page._pg_shader_cache_chk.setChecked(True)
         saved = []
         page.config_saved.connect(saved.append)
-        with patch.object(db.os, "replace", side_effect=OSError("disk full")):
+        with patch.object(profile.os, "replace", side_effect=OSError("disk full")):
             page._save()
         self.assertFalse(page._last_save_ok)
         self.assertFalse(saved)
-        self.assertEqual(db.CFG_PATH.read_bytes(), old)
-        self.assertFalse(db.load_config()["per_game_shader_cache"])
+        self.assertEqual(profile.CFG_PATH.read_bytes(), old)
+        self.assertFalse(profile.load_config()["per_game_shader_cache"])
         page._save()
         self.assertTrue(saved[0]["per_game_shader_cache"])
 

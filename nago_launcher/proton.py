@@ -10,6 +10,7 @@ from PyQt6.QtCore import Qt
 
 from .common import XDG_DATA
 from .logs import _NAGOLog
+from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 
 
 _proton_installations_cache: list[dict] | None = None  # None = not scanned yet
@@ -470,6 +471,21 @@ def _invalidate_proton_cache():
     global _proton_installations_cache, _proton_cache_sig
     _proton_installations_cache = None
     _proton_cache_sig = None
+
+
+def proton_directory(value: str) -> str:
+    """Convert an installed proton script to its build folder, preserving auto choices."""
+    if not value or value in (UMU_DEFAULT_SENTINEL, "GE-Proton", SYSTEM_WINE_SENTINEL):
+        return value
+    path = Path(value).resolve()
+    if path.is_file() and path.name == "proton":
+        return str(path.parent)
+    return str(path) if path.is_dir() else value
+
+
+def umu_proton_arg(value: str) -> str:
+    """Called after the System Wine branch and missing-build resolution."""
+    return proton_directory(value) or "GE-Proton"
 
 
 def _proton_value_is_missing(value: str) -> bool:
