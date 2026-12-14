@@ -1,5 +1,7 @@
 # To do
 
+[Master plan and current phase](MASTER_PLAN.md)
+
 ## Companions: Utilities linked to a game
 Pick existing Utilities in Edit Game, each set to run either:
 - **with the game**: starts alongside it, closed when the game exits

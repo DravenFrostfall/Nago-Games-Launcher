@@ -1,0 +1,162 @@
+# NAGO master plan
+
+**Phase 1 is in progress. Next up is the exception handling audit.**
+
+Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop integration, visual identity and existing features. Improve reliability first, then make the code easier to change and measure performance before optimizing it.
+
+**Working principle** — A rewrite must preserve existing behavior unless the owner explicitly approves a change. Pay particular attention to what each switch, dropdown and button passes to the runner.
+
+[Roadmap](#roadmap) · [Compatibility checklist](#compatibility-checklist) · [Original assessment](#original-assessment) · [Performance baseline](#performance-baseline) · [Detailed tasks](TODO.md) · [Tests](tests/README.md)
+
+## Progress log
+
+| Checkpoint | Outcome |
+| --- | --- |
+| [2807561](https://github.com/DravenFrostfall/Nago-Games-Launcher/commit/2807561) | Library ordering, search and toolbar fixes, faster launch preparation and seven launch tests. This was the assessment baseline. |
+| [75e94e8](https://github.com/DravenFrostfall/Nago-Games-Launcher/commit/75e94e8) | Fixed the HDR and Wayland interaction, addressed eight [data-loss findings](docs/data-loss-audit.md) and expanded coverage to 49 tests. Passed at 100% and 150% Qt scale. Hardware checks remain open. |
+
+Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
+
+## Roadmap
+
+### Phase 1 — Stabilization
+
+- [x] Expand automated coverage for interacting settings, launch plans, storage and library behavior.
+- [x] Audit deletion, backup, restore, prefix management and database integrity. Implement safeguards and failure tests.
+- [x] Investigate the save restoration TODOs. Remap known prefix paths on re-add, separate backups by game key and protect ambiguous legacy copies.
+- [ ] **Audit exception handling.** Start with failed launches and workers that can leave the UI stuck. Trace each failure through cleanup, logging and the next retry.
+- [ ] **Audit settings persistence.** Exercise Add, Edit, Save, Cancel, Revert, reopen and restart. Compare widget state, stored values and the actual launch command and environment. Include missing dependencies, disabled controls and background configuration updates.
+- [ ] **Establish repeatable benchmarks.** Record cold and warm runs for startup, library rebuilds, opening dialogs and launch preparation. Track hardware, software versions, library size, artwork, memory, median and variability.
+- [ ] Verify real Wine and Proton launches, HDR restoration, Steam detection, post-exit backup ordering, forced termination, scaling and upscaling. Restore into a disposable prefix and verify the save in game. Check Trash on a second drive.
+
+#### Next audit checklist
+
+1. Inventory broad catches. Distinguish expected Qt teardown and optional probes from failures that lose work or hide a broken feature.
+2. Follow database, filesystem and subprocess errors through to user feedback. Check for false success messages.
+3. Inject worker errors, cancellation, missing runners and timeouts. Verify signals, enabled buttons and launching or running indicators.
+4. Check for orphan processes, database connections, temporary files, display state and prefix settings left behind.
+5. Rank findings by severity. Catch specific exceptions where possible, log actionable context without secrets, and reserve dialogs for problems requiring action.
+6. Add regression cases for meaningful failures. Verify that retry works without restarting NAGO.
+
+### Phase 2 — Internal cleanup
+
+- [ ] Inventory controls, signal connections, defaults, persistence keys and dependencies before removing old layouts.
+- [ ] Finish the Settings V2 migration. Replace hidden legacy tabs and remove old construction once Save and Revert work directly with the current controls.
+- [ ] Apply the same review to Add/Edit Game. Measure construction time and widget counts before and after.
+- [ ] Consolidate duplicate helpers, configuration reads and writes, database access and compatibility rules. Separate UI state from application decisions.
+- [ ] Prune obsolete implementation history. Keep explanations of Wine quirks, Qt bugs and unusual Linux behavior.
+
+### Phase 3 — Architectural restructuring
+
+- [ ] Split GameDialog one responsibility at a time. A possible layout under `dialogs/game/` includes `dialog.py`, `general.py`, `compatibility.py`, `graphics.py`, `environment.py`, `prefix_tools.py`, `backups.py`, `steam_options.py`, `validation.py` and `state.py`.
+- [ ] Simplify SettingsPage and separate database operations from UI code.
+- [ ] Extract the game lifecycle from LibraryPage. Let the page request launches and receive state updates. Keep filtering, ordering, artwork and cards independent of process management.
+- [ ] Consolidate runner resolution, launch configuration and environment generation. Keep the order of overrides explicit and tested.
+
+A possible division of responsibilities follows. Adjust it as tests and implementation reveal better boundaries.
+
+```text
+LibraryPage
+├── LibraryModel
+├── CardGrid
+└── LaunchController
+    ├── LaunchPlan
+    ├── RunnerResolver
+    ├── ProcessMonitor
+    ├── SessionTracker
+    └── ExitCoordinator
+```
+
+### Phase 4 — Performance
+
+- [ ] Compare startup, memory, settings creation, background scheduling and large-library behavior with Phase 1 measurements.
+- [ ] Profile real UMU, Proton and Wine launches. Separate time in NAGO from runner startup, runtime updates, prefix initialization and the game itself.
+- [ ] Prototype a virtualized card grid only if measurements justify it. Compare 1,000 individual widgets with a reusable pool for visible rows and a buffer. The original estimate of 20–40 visible cards depends on the viewport.
+- [ ] Measure filtering, resizing, theme changes and scrolling. Preserve hover effects, animations, drag-and-drop ordering and selection.
+
+### Phase 5 — New features
+
+- [ ] Add [companion utilities](TODO.md). Support utilities that finish before a game starts and utilities that run alongside it and close on exit.
+- [ ] Expand features incrementally once the affected components have reliable tests. Keep advanced options discoverable and the basic launch flow straightforward.
+
+## Compatibility checklist
+
+| Priority | What must survive changes |
+| --- | --- |
+| Critical | Prefix ownership, shared or borrowed prefixes, recovery, external drives, sandbox visibility, deletion safeguards and database migrations |
+| Critical | Manual and automatic save backups, restore destinations, History, collisions, incomplete copies and rollback |
+| Critical | Native, Proton, Wine and UMU command construction, installed runner selection and fallback, quoting, environment precedence and protected variables |
+| High | Add/Edit persistence, remembered preferences, disabled controls, Wayland, HDR, Gamescope, AI upscaling, System Wine and Steam launch options |
+| High | Steam handoff, GOG integration, child-process tracking, exit and crash cleanup, post-exit commands, Wine registry and HDR monitor restoration |
+| High | Search, filtering, category order, hidden cards and drag-and-drop |
+| Medium | Theme changes, display scaling and visual behavior on Wayland and X11 |
+
+Use small, independently testable changes on `develop`. Run the [regression suite](tests/README.md) and record relevant manual checks. Offscreen tests cannot establish actual game startup time, visual fidelity or hardware behavior.
+
+## Original assessment
+
+These are subjective engineering ratings at the seven-test baseline. They are historical context, not current scores.
+
+| Area | Rating / 10 | Reason |
+| --- | ---: | --- |
+| Foundation | 8 | Solid technology choices |
+| Features | 9 | Broad Linux gaming support |
+| UI design | 8 | Distinct visual identity and attention to detail |
+| Code organization | 6 | Modular structure with oversized classes |
+| Code cleanliness | 5.5 | Legacy implementations and accumulated workarounds |
+| Performance | 7 | Useful optimizations with scaling concerns |
+| Dependency footprint | 9 | Few main Python dependencies |
+| Maintainability | 5.5 | Interconnected UI, storage and runtime behavior |
+| Error handling | 6 | Defensive code sometimes hides failures |
+| Automated testing | 2 | Seven tests at the original review |
+| Future potential | 9 | Strong base for gradual improvement |
+| **Overall** | **≈7** | **Continue developing the existing launcher** |
+
+### Size and complexity
+
+The baseline contained **47 Python modules**, **46,577 source lines** including comments, **2.4 MB of assets** and **127** instances of the exact silent `except Exception: pass` pattern. Some catches are appropriate during shutdown or optional integrations. The four largest modules accounted for roughly **39%** of source lines.
+
+| Module | Original lines | Review focus |
+| --- | ---: | --- |
+| game_dialog.py | 8,645 | Split responsibilities and protect control interactions |
+| library_page.py | 3,837 | Separate cards, game sessions, backups and prefix management |
+| settings_page.py | 3,144 | Remove redundant layout construction |
+| main_window.py | 2,692 | Simplify coordination |
+| art_dialogs.py | 2,042 | Review boundaries |
+| cards.py | 1,740 | Review widget cost |
+| combos.py | 1,515 | Review repeated controls |
+| saves_ui.py | 1,302 | Reasonable scope at baseline |
+| prefix.py | 1,169 | Separate mixed responsibilities |
+| tools.py | 1,153 | Separate mixed responsibilities |
+
+The largest GameDialog methods were `_build` (1,795 lines), `_build_edit_v2` (722), `_save` (471), `_run_exe_in_prefix` (324) and `_build_backup_card` (303). The main risk is how changes to one control can affect saved preferences, another control and the final launch environment.
+
+### What to keep
+
+- **Low dependency overhead.** Python, PyQt6, SQLite, requests and Pillow support a native, local application without a mandatory server or embedded browser. Reconsider the stack only if measurements justify the migration cost.
+- **Useful feature breadth.** Preserve visual novel support, save management, HDR, OptiScaler, MangoHud, Gamescope, GOG and advanced compatibility options.
+- **Existing optimizations.** Keep asynchronous thumbnails, artwork caches, deferred startup, incremental card updates, background workers, cached display and configuration reads, daily UMU update scheduling, on-demand process polling and shared-prefix awareness.
+- **Focused modules.** Use backup_engine.py, launch_build.py, case_clash.py, processes.py and display.py as examples when separating logic from widgets.
+
+Dependency overhead was low, feature complexity low to moderate, and internal duplication moderate to high. The best cleanup opportunities were redundant layouts, repeated helpers, scattered compatibility rules and overlapping database access.
+
+## Performance baseline
+
+These were individual measurements from a cloud environment using offscreen Qt and a fresh profile. Stage durations and cumulative milestones overlap. Do not sum them.
+
+| Startup measurement | Time |
+| --- | ---: |
+| Python and application code | 127 ms |
+| Qt initialization and theme | 316 ms |
+| Main window construction | 105 ms |
+| Window visible, cumulative | 597 ms |
+| Settings construction | 196 ms |
+| Application ready, cumulative | 848 ms |
+
+| Synthetic library without real artwork | Synchronous rebuild |
+| --- | ---: |
+| 50 games | 139 ms |
+| 250 games | 563 ms |
+| 500 games | 846 ms |
+
+The original grid built a widget for every game, including offscreen entries. These results justify investigation. Repeat measurements with representative artwork and real hardware before setting performance targets or adopting virtualization.

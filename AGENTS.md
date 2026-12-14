@@ -7,3 +7,5 @@
   identify the running version.
 - Develop on `develop` and push there. Merge into `main` only when the owner
   explicitly asks. Users download the stable version from `main`.
+
+- See [MASTER_PLAN.md](MASTER_PLAN.md) for the roadmap, current phase and original assessment. Update its progress log when a milestone lands.
