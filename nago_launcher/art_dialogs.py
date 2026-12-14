@@ -20,7 +20,7 @@ from .common import (
     _force_ipv4, _img_session, _is_net_unreachable, _pil_image, _requests,
 )
 from .logs import _NAGOLog
-from .db import db_con
+from . import editor_data
 from .theme import _current_theme, _t, DARK_TOKENS, LIGHT_TOKENS
 from .icons import ph_icon
 from .widgets_base import _ElideLabel, _NAGODialog, NAGOMessageBox
@@ -698,10 +698,7 @@ def _set_art_src(gid: int, kind: str, url: str) -> None:
     if kind not in ("cover", "hero", "icon") or not gid:
         return
     try:
-        con = db_con()
-        con.execute(f"UPDATE games SET {kind}_src=? WHERE id=?", (url or "", gid))
-        con.commit()
-        con.close()
+        editor_data.set_art_source(gid, kind, url)
     except Exception as e:
         _NAGOLog.session(f"[warn] art source for game {gid}: {e}")
 

@@ -5,7 +5,7 @@ import re
 
 from .launch_options import (
     LEGACY_DX_ENV, mangohud_add_no_display, mangohud_uncapped_config,
-    merge_mangohud_fps_limit, nago_fps_cycle,
+    merge_mangohud_fps_limit, nago_fps_cycle, proton_display_env,
 )
 
 
@@ -159,29 +159,11 @@ def build_line(options: dict, fps_cycle) -> str:
         if _cfg:
             env.append("MANGOHUD_CONFIG=" + _cfg)
             _user_mh_cfg = ""
-    if opts["hdr"]:
-        # Keep Steam's HDR flags aligned with launch_build.switch_env.
-        if _gs_on:
-            # Gamescope owns the pipeline. DXVK_HDR only — PROTON_ENABLE_HDR
-            # implies the wine-wayland driver, which conflicts with running
-            # under gamescope.
-            env.append("DXVK_HDR=1")
-        else:
-            # Wayland route. PROTON_ENABLE_HDR does NOT bring the Wayland
-            # driver up on its own despite GE's docs saying it should, so
-            # PROTON_ENABLE_WAYLAND has to be set explicitly alongside it.
-            # *_USE_* are second accepted spellings of the same two compat
-            # flags, inert on builds that don't parse them.
-            env.append("PROTON_ENABLE_WAYLAND=1")
-            env.append("PROTON_USE_WAYLAND=1")
-            env.append("PROTON_ENABLE_HDR=1")
-            env.append("PROTON_USE_HDR=1")
-    if _gs_on and not re.search(r"(?:^|\s)PROTON_(?:ENABLE|USE)_WAYLAND=", _extra):
-        # Wine's Wayland driver off under gamescope — see the launch path
-        # (Proton Wineland enables it by default). Skipped when the Env
-        # box sets either spelling: the user's value wins.
-        env.append("PROTON_ENABLE_WAYLAND=0")
-        env.append("PROTON_USE_WAYLAND=0")
+    display = proton_display_env(
+        gamescope=_gs_on, hdr=opts["hdr"], wayland=False,
+        user_wayland=bool(re.search(r"(?:^|\s)PROTON_(?:ENABLE|USE)_WAYLAND=", _extra)),
+    )
+    env.extend(f"{key}={value}" for key, value in display.items())
 
     _ver = opts["fsr4_ver"] or ""
     # An explicit FSR version replaces the generated switch in Steam launch options.

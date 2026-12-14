@@ -365,7 +365,7 @@ def _join_shell(*cmds: str) -> str:
 #
 # A holder is registered at the Play click (before prep switches anything)
 # and released exactly once: on exit, on a Steam launch timeout, or when the
-# launch is aborted. See LibraryPage._release_hdr.
+# launch is aborted. See LaunchController._release_hdr.
 _HDR_HOLDERS: "dict[int, str]" = {}
 
 

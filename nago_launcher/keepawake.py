@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer
 
+from .launch_options import parse_env_vars
 from .config import get_setting
 from .common import APP_NAME
 from .logs import _NAGOLog
@@ -295,8 +296,7 @@ class _ControllerKeepAwake(QObject):
             self._timer.start()
 
     def _setting(self, game: dict, key: str) -> str:
-        from .library_page import LibraryPage  # late import: library_page imports this module
-        per_game = LibraryPage._parse_env_vars(game.get("env_vars") or "")
+        per_game = parse_env_vars(game.get("env_vars") or "")
         if key in per_game:
             return str(per_game[key]).strip()
         glob = parse_env_lines(get_setting("global_env", self._cfg() or {}))

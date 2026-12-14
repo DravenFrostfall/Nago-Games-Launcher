@@ -14,10 +14,7 @@ from PyQt6.QtWidgets import QApplication
 
 from .common import _fmt_stamp, XDG_DATA
 from .logs import _NAGOLog, _prefix_run_bridge
-from .gog import SYSTEM_WINE_SENTINEL
-from .prefix import MANGOHUD_LAUNCHER_BLACKLIST, find_umu_run
-from .tools import build_umu_env
-from .proton import find_system_wine, umu_proton_arg
+from .prefix import MANGOHUD_LAUNCHER_BLACKLIST
 
 
 _steam_libraries_cache: list | None = None              # None = not scanned yet
@@ -556,40 +553,6 @@ def _prefix_run_exit_status(returncode) -> str:
     return f"exited with code {returncode}"
 
 
-def _resolve_prefix_run_runner(proton_value: str) -> dict:
-    """Pick what Run in Prefix executes with, for both entry points (the Edit
-    dialog button and the card's right-click item) so they can't drift apart.
-
-    Returns {"bin", "proton_arg", "native_wine", "error_title", "error"}.
-    A non-empty "error" means abort and show it.
-
-    System Wine (SYSTEM_WINE_SENTINEL) runs through the distro `wine`
-    directly — same fork as the launch path and _get_prefix_tool_env. It
-    used to fall through to umu, which received the sentinel string as
-    PROTONPATH and died with "toolmanifest.vdf not found"."""
-    val = (proton_value or "").strip()
-    if val == SYSTEM_WINE_SENTINEL:
-        sw = find_system_wine()
-        if not sw:
-            return {"bin": "", "proton_arg": "", "native_wine": True,
-                    "error_title": "System Wine Not Found",
-                    "error": ("This entry is set to System Wine, but no 'wine' "
-                              "binary was found on PATH.\n\nInstall Wine via "
-                              "your package manager, or pick a Proton build.")}
-        return {"bin": sw["wine"], "proton_arg": "system wine",
-                "native_wine": True, "error_title": "", "error": ""}
-    umu_bin = find_umu_run()
-    if not umu_bin:
-        return {"bin": "", "proton_arg": "", "native_wine": False,
-                "error_title": "umu-launcher Not Found",
-                "error": ("umu-launcher is required to run executables in a "
-                          "Proton prefix.\n\nInstall it from Settings → "
-                          "Tools.")}
-    proton_arg = umu_proton_arg(val)
-    return {"bin": umu_bin, "proton_arg": proton_arg, "native_wine": False,
-            "error_title": "", "error": ""}
-
-
 def _nago_entries_running_in_prefix(pfx: str) -> list:
     """Names of NAGO games/Utilities currently running in this prefix (both
     grids). UI thread only — it reads the main window's pages. Empty when
@@ -599,36 +562,11 @@ def _nago_entries_running_in_prefix(pfx: str) -> list:
     try:
         for w in QApplication.topLevelWidgets():
             page = getattr(w, "library_page", None)
-            if page is not None and hasattr(page, "_prefix_peers_running"):
-                return list(page._prefix_peers_running(pfx, -1))
+            if page is not None and hasattr(page, "lifecycle"):
+                return list(page.lifecycle._prefix_peers_running(pfx, -1))
     except Exception:
         pass
     return []
-
-
-def _prefix_run_env(runner: dict, pfx: str, exe_path: str, also_share=()) -> dict:
-    """Base environment for a Run in Prefix, before the user's filtered env
-    vars. System Wine gets WINEPREFIX only — the same top-level prefix the
-    launch path hands it — and none of umu's Steam-runtime variables.
-
-    also_share: the game's own exe / install folder. umu's sandbox only sees
-    $HOME plus the drives listed in STEAM_COMPAT_LIBRARY_PATHS; sharing just
-    the picked file's drive left a game on /mnt/… invisible, so an expansion
-    installer read the right path from the registry, found nothing there and
-    said "game installation not found" (Honey Select 2's DX expansion)."""
-    if runner["native_wine"]:
-        env = os.environ.copy()
-        env["WINEPREFIX"] = pfx
-        return env
-    return build_umu_env(
-        os.environ.copy(),
-        wineprefix=pfx,
-        proton_path=runner["proton_arg"],
-        game_id="",   # empty → build_umu_env omits GAMEID → umu defaults to umu-default (same convention as game launches)
-        store="",
-        extra_share_paths=[exe_path, *[p for p in also_share if p]],
-        disable_protonfixes=True,  # arbitrary exe, no fixes wanted — see build_umu_env
-    )
 
 
 def _prefix_run_log_footer(game_name: str, status: str) -> None:

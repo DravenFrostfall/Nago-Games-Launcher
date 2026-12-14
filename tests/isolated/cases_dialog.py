@@ -7,6 +7,8 @@ from PyQt6.QtWidgets import QDialog
 
 from nago_launcher import config as profile, game_dialog, launch, launch_build, main_window, settings_page
 from nago_launcher.game_dialog import GameDialog
+from nago_launcher.game_editor import graphics, saving, sources
+from nago_launcher.gog import SYSTEM_WINE_SENTINEL
 from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
 
@@ -16,9 +18,9 @@ class DialogTests(DesktopCase):
         super().setUp()
         self.binaries = {"gamescope", "upscale", "mangohud", "umu-run", "steam"}
         self.replace(shutil, "which", lambda name: "/fixture/" + name if name in self.binaries else None)
-        self.replace(game_dialog._HDRScanWorker, "start", lambda worker: worker.finished.emit())
+        self.replace(graphics._HDRScanWorker, "start", lambda worker: worker.finished.emit())
         self.replace(game_dialog.NAGOMessageBox, "warning", side_effect=AssertionError)
-        self.replace(game_dialog, "find_steam_games", return_value=[dict(name="Demo", appid="123")])
+        self.replace(sources, "find_steam_games", return_value=[dict(name="Demo", appid="123")])
         self.config = profile.load_config()
         self.page = LibraryPage(self.config)
         self.exe = self.root / "Demo Game.exe"
@@ -55,8 +57,8 @@ class DialogTests(DesktopCase):
               patch.object(launch, "_gamescope_resolution", return_value=(1920, 1080, 60)),
               patch.object(launch, "_gamescope_supports_hdr", return_value=True)):
             worker.run()
-        plan = launch_build.new_plan(self.page, game, results[0])
-        launch_build.fill_plan(self.page, plan)
+        plan = launch_build.new_plan(self.page.lifecycle, game, results[0])
+        launch_build.fill_plan(self.page.lifecycle, plan)
         return plan
 
     def test_hdr_forces_wayland_without_overwriting_user_choice(self):
@@ -119,7 +121,7 @@ class DialogTests(DesktopCase):
         self.addCleanup(dialog.reject)
         dialog._hdr_cb.setChecked(True)
         with patch.object(dialog.proton_selector, "selected_path",
-                          return_value=game_dialog.SYSTEM_WINE_SENTINEL):
+                          return_value=SYSTEM_WINE_SENTINEL):
             dialog._on_type_change(dialog.type_combo.currentIndex())
             dialog._upscale_cb.setChecked(True)
             dialog._upscale_cb.setChecked(False)
@@ -307,3 +309,69 @@ class DialogTests(DesktopCase):
         add.type_combo.setCurrentIndex(add.type_combo.findData("steam"))
         self.assertIs(add._st_output, output)
         self.assertIn("%command% -windowed", output.toPlainText())
+
+    def test_missing_steam_game_preserves_id_and_custom_name(self):
+        # The detected list contains a different game. Saving must keep the original ID.
+        game = dict(self.row(), game_type="steam", exe_path="999", name="My title")
+        dialog = GameDialog(self.config, game)
+        self.assertEqual(dialog.steam_combo.currentData(), "999")
+        dialog._save()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.result_data["exe_path"], "999")
+        self.assertEqual(dialog.result_data["name"], "My title")
+
+    def test_gog_browse_chooses_runtime_from_executable(self):
+        self.replace(sources, "find_all_gog_games", return_value=[])
+        script = self.root / "start.sh"
+        script.touch()
+        for exe, runtime, store in [(script, "native", "none"), (self.exe, "gog", "gog")]:
+            with self.subTest(runtime=runtime):
+                game = dict(self.row(), game_type="gog", exe_path=str(exe))
+                dialog = GameDialog(self.config, game)
+                dialog.use_comet_chk.setChecked(True)
+                dialog._save()
+                self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+                data = dialog.result_data
+                self.assertEqual(data["game_type"], runtime)
+                self.assertEqual(data["umu_store"], store)
+                self.assertEqual(data["use_comet"], int(runtime == "gog"))
+                if runtime == "native":
+                    self.assertEqual(data["proton_path"], "")
+
+    def test_cancel_prefix_mismatch_leaves_installer_files_and_art_intact(self):
+        temp = self.root / "new-prefix"
+        temp.mkdir()
+        shared = self.root / "shared"
+        shared.mkdir()
+        exe = temp / "utility.exe"
+        exe.write_bytes(b"fixture")
+        dialog = GameDialog(self.config, as_tool=True)
+        dialog._tmp_prefix_path = temp
+        dialog.exe_input.setText(str(exe))
+        dialog.name_input.setPlainText("Utility")
+        dialog._prefix_combo.setCurrentIndex(dialog._add_or_select_custom_prefix(str(shared)))
+        with (patch.object(saving, "NAGOMessageBox") as prompt,
+              patch.object(dialog, "_v2_commit_banner") as banner,
+              patch.object(dialog, "_commit_cover") as cover):
+            prompt.return_value.exec.return_value = False
+            dialog._save()
+            prompt.assert_called_once()
+            self.assertEqual(prompt.call_args.args[1], "Prefix Mismatch")
+            banner.assert_not_called()
+            cover.assert_not_called()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog._tmp_prefix_path, temp)
+        self.assertEqual(exe.read_bytes(), b"fixture")
+        self.assertTrue(shared.is_dir())
+
+    def test_duplicate_add_stops_before_collecting_settings(self):
+        dialog = GameDialog(self.config)
+        dialog.name_input.setPlainText("Duplicate")
+        dialog.exe_input.setText(str(self.exe))
+        dialog._install_dir_input.setText(str(self.root))
+        with (patch.object(saving.NAGOMessageBox, "warning") as warn,
+              patch.object(saving, "collect") as collect):
+            dialog._save()
+            self.assertEqual(warn.call_args.args[1], "Duplicate Game")
+            collect.assert_not_called()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)

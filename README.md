@@ -132,8 +132,16 @@ nago-launcher/
 ├── nago_launcher/              # the application code (required)
 │   ├── app.py                  # startup, main()
 │   ├── main_window.py
-│   ├── library_page.py
-│   ├── game_dialog.py
+│   ├── library_page.py         # Library and Tools grids
+│   ├── lifecycle/              # launch, process tracking, playtime and exit cleanup
+│   ├── runners.py              # Steam, NW.js, native, UMU and System Wine selection
+│   ├── launch_build.py         # command, working directory and wrappers
+│   ├── launch_env.py           # switch values, environment overrides and prefix tools
+│   ├── game_dialog.py          # Add/Edit dialog entry point
+│   ├── game_editor/            # dialog layouts, controls and save handling
+│   ├── editor_data.py          # SQLite access for the game editor
+│   ├── settings_page.py        # Settings window and save/revert actions
+│   ├── settings/               # Settings sections and tool controls
 │   └── ...                     # one module per area, each with a one-line summary at the top
 └── assets/                     # stylesheet, fonts, icons (required)
     ├── nago-launcher.qss

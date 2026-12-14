@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from PyQt6.QtCore import QThread
 from nago_launcher import backup_engine, backup_ui, config as profile, game_dialog, launch, library_page, run_in_prefix
 from nago_launcher import settings_page, threads, wine_reg
+from nago_launcher.lifecycle import backups, controller, termination
 from nago_launcher.logs import _NAGOLog
 from profile_case import DesktopCase
 
@@ -15,7 +16,8 @@ class ErrorTests(DesktopCase):
     def setUp(self):
         super().setUp()
         self.page = library_page.LibraryPage(profile.load_config())
-        self.page._hdr_games = {}
+        self.sessions = self.page.lifecycle
+        self.sessions._hdr_games = {}
         self.con = self.connect()
         self.con.execute("INSERT INTO games(name,exe_path,game_type,ludusavi_title,ludusavi_confirmed) "
                          "VALUES ('Demo','demo','native','Demo',1)")
@@ -25,20 +27,20 @@ class ErrorTests(DesktopCase):
         self.critical = self.replace(library_page.NAGOMessageBox, "critical")
 
     def test_prep_start_failure_allows_retry_and_releases_hdr(self):
-        self.replace(self.page, "_preflight_launch", return_value=[])
+        self.replace(self.sessions, "_preflight_launch", return_value=[])
         self.game["hdr_enabled"] = 1
         with patch.object(QThread, "start", side_effect=RuntimeError("thread unavailable")):
-            self.page._launch_game(self.game)
-        self.assertFalse(self.page._launching_games)
-        self.assertFalse(self.page._launch_clicked)
-        self.assertFalse(self.page._hdr_games)
-        self.assertFalse(self.page._launch_prep_workers)
+            self.sessions.launch(self.game)
+        self.assertFalse(self.sessions._launching_games)
+        self.assertFalse(self.sessions._launch_clicked)
+        self.assertFalse(self.sessions._hdr_games)
+        self.assertFalse(self.sessions._launch_prep_workers)
         self.critical.assert_called_once()
         with patch.object(launch._LaunchPrepWorker, "start") as start:
-            self.page._launch_game(self.game)
+            self.sessions.launch(self.game)
             start.assert_called_once()
-            self.page._on_prep_finished(1, self.page._launch_prep_workers[1])
-        self.assertFalse(self.page._hdr_games)
+            self.sessions._on_prep_finished(1, self.sessions._launch_prep_workers[1])
+        self.assertFalse(self.sessions._hdr_games)
 
     def test_failed_background_start_releases_both_registries(self):
         failed = Mock()
@@ -63,57 +65,54 @@ class ErrorTests(DesktopCase):
             self.assertNotIn("private-hook", _NAGOLog.launch_text())
 
     def test_missing_runner_releases_launch_state_and_reports_actual_path(self):
-        self.replace(self.page, "_preflight_launch", return_value=[])
-        self.replace(self.page, "_game_log_path", return_value=self.root / "demo.log")
-        self.replace(self.page, "_spawn_game", side_effect=FileNotFoundError(2, "Missing", "/bin/runner"))
-        self.replace(library_page, "fill_plan")
-        plan = SimpleNamespace(game=self.game, status=[], env={}, cmd=["demo"], gtype="native",
-                               pfx="", gs_res=None, gamescope_active=False, launch_proton="", tool_dpi_wrapped=False)
-        self.replace(library_page, "new_plan", return_value=plan)
+        self.replace(self.sessions, "_preflight_launch", return_value=[])
+        self.replace(self.sessions, "_game_log_path", return_value=self.root / "demo.log")
+        self.replace(self.sessions, "_spawn_game", side_effect=FileNotFoundError(2, "Missing", "/bin/runner"))
+        self.replace(controller, "fill_plan")
         with patch.object(launch._LaunchPrepWorker, "start", launch._LaunchPrepWorker.run):
-            self.page._launch_game(self.game)
+            self.sessions.launch(self.game)
         self.assertIn("/bin/runner", self.critical.call_args.args[-1])
-        self.assertFalse(self.page._launching_games)
-        self.assertFalse(self.page._running_games)
-        self.assertFalse(self.page._launch_prep_workers)
+        self.assertFalse(self.sessions._launching_games)
+        self.assertFalse(self.sessions._running_games)
+        self.assertFalse(self.sessions._launch_prep_workers)
 
     def test_unknown_poll_result_cannot_trigger_exit_actions(self):
         proc = Mock()
         proc.poll.side_effect = [OSError(), OSError(), None, 0]
-        self.page._running_games[1] = (proc, "post", True)
-        finish = self.replace(self.page, "_finish_game")
+        self.sessions._running_games[1] = (proc, "post", True)
+        finish = self.replace(self.sessions, "_finish_game")
         warnings = []
         self.page.status_warning.connect(warnings.append)
         for _ in range(3):
-            self.page._poll_running_games()
+            self.sessions._poll_running_games()
             finish.assert_not_called()
-            self.assertIn(1, self.page._running_games)
+            self.assertIn(1, self.sessions._running_games)
         self.assertEqual(len(warnings), 1)
-        self.page._poll_running_games()
+        self.sessions._poll_running_games()
         finish.assert_called_once_with(1, "post", True, 0)
 
     def test_failed_termination_keeps_dpi_and_process_tracking(self):
-        dialog = self.replace(library_page, "NAGOMessageBox")
+        dialog = self.replace(termination, "NAGOMessageBox")
         dialog.return_value.result_label.return_value = "Force Terminate"
         proc = Mock(pid=999)
         proc.kill.side_effect = PermissionError()
-        self.replace(library_page.os, "getpgid", side_effect=PermissionError())
-        self.page._running_games[1] = (proc, "", False)
-        self.page._tool_dpi_restore[1] = ("pending",)
+        self.replace(termination.os, "getpgid", side_effect=PermissionError())
+        self.sessions._running_games[1] = (proc, "", False)
+        self.sessions._tool_dpi_restore[1] = ("pending",)
         warnings = []
         self.page.status_warning.connect(warnings.append)
-        self.page._force_terminate_game(self.game)
+        self.sessions.terminate(self.game)
         self.assertTrue(warnings)
-        self.assertIn(1, self.page._tool_dpi_restore)
-        self.assertIn(1, self.page._running_games)
+        self.assertIn(1, self.sessions._tool_dpi_restore)
+        self.assertIn(1, self.sessions._running_games)
 
     def test_partial_backup_does_not_publish_success(self):
         card = self.page._cards[1] = Mock()
-        self.replace(library_page._engine, "available", return_value=True)
-        self.replace(library_page, "run_job", side_effect=lambda *a, **k:
+        self.replace(backups._engine, "available", return_value=True)
+        self.replace(backups, "run_job", side_effect=lambda *a, **k:
                      k["on_done"](dict(anyFailed=True, fileCount=2)))
         after = Mock()
-        self.page._auto_backup_game(1, after)
+        self.sessions._auto_backup_game(1, after)
         after.assert_called_once()
         card.show_backup_pill.assert_called_with("failed")
         self.assertFalse(self.page._entry_row(1)["last_auto_backup"])
@@ -186,7 +185,7 @@ class ErrorTests(DesktopCase):
                                env={"API_KEY": "example-secret", "DXVK_HDR": "1"}, cwd=str(self.root))
         log = self.root / "game.log"
         with patch.object(subprocess, "Popen") as spawn:
-            self.page._spawn_game(plan, log)
+            self.sessions._spawn_game(plan, log)
         self.assertNotIn("example-secret", log.read_text())
         self.assertIn("DXVK_HDR=1", log.read_text())
         self.assertEqual(spawn.call_args.args[0][-1], "example-secret")

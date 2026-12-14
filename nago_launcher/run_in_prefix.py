@@ -20,7 +20,7 @@ from .wine_reg import _scale_in_worker
 class _RunInPrefixWorker(_NAGOThread):
     """Runs an arbitrary .exe/.msi/.bat/.cmd inside a Wine prefix via umu —
     or via the system `wine` when native_wine is set (System Wine entries).
-    `umu_bin` is whichever runner _resolve_prefix_run_runner picked; the
+    `umu_bin` is whichever runner windows_runner picked; the
     command shapes are the same except for batch files (see run()).
     `returncode` holds the process exit code once it ends on its own.
     Shared engine for GameDialog's Run in Prefix button and the game card's
@@ -226,7 +226,7 @@ def _fire_steam_exit_post_cmd_async(post_exit_cmd: str, identifier: str = "",
     it has one, for a Steam game that just exited (normal exit OR Force
     Terminate — both route through the same poll-loop cleanup).
 
-    hdr_restore_cmd comes from LibraryPage._release_hdr: it is "" unless this
+    hdr_restore_cmd comes from LaunchController._release_hdr: it is "" unless this
     entry has HDR ticked, NAGO switched a monitor into HDR for it, and no other
     HDR game still needs the monitor. A Steam game without NAGO's HDR toggle
     therefore leaves the display alone on exit — it used to switch every

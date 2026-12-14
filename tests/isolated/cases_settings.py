@@ -7,6 +7,7 @@ import sys
 from unittest.mock import patch
 
 from nago_launcher import combos, config as profile, pages, prefix, settings_page
+from nago_launcher.settings import extensions, gog
 from profile_case import DesktopCase
 
 
@@ -136,7 +137,7 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.assertFalse(page._theme_dark.isChecked())
         nw = self.root / "nw"
         nw.touch()
-        self.replace(settings_page.QFileDialog, "getOpenFileName", return_value=(str(nw), ""))
+        self.replace(extensions.QFileDialog, "getOpenFileName", return_value=(str(nw), ""))
         page._v2_go("tools")
         page._nw_browse_btn.click()
         self.assertEqual(page._nwjs_hint.text(), "Ready")
@@ -155,8 +156,8 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.assertEqual(saves[0]["nwjs_path"], str(nw))
 
     def test_tools_status_and_gog_signin_visibility(self):
-        self.replace(settings_page, "get_comet_version", return_value="1.0")
-        login = self.replace(settings_page, "gog_is_logged_in", return_value=True)
+        self.replace(gog, "get_comet_version", return_value="1.0")
+        login = self.replace(gog, "gog_is_logged_in", return_value=True)
         page = settings_page.SettingsPage(profile.load_config())
         self.assertTrue(page._gog_signin_row.isHidden())
         self.assertFalse(page._gog_logout_btn.isHidden())
@@ -168,3 +169,39 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.assertTrue(page._gog_logout_btn.isHidden())
         page._gog_status("Error", "Full message")
         self.assertEqual(page._gog_note.text(), "Full message")
+
+    def test_tab_navigation_disarms_gog_and_revert_rebuilds_env_once(self):
+        page = settings_page.SettingsPage(dict(profile.load_config(), global_env="X=a=b\nY=2"))
+        self.addCleanup(page._disarm_gog_clipboard)
+        page._v2_nav["tools"].click()
+        self.assertEqual(page._v2_cur, "tools")
+        page._arm_gog_clipboard()
+        self.assertTrue(page._gog_clip_armed)
+        page._v2_nav["wine"].click()
+        self.assertFalse(page._gog_clip_armed)
+        self.assertFalse(page._gog_clip_timer.isActive())
+        for key in ("gen", "wine", "tools"):
+            page._v2_nav[key].click()
+            self.assertIs(page._v2_stack.currentWidget(), page._v2_pages[key])
+            page._add_env_row("UNSAVED", "1")
+            page.revert()
+            self.assertEqual(page._collect_global_env(), "X=a=b\nY=2")
+
+    def test_manifest_refresh_is_single_flight_and_marks_success_only(self):
+        from nago_launcher.settings import runners
+
+        page = settings_page.SettingsPage(profile.load_config())
+        factory = self.replace(runners, "LudusaviManifestUpdateWorker")
+        mark = self.replace(runners, "manifest_checked_now")
+        page._refresh_ludusavi_db_quietly()
+        page._refresh_ludusavi_db_quietly()
+        factory.assert_called_once()
+        worker = factory.return_value
+        worker.start.assert_called_once()
+        worker.failed.connect.call_args.args[0]("offline")
+        worker.finished.connect.call_args_list[0].args[0]()
+        mark.assert_not_called()
+        page._refresh_ludusavi_db_quietly()
+        self.assertEqual(factory.call_count, 2)
+        worker.finished_ok.connect.call_args.args[0]("updated")
+        mark.assert_called_once()

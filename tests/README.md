@@ -19,6 +19,7 @@ process with a temporary home, an empty executable search path and offscreen Qt
 before importing the launcher. Keep tests that open dialogs, migrate databases
 or inspect deletion targets in `isolated/cases_*.py` and use the wrapper.
 
-These tests exercise Qt control state, SQLite saves and launch plans. They
-simulate external runners, display capabilities and the backup tool. A passing
+These tests exercise Qt control state, SQLite saves and launch plans.
+The lifecycle tests launch a temporary native shell script through a game card
+and wait for the real process to exit. The tests simulate external runners, display capabilities and the backup tool. A passing
 run cannot verify monitor switching, visual layout or real game startup time.

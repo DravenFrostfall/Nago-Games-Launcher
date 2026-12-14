@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from profile_case import DesktopCase
-from nago_launcher import config as profile, db, optiscaler, processes, proton, wine_reg
+from nago_launcher import config as profile, db, optiscaler, processes, proton, runners, wine_reg
 from nago_launcher.gog import UMU_DEFAULT_SENTINEL
 from nago_launcher.install_detect import _InstalledExePicker
 from nago_launcher.library_page import LibraryPage
@@ -38,7 +38,7 @@ class SharedHelpers(DesktopCase):
         self.assertEqual(saved["other"], 12)
 
     def test_umu_defaults_and_installed_script(self):
-        self.replace(processes, "find_umu_run", return_value="/fake/umu-run")
+        self.replace(runners, "find_umu_run", return_value="/fake/umu-run")
         script = self.root / "proton"
         script.touch()
         alias = self.root / "alias"
@@ -48,8 +48,8 @@ class SharedHelpers(DesktopCase):
                                 (str(script), str(self.root)), (str(alias), str(self.root))]:
             with self.subTest(value=value):
                 self.assertEqual(proton.umu_proton_arg(value), expected)
-                runner = processes._resolve_prefix_run_runner(value)
-                self.assertEqual(runner["proton_arg"], expected)
+                runner = runners.windows_runner(value, {})
+                self.assertEqual(runner.proton_arg, expected)
 
     def test_busy_prefix_skips_self_only_for_registry(self):
         own = self.root / str(os.getpid())
@@ -91,9 +91,10 @@ class SharedHelpers(DesktopCase):
         game = dict(id=1, name="Game", game_type="proton", prefix_path=str(self.root))
         tool = dict(game, id=2, name="Tool", is_tool=1, proton_path="GE-Proton",
                     prefix_path=str(alias / "pfx"))
-        page._all_games = [game]
+        page = page.lifecycle
+        page._entries = {1: game}
         page._running_games = {1: {}}
-        page._sibling_page = SimpleNamespace(_all_games=[tool], _running_games={2: {}})
+        page.peer = SimpleNamespace(_entries={2: tool}, _running_games={2: {}})
         args = (str(self.root), 1)
         self.assertEqual(page._prefix_peers_running(*args), ["Tool"])
         self.assertEqual(page._prefix_peer_runner_mismatch(*args, "GE-Proton"), [])

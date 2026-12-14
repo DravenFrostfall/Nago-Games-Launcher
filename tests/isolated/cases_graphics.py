@@ -1,8 +1,8 @@
 """Simulate Wine launches with a disposable proc tree and library database."""
-from unittest.mock import Mock
 
 from profile_case import DesktopCase
-from nago_launcher import library_page, processes
+from nago_launcher import processes
+from nago_launcher.lifecycle import graphics
 from nago_launcher.library_page import LibraryPage
 
 
@@ -94,21 +94,22 @@ class GraphicsTests(DesktopCase):
                     "VALUES (1,'Demo','demo.exe','gl','r2')")
         con.commit()
         game = dict(id=1, exe_path="demo.exe", game_type="proton")
-        page = Mock(_dx_watch={}, _all_games=[game], _cards={})
-        for method in ("_dx_complete", "_dx_store", "_dx_cache_set"):
-            setattr(page, method, getattr(LibraryPage, method).__get__(page))
-        self.replace(library_page, "_proc_tree_pids", return_value={1})
-        self.replace(library_page, "_dx_scan_maps", side_effect=(
+        view = LibraryPage({})
+        self.addCleanup(view.deleteLater)
+        view._all_games = [game]
+        page = view.lifecycle
+        self.replace(graphics, "_proc_tree_pids", return_value={1})
+        self.replace(graphics, "_dx_scan_maps", side_effect=(
             lambda pids, exe, previous: self.scan(exe, previous)))
-        LibraryPage._dx_arm(page, game, 1)
+        page._dx_arm(game, 1)
         stale = page._dx_watch[1]
         for dlls, seen, last in [("d3d11", "dx11", "dx11"), ("d3d9", "dx11,dx9", "dx9"),
                                  ("", "dx11,dx9", "dx9")]:
             self.process(1, b"Demo.exe", dlls)
-            LibraryPage._dx_arm(page, game, 1)
+            page._dx_arm(game, 1)
             page._dx_complete(1, stale)
-            LibraryPage._dx_scan_worker(page, 1, page._dx_watch[1], False)
-            LibraryPage._dx_finish(page, 1)
+            page._dx_scan_worker(1, page._dx_watch[1], False)
+            page._dx_finish(1)
             self.assertEqual(tuple(con.execute(
                 "SELECT dx_seen,dx_last FROM games WHERE id=1").fetchone()), (seen, last))
             self.assertEqual(game["dx_last"], last)

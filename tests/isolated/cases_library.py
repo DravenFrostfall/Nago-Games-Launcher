@@ -38,13 +38,13 @@ class LibraryTests(DesktopCase):
         self.assertEqual(self.page._empty_lbl_e.text(), "No matches found")
 
     def test_last_hdr_game_restores_display_once(self):
-        self.page._hdr_games = {1: "restore", 2: ""}
-        self.assertEqual(self.page._release_hdr(1), "")
-        self.assertEqual(self.page._release_hdr(2), "restore")
-        self.assertEqual(self.page._release_hdr(2), "")
+        self.page.lifecycle._hdr_games = {1: "restore", 2: ""}
+        self.assertEqual(self.page.lifecycle._release_hdr(1), "")
+        self.assertEqual(self.page.lifecycle._release_hdr(2), "restore")
+        self.assertEqual(self.page.lifecycle._release_hdr(2), "")
 
     def test_failed_playtime_write_still_cleans_up_and_backs_up_before_post_exit(self):
-        page = self.page
+        page = self.page.lifecycle
         page._hdr_games = {1: "restore"}
         upscaler = Mock()
         page._upscale_procs[1] = upscaler

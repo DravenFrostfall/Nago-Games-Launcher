@@ -174,7 +174,7 @@ class MainWindow(QMainWindow):
                 and get_setting("tray_show_on_exit", self.config)):
             return
         for _pg in (self.library_page, self.tools_page):
-            if getattr(_pg, "_running_games", None) or getattr(_pg, "_steam_watched", None):
+            if _pg.lifecycle.tracked_ids():
                 return
         self._tray_restore()
 
@@ -260,23 +260,17 @@ class MainWindow(QMainWindow):
         minimized, the launch hook will keep the tray visible."""
         if not get_setting("tray_on_game_run", self.config):
             self._tray_restore()
-        self.library_page._launch_game(game)
+        self.library_page.lifecycle.launch(game)
 
     def closeEvent(self, event):
         # ── Running games guard ───────────────────────────────────────────────
         # Collect names of any games currently tracked as running.
         running_names = []
         lp = self.library_page
-        for gid in lp._running_games:
+        for gid in lp.lifecycle.tracked_ids():
             card = lp._cards.get(gid)
             name = card.game["name"] if card else f"Game #{gid}"
             running_names.append(name)
-        for appid, entry in lp._steam_watched.items():
-            gid  = entry[0]
-            card = lp._cards.get(gid)
-            name = card.game["name"] if card else f"Steam #{appid}"
-            if name not in running_names:
-                running_names.append(name)
 
         if running_names and not self._confirmed_quit \
                 and not (get_setting("tray_on_close", self.config) and not self._force_quit):
@@ -308,24 +302,9 @@ class MainWindow(QMainWindow):
             self._tray.show()
             return
 
-        # Sessions still open are closed here: the games keep running but NAGO
-        # won't see them exit, and this time used to be dropped entirely.
-        try:
-            lp.flush_all_playtime(final=True)
-        except Exception as e:
-            _NAGOLog.session(f"[warn] playtime flush on quit failed: {e}")
-
-        # ── 0. Terminate tracked comet processes ─────────────────────────────
-        # comet is spawned with start_new_session=True, so it survives NAGO's
-        # own exit. Its --quit flag cannot be relied on to collect it (see
-        # _comet_procs), so every tracked instance is terminated here. Games
-        # themselves are deliberately NOT killed — the user was warned and
-        # chose to quit anyway; comet is NAGO's own helper process, not theirs.
-        try:
-            for _gid in list(lp._comet_procs.keys()):
-                lp._stop_comet(_gid, urgent=True)
-        except Exception:
-            pass
+        # Stop monitoring both grids and release Comet without killing the games.
+        for page in (self.library_page, self.tools_page):
+            page.lifecycle.shutdown()
         # Safety net for anything that escaped tracking — a launch that threw
         # after spawn, or a stale dict entry. Scoped to COMET_BIN by resolved
         # path, so Heroic's or a hand-run comet is never touched.
@@ -333,16 +312,6 @@ class MainWindow(QMainWindow):
             sweep_orphan_comets()
         except Exception:
             pass
-
-        # ── 1. Stop all timers unconditionally ────────────────────────────────
-        for owner in (self, self.library_page, getattr(self, "_settings_page_obj", None)):
-            for attr in ("_poll_timer",):
-                t = getattr(owner, attr, None)
-                if t is not None:
-                    try:
-                        t.stop()
-                    except Exception:
-                        pass
 
         # Stop the Logs page file watcher so a late fileChanged can't fire into
         # a widget mid-teardown (same SIP use-after-free class as the workers).
@@ -362,7 +331,8 @@ class MainWindow(QMainWindow):
             "_comet_worker", "_comet_check_worker", "_gog_worker",
             "_opti_worker", "_opti_check_worker", "_patcher_worker", "_patcher_check_worker",
         )
-        for owner in (getattr(self, "_settings_page_obj", None), self.library_page):
+        for owner in (getattr(self, "_settings_page_obj", None), self.library_page, self.tools_page,
+                      self.library_page.lifecycle, self.tools_page.lifecycle):
             if owner is None:
                 continue
             for attr in all_worker_attrs:
@@ -718,12 +688,9 @@ class MainWindow(QMainWindow):
         self.tools_page    = LibraryPage(self.config, is_tool=1)
         self.library_page.running_changed.connect(self._sync_run_dots)
         self.tools_page.running_changed.connect(self._sync_run_dots)
-        # Library and Tools are two separate LibraryPage instances, each with
-        # its own _running_games. Force Terminate needs to see BOTH to detect
-        # that another entry is live in the same Wine prefix (tools may share
-        # a game's prefix), so give each page a handle on its sibling.
-        self.library_page._sibling_page = self.tools_page
-        self.tools_page._sibling_page   = self.library_page
+        # Either controller must see active peers before sweeping a shared prefix.
+        self.library_page.lifecycle.peer = self.tools_page.lifecycle
+        self.tools_page.lifecycle.peer = self.library_page.lifecycle
         # Settings page: NOT built here — see the settings_page property. It
         # was half of this window's construction time, all before the first
         # frame, for a page that only shows when Settings is opened.
@@ -2321,8 +2288,7 @@ class MainWindow(QMainWindow):
         Steam-watched), for _ControllerKeepAwake."""
         out = []
         for page in (self.library_page, self.tools_page):
-            ids = set(getattr(page, "_running_games", {}))
-            ids |= {e[0] for e in getattr(page, "_steam_watched", {}).values()}
+            ids = page.lifecycle.tracked_ids()
             if ids:
                 out += [g for g in getattr(page, "_all_games", []) if g.get("id") in ids]
         return out

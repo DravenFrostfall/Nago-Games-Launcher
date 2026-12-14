@@ -1,6 +1,6 @@
 # NAGO master plan
 
-**Phase 2 is complete. Phase 3 is next. Phase 1 real hardware verification remains open.**
+**Phase 3 restructuring is complete. Phase 4 starts with performance measurements. Phase 1 real hardware verification remains open.**
 
 Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop integration, visual identity and existing features. Improve reliability first, then make the code easier to change and measure performance before optimizing it.
 
@@ -23,6 +23,10 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 14 Dec 2026 | Centralized JSON settings and atomic updates, including umu timestamps. Added eight tests. All 95 passed at both scales, 32 offscreen views matched and the startup smoke benchmark completed with and without artwork. |
 | 14 Dec 2026 | Completed Phase 2 with 13 more tests, including a System Wine regression for disabled controls. All 108 tests passed at both scales. Compared 2,560 Steam launch lines and 32 offscreen views with the pre-step code. All matched. |
 | 14 Dec 2026 | Updated graphics API detection before Phase 3. Added [nine tests](tests/isolated/cases_graphics.py) for launcher handoffs, renderer changes and session history. Check Rockstar and Ubisoft games on real hardware. |
+| 14 Dec 2026 | Split GameDialog into a 422-line coordinator and [feature modules](nago_launcher/game_editor/). All 121 tests passed at both scales. Compared 92 offscreen views and 20 saved records with e189efa. All matched. |
+| 14 Dec 2026 | Split SettingsPage into six feature modules and moved game editor SQLite work into [editor_data.py](nago_launcher/editor_data.py). All 128 tests passed at both scales. All 104 offscreen views and 20 game records matched the Step 1 workspace. |
+| 14 Dec 2026 | Extracted [launch and session management](nago_launcher/lifecycle/) from LibraryPage. Added [eight tests](tests/isolated/cases_lifecycle.py) covering a native process, cancellation, shared prefixes, Steam handoff, playtime and restore protection. All 136 tests passed at both scales. |
+| 14 Dec 2026 | Completed Phase 3 with shared runner selection, launch plans and environment generation. All 144 tests passed at 100% and 150% Qt scale. Compared 1,344 synthetic launch plans and 2,560 Steam option strings with Step 3. All matched. Real games and displays still need testing. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 
@@ -59,23 +63,21 @@ Update the checkboxes and add a dated or linked checkpoint when a milestone land
 
 ### Phase 3 — Architectural restructuring
 
-- [ ] Split GameDialog one responsibility at a time. A possible layout under `dialogs/game/` includes `dialog.py`, `general.py`, `compatibility.py`, `graphics.py`, `environment.py`, `prefix_tools.py`, `backups.py`, `steam_options.py`, `validation.py` and `state.py`.
-- [ ] Simplify SettingsPage and separate database operations from UI code.
-- [ ] Extract the game lifecycle from LibraryPage. Let the page request launches and receive state updates. Keep filtering, ordering, artwork and cards independent of process management.
-- [ ] Consolidate runner resolution, launch configuration and environment generation. Keep the order of overrides explicit and tested.
+- [x] Split GameDialog by responsibility. [GameDialog](nago_launcher/game_dialog.py) owns Qt lifecycle and construction order. [game_editor](nago_launcher/game_editor/) contains Add and Edit layouts, source selection, general controls, graphics, environment, prefix tools, Steam options, backups, artwork and save validation.
+- [x] Simplify [SettingsPage](nago_launcher/settings_page.py) and separate database operations from the editor UI. Global preferences use the JSON configuration layer. Library, History and main window SQL remain for their respective workflows.
+- [x] Extract the game lifecycle from LibraryPage. Let the page request launches and receive state updates. Keep filtering, ordering, artwork and cards independent of process management.
+- [x] Consolidate runner resolution, launch configuration and environment generation. [Runner selection](nago_launcher/runners.py) feeds the [launch plan](nago_launcher/launch_build.py) and prefix tools. [Environment generation](nago_launcher/launch_env.py) applies switches, global settings and per-entry overrides in that order. [Launch tests](tests/test_launch.py) cover protected variables, missing builds and prefix tools.
 
-A possible division of responsibilities follows. Adjust it as tests and implementation reveal better boundaries.
+Library and Tools each own a LaunchController. Both check the other controller for active users of a shared Wine prefix. Cards receive state updates and can be rebuilt without losing the session.
 
 ```text
 LibraryPage
-├── LibraryModel
-├── CardGrid
-└── LaunchController
-    ├── LaunchPlan
-    ├── RunnerResolver
-    ├── ProcessMonitor
-    ├── SessionTracker
-    └── ExitCoordinator
+└── lifecycle/
+    ├── controller.py    Launch preparation, process startup and session state
+    ├── monitor.py       Process checks, Steam handoff, playtime and exit cleanup
+    ├── graphics.py      Graphics API detection
+    ├── termination.py   Shared prefixes, cancellation and forced stops
+    └── backups.py       Automatic backups and related hooks
 ```
 
 ### Phase 4 — Performance

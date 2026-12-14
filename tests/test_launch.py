@@ -7,13 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from nago_launcher import config, launch, launch_build as build, library_page
-from nago_launcher.library_page import LibraryPage
+from nago_launcher import config, launch, launch_build as build, launch_env, runners
+from nago_launcher.lifecycle import LaunchController, controller
 
 
 class LaunchTests(unittest.TestCase):
-    _parse_env_vars = staticmethod(LibraryPage._parse_env_vars)
-    _parse_launch_args = staticmethod(LibraryPage._parse_launch_args)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -31,8 +29,7 @@ class LaunchTests(unittest.TestCase):
                                   'WINEPREFIX=/wrong PROTONPATH=/wrong')
         self.peers = []
         self.mock(patch.dict(os.environ, {"HOME": self.home, "PATH": self.home}, clear=True))
-        self.mock(patch.object(build, "find_umu_run", return_value="/umu-run"))
-        self.mock(patch.object(library_page, "find_umu_run", return_value="/umu-run"))
+        self.mock(patch.object(runners, "find_umu_run", return_value="/umu-run"))
         self.mock(patch.object(build, "_per_game_shader_cache_on", return_value=False))
         self.age = self.mock(patch.object(build, "_umu_since", return_value=None))
         self.local = self.mock(patch.object(build, "_newest_local_auto_proton", return_value="/local"))
@@ -52,7 +49,7 @@ class LaunchTests(unittest.TestCase):
 
     def plan(self, **updates):
         game = dict(self.game, **updates)
-        self.assertIsNotNone(LibraryPage._preflight_launch(self, game))
+        self.assertIsNotNone(LaunchController._preflight_launch(self, game))
         prep = dict(gamescope_active=bool(game.get("gamescope_enabled")),
                     gamescope_res=(1920, 1080, 60), gamescope_hdr_ok=True)
         plan = build.new_plan(self, game, prep)
@@ -73,6 +70,85 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(p.env[key], value, key)
         self.assertIn("dinput8=n,b", p.env["WINEDLLOVERRIDES"])
         self.assertCountEqual(p.blocked, ["HOME", "WINEPREFIX", "PROTONPATH"])
+
+    def test_missing_pin_uses_same_fallback_for_game_and_prefix(self):
+        self.config["default_proton"] = build.UMU_DEFAULT_SENTINEL
+        pin = str(Path(self.home) / "deleted" / "proton")
+        with patch("nago_launcher.proton._closest_proton_install", return_value=None):
+            plan = self.plan(proton_path=pin)
+            utility = runners.windows_runner(pin, self.config)
+        self.assertEqual(plan.runner, utility)
+        self.assertIn("Settings default", utility.fallback_note)
+        self.assertNotIn("PROTONPATH", plan.env)
+        self.assertEqual(plan.cmd[0], "/umu-run")
+
+    def test_windows_exe_on_native_entry_uses_proton_flags(self):
+        plan = self.plan(game_type="native")
+        self.assertEqual(plan.runner.kind, "umu")
+        self.assertEqual(plan.env["PROTON_USE_WOW64"], "1")
+        self.assertEqual(plan.env["HOME"], self.home)
+
+    def test_nwjs_owns_windows_entry_and_allows_home(self):
+        self.config["nwjs_path"] = "/nw"
+        with patch.object(runners, "nwjs_runtime_ok", return_value=True), \
+                patch.object(runners, "find_umu_run", side_effect=AssertionError):
+            plan = self.plan(use_nwjs=1)
+        self.assertEqual(plan.cmd[:2], ["/nw", self.home])
+        self.assertEqual(plan.cmd[-2:], ["-a", "b c"])
+        self.assertNotIn("PROTON_USE_WOW64", plan.env)
+        self.assertEqual(plan.env["HOME"], "/wrong")
+
+    def test_runner_rechecked_after_preparation(self):
+        with patch.object(runners, "find_umu_run", side_effect=["/umu-run", None]):
+            self.assertIsNotNone(LaunchController._preflight_launch(self, self.game))
+            with self.assertRaisesRegex(runners.LaunchAbort, "umu-run"):
+                build.new_plan(self, self.game, dict(gamescope_active=False))
+
+    def test_prefix_maintenance_keeps_protonfixes_and_protects_prefix(self):
+        runner = runners.windows_runner(build.UMU_DEFAULT_SENTINEL, self.config)
+        raw = 'WINEPREFIX=/other PROTONPATH=bad HOME=/other KEY="a b"'
+        with patch.dict(os.environ, PROTONFIXES_DISABLE="1", PROTONPATH="bad", GAMEID="bad"):
+            env, blocked = launch_env.prefix_tool_env(runner, "/prefix", raw)
+        self.assertCountEqual(blocked, ["HOME", "PROTONPATH", "WINEPREFIX"])
+        self.assertEqual(env["KEY"], "a b")
+        self.assertEqual(env["WINEPREFIX"], "/prefix")
+        for key in ("PROTONFIXES_DISABLE", "GAMEID", "PROTONPATH", "PROTON_VERB"):
+            self.assertNotIn(key, env)
+
+    def test_installer_shares_drives_and_uses_busy_verb(self):
+        runner = runners.windows_runner("GE-Proton", self.config)
+        with patch("nago_launcher.tools._filesystem_share_root",
+                   side_effect=lambda path: str(Path(path).parent)):
+            env, _ = launch_env.prefix_tool_env(
+                runner, "/data/prefix", "LANG=custom", exe="/usb/update.exe",
+                also_share=("/disk/game", None), peers=["Demo"], japanese=True)
+        self.assertEqual(env["STEAM_COMPAT_LIBRARY_PATHS"], "/data:/disk:/usb")
+        self.assertEqual(env["PROTON_VERB"], "runinprefix")
+        self.assertEqual(env["PROTONFIXES_DISABLE"], "1")
+        self.assertEqual(env["LANG"], "custom")
+        self.assertEqual(env["HOST_LC_ALL"], "ja_JP.UTF-8")
+
+    def test_system_wine_prefix_tools_skip_umu_and_version_probe(self):
+        with patch("shutil.which", return_value="/wine"), \
+                patch("subprocess.run", side_effect=AssertionError), \
+                patch.object(runners, "find_umu_run", side_effect=AssertionError):
+            runner = runners.windows_runner(runners.SYSTEM_WINE_SENTINEL, self.config)
+            env, _ = launch_env.prefix_tool_env(runner, "/prefix", "", exe="/setup.exe",
+                                                peers=["Demo"], japanese=True)
+        self.assertEqual(runner.binary, "/wine")
+        self.assertEqual(env["WINEPREFIX"], "/prefix")
+        self.assertEqual(env["LC_ALL"], "ja_JP.UTF-8")
+        self.assertNotIn("PROTON_VERB", env)
+        self.assertNotIn("PROTONPATH", env)
+
+    def test_steam_handoff_uses_first_available_command(self):
+        for available in (["steam", "steam-runtime"], ["steam-runtime"], ["xdg-open"]):
+            with self.subTest(available=available), patch(
+                    "shutil.which", side_effect=lambda name: "/" + name if name in available else None):
+                plan = self.plan(game_type="steam", exe_path="123")
+                command = available[0] if available[0] == "xdg-open" else "/" + available[0]
+                self.assertEqual(plan.cmd, [command, "steam://rungameid/123"])
+                self.assertNotIn("PROTON_USE_WOW64", plan.env)
 
     def test_update_schedule_and_overrides(self):
         p = self.plan()
@@ -95,7 +171,7 @@ class LaunchTests(unittest.TestCase):
         wine = Path(self.home) / "wine"
         wine.touch(mode=0o755)
         with patch.object(build, "_scale_dpi", return_value=96), patch("subprocess.run") as run:
-            p = self.plan(is_tool=1, proton_path=build.SYSTEM_WINE_SENTINEL)
+            p = self.plan(is_tool=1, proton_path=runners.SYSTEM_WINE_SENTINEL)
             run.assert_not_called()
         self.assertEqual(p.cmd[0], str(wine))
         self.assertEqual(p.env["WINEPREFIX"], self.game["prefix_path"])
@@ -154,7 +230,7 @@ class LaunchTests(unittest.TestCase):
                 done = threading.Event()
                 page._timing_result.emit.side_effect = lambda *_: done.set()
                 now = time.monotonic()
-                LibraryPage._observe_startup(page, plan, proc, now, now)
+                LaunchController._observe_startup(page, plan, proc, now, now)
                 self.assertTrue(done.wait(2))
                 if code:
                     page._umu_started.emit.assert_not_called()
@@ -166,18 +242,18 @@ class LaunchTests(unittest.TestCase):
         started = threading.Event()
         finished = threading.Event()
         page._clash_result.emit.side_effect = lambda *_: finished.set()
-        with (patch.object(library_page, "locked_folder_warnings", return_value=["warning"]) as scan,
+        with (patch.object(controller, "locked_folder_warnings", return_value=["warning"]) as scan,
               patch("nago_launcher.case_clash.game_root", return_value=None)):
             plan = self.plan()
-            LibraryPage._launch_diagnostics(page, plan, started)
+            LaunchController._launch_diagnostics(page, plan, started)
             scan.assert_not_called()
             started.set()
             self.assertTrue(finished.wait(2))
             scan.assert_called_once_with(self.game["prefix_path"], self.home)
         args = page._clash_result.emit.call_args.args
-        with patch.object(library_page._NAGOLog, "launch") as write:
-            LibraryPage._clash_store(page, *args)
+        with patch.object(controller._NAGOLog, "launch") as write:
+            LaunchController._clash_store(page, *args)
             write.assert_called_once_with("warning")
             write.reset_mock()
-            LibraryPage._clash_store(page, args[0] - 1, *args[1:])
+            LaunchController._clash_store(page, args[0] - 1, *args[1:])
             write.assert_not_called()

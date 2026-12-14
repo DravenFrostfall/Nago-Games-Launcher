@@ -252,6 +252,7 @@ class SaveSafety(DesktopCase):
 
     def test_version_picker_previews_selected_snapshot_before_force(self):
         from nago_launcher import game_dialog
+        from nago_launcher.game_editor import backups
         from PyQt6.QtWidgets import QDialog, QMessageBox
         from unittest.mock import Mock
         ui = Mock()
@@ -259,11 +260,11 @@ class SaveSafety(DesktopCase):
         ui._restore_blocked_by_running.return_value = False
         versions = [dict(name=n, root="/fixture", kind="manual", legacy=False)
                     for n in ("newest", "older")]
-        picker = self.replace(game_dialog, "RestoreVersionPickerDialog").return_value
+        picker = self.replace(backups, "RestoreVersionPickerDialog").return_value
         picker.exec.return_value = QDialog.DialogCode.Accepted
         picker.chosen.return_value = ("/fixture", "older", "Demo")
         picker.deleted_any = False
-        jobs = self.replace(game_dialog, "run_job")
+        jobs = self.replace(backups, "run_job")
         self.replace(game_dialog.NAGOMessageBox, "question", return_value=QMessageBox.StandardButton.No)
         game_dialog.GameDialog._bk_show_versions(ui, "Demo", versions, -1)
         self.assertEqual(jobs.call_args.args, (engine.restore_plan, self.game, "Demo", versions[1]))

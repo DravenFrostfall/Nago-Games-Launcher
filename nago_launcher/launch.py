@@ -20,7 +20,7 @@ from .common import (
     PREFIXES_PATH, VERSION, XDG_DATA,
 )
 from .logs import _NAGOLog, log_command, log_env
-from .gog import COMET_BIN, gog_tokens, spawn_comet, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
+from .gog import COMET_BIN, gog_tokens, spawn_comet, UMU_DEFAULT_SENTINEL
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
 from .display import (
     _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
@@ -201,7 +201,7 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
     _NAGOLog.launch(f"Full command    {log_command(cmd)}")
     _NAGOLog.launch("-" * 64)
     # Proton / Wine
-    if gt in ("proton", "gog") and proton_path:
+    if umu_path and proton_path:
         pver = _proton_version_str(proton_path)
         # The two auto options carry an internal marker, not a real path. umu
         # resolves (and may download) the actual build at runtime, so we can't
@@ -237,7 +237,7 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
     if share_paths:
         _NAGOLog.launch(f"Share paths    {share_paths}  (outside $HOME, exposed to sandbox)")
     # umu
-    if game.get("umu_enabled"):
+    if umu_path:
         _NAGOLog.launch("-" * 64)
         _NAGOLog.launch(f"umu-run path   {umu_path or '(not found)'}")
         umu_ver = get_umu_version() or "(unknown)"
@@ -249,21 +249,15 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
     if game.get("vn_jp_locale"):
         _NAGOLog.launch("-" * 64)
         _NAGOLog.launch("Japanese locale  ON  (LANG=ja_JP.UTF-8  HOST_LC_ALL=ja_JP.UTF-8)")
-    # Video decode mode — logged text now matches what actually fires: both
-    # PROTON_MEDIA_FORCE_GST and PROTON_MEDIA_USE_GST are gated to
-    # _is_proton_runtime at the write site (see there for why both spellings
-    # are sent), so print the same condition here rather than implying it
-    # always applies whenever the checkbox is on.
+    # Use the actual runner, including NW.js and Windows executable fallbacks.
     _vdm = game.get("video_decode_mode", "default") or "default"
     if _vdm != "default":
-        _vdm_applies = (game.get("game_type") in ("proton", "gog")
-                        and game.get("proton_path") != SYSTEM_WINE_SENTINEL)
         _NAGOLog.launch("-" * 64)
-        if _vdm == "winegstreamer" and _vdm_applies:
+        if _vdm == "winegstreamer" and umu_path:
             _NAGOLog.launch(f"Video decode     {_vdm}  (PROTON_MEDIA_FORCE_GST=1)")
         elif _vdm == "winegstreamer":
             _NAGOLog.launch(f"Video decode     {_vdm}  "
-                            "(not applied — Proton-only, this runner is System Wine)")
+                            "(not applied — requires Proton)")
         else:
             _NAGOLog.launch(f"Video decode     {_vdm}  (default winedmo backend)")
     # Pre/post hooks + gamescope
@@ -271,10 +265,10 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
         if gamescope_active:
             # Only claim --hdr-enabled when it was actually appended (requires
             # gamescope v3.13+). DXVK_HDR=1 may or may not be set depending on
-            # game_type — gated on _is_proton_runtime upstream.
+            # the selected runner.
             if gamescope_hdr_ok:
                 _gs_note = "  + --hdr-enabled"
-                if game.get("game_type") in ("proton", "gog"):
+                if umu_path:
                     _gs_note += "  DXVK_HDR=1"
             else:
                 _gs_note = ""
@@ -670,7 +664,7 @@ class _UpscalerLaunchWorker(_NAGOThread):
         self._bin      = upscale_bin
         self._model    = upscale_model
         self._game     = game
-        self._running  = running   # LibraryPage._running_games — read only
+        self._running  = running   # LaunchController._running_games — read only
         self._prefix   = prefix
         self._delay    = initial_delay
         self._interval = interval

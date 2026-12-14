@@ -1,6 +1,6 @@
 """Builds the command, environment and working folder for a game launch.
 
-new_plan() + fill_plan() run on the main thread from LibraryPage._launch_game_phase2,
+new_plan() + fill_plan() run on the main thread from LaunchController._launch_game_phase2,
 after the prep worker. They build a LaunchPlan; fill_plan raises LaunchAbort with the
 message to show. The steps run in a fixed order, because each one layers onto
 what the previous ones left in the env:
@@ -26,8 +26,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import get_setting
-from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
-from .icons import WINDOWS_EXE_EXTS
+from .gog import UMU_DEFAULT_SENTINEL
+from .runners import LaunchAbort, Runner, game_runner, nwjs_path
+from .launch_env import apply_env_layers, report_env, switch_env, windows_env
 from .install_detect import _win_path_for_wine
 from .logs import _NAGOLog
 from .optiscaler import (
@@ -36,49 +37,25 @@ from .optiscaler import (
 )
 from .common import OPTISCALER_HOME
 from .prefix import (
-    apply_user_env, find_umu_run, host_locale_available,
     mangohud_add_launcher_blacklist, mangohud_fps_cycle,
-    NAGO_MANAGED_ENV, no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
+    no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
     prefix_location_error, resolve_prefix,
 )
-from .proton import resolve_proton_value, umu_proton_arg
 from .launch_options import (
-    LEGACY_DX_ENV, MANGOHUD_FPS_CYCLE_EXTRA, mangohud_add_no_display,
+    parse_env_vars, parse_launch_args,
+    MANGOHUD_FPS_CYCLE_EXTRA, mangohud_add_no_display,
     mangohud_uncapped_config, merge_mangohud_fps_limit, nago_fps_cycle,
 )
-from .stores import nwjs_launch_cmd, nwjs_pin_session_auth, nwjs_runtime_ok
+from .stores import nwjs_launch_cmd, nwjs_pin_session_auth
 from .tools import (
     _ago, _filesystem_share_root, _game_shader_cache_dir, _newest_local_auto_proton,
     _per_game_shader_cache_on, _UMU_CHECK_EVERY_S, _umu_since,
-    build_umu_env,
 )
 from .wine_reg import (
     _apply_tool_dpi_direct, _dpi_claim, _prefix_busy, _scale_dpi, _scale_skip_reason,
     _standin_font, _user_reg_path, _wine_path, _write_dpi_reg_file, _FONT_FILES,
 )
 from .assets import _nago_asset
-
-
-class LaunchAbort(Exception):
-    """A launch that can't go ahead. title/text are shown to the user."""
-    def __init__(self, title: str, text: str):
-        super().__init__(text)
-        self.title, self.text = title, text
-
-
-def runner_flags(game: dict) -> "tuple[bool, bool]":
-    """(nwjs_active, nwjs_fallback) for an entry.
-
-    nwjs_active: flagged for NW.js AND the configured runtime is usable now.
-    nwjs_fallback: a Windows exe that isn't going through NW.js. A Windows
-    exe can't run as a Linux process, so it goes to Proton whatever the
-    runner says (an unticked NW.js box, a runner switched to Native by hand,
-    or a row saved by an old build all land a .exe on a native entry)."""
-    active = bool(game.get("use_nwjs")) and nwjs_runtime_ok(
-        (get_setting("nwjs_path") or "").strip())
-    fallback = (not active
-                and Path(game.get("exe_path") or "").suffix.lower() in WINDOWS_EXE_EXTS)
-    return active, fallback
 
 
 def _share_path(env: dict, path: str) -> None:
@@ -94,24 +71,17 @@ def _share_path(env: dict, path: str) -> None:
 class LaunchPlan:
     game: dict
     prep: dict
-    config: dict
+    runner: Runner
     launch_args: list
     typed_env: dict             # what the user typed for this entry
     global_env: dict
-    nwjs_active: bool
-    nwjs_fallback: bool
-    is_proton_runtime: bool     # Proton/umu actually runs it (not Wine, not NW.js)
     gamescope_active: bool
     auto_env: dict = field(default_factory=dict)   # what NAGO's switches add
     cmd: list = field(default_factory=list)
     env: dict = field(default_factory=dict)
     cwd: "str | None" = None
     pfx: str = ""
-    proton: str = ""            # resolved Proton choice (after fallback)
-    umu_bin: str = ""
     umu_checks: list[str] = field(default_factory=list)
-    reg_bin: str = ""           # binary that runs `reg add` for tool DPI
-    wine_native: bool = False   # System Wine, not umu
     tool_dpi_wrapped: bool = False
     dpi_gen: object = None
     win_exe_path: str = ""
@@ -127,26 +97,29 @@ class LaunchPlan:
         return self.game["game_type"]
 
     @property
-    def launch_proton(self) -> str:
-        return (self.proton or self.game.get("proton_path")
-                or get_setting("default_proton", self.config))
+    def umu_bin(self) -> str:
+        return self.runner.binary if self.runner.kind == "umu" else ""
+
+    @property
+    def wine_native(self) -> bool:
+        return self.runner.kind == "wine"
+
+    @property
+    def reg_bin(self) -> str:
+        return self.runner.binary
 
 
 def new_plan(host, game: dict, prep: dict) -> LaunchPlan:
-    """An empty plan for this launch. host: the LibraryPage (config, env and
-    argument parsing, prefix peer checks). Kept apart from fill_plan so the
+    """An empty plan for this launch. host: the LaunchController (config and
+    prefix peer checks). Kept apart from fill_plan so the
     caller holds the plan even if a step fails halfway, and can undo what
     was already done."""
-    nwjs_active, nwjs_fallback = runner_flags(game)
+    config = dict(host.config)
     return LaunchPlan(
-        game=game, prep=prep, config=host.config,
-        launch_args=host._parse_launch_args(game.get("launch_args", "")),
-        typed_env=host._parse_env_vars(game.get("env_vars", "")),
-        global_env=parse_env_lines(get_setting("global_env", host.config)),
-        nwjs_active=nwjs_active, nwjs_fallback=nwjs_fallback,
-        is_proton_runtime=((game["game_type"] in ("proton", "gog") or nwjs_fallback)
-                           and game.get("proton_path") != SYSTEM_WINE_SENTINEL
-                           and not nwjs_active),
+        game=game, prep=prep, runner=game_runner(game, config, nwjs_path(game, config)),
+        launch_args=parse_launch_args(game.get("launch_args", "")),
+        typed_env=parse_env_vars(game.get("env_vars", "")),
+        global_env=parse_env_lines(get_setting("global_env", config)),
         gamescope_active=bool(prep["gamescope_active"]),
     )
 
@@ -156,135 +129,30 @@ def fill_plan(host, plan: LaunchPlan) -> None:
     switch_env(plan)
     build_command(host, plan)
     resolve_cwd(plan)
+    _shader_cache(plan)
     apply_env_layers(plan)
     apply_optiscaler(plan)
     apply_overlays(plan)
 
 
-# ── 1. NAGO's switches ─────────────────────────────────────────────────────────
-def switch_env(plan: LaunchPlan) -> None:
-    """Fill plan.auto_env from the entry's switches. Proton-only variables are
-    only set when Proton actually runs the game, so the launch log never lists
-    variables that can't apply."""
-    game, prep, e = plan.game, plan.prep, {}
-    proton = plan.is_proton_runtime
-
-    # Japanese locale. Proton only honours HOST_LC_ALL for a host locale.
-    if game.get("vn_jp_locale"):
-        e.update({"LANG": "ja_JP.UTF-8", "HOST_LC_ALL": "ja_JP.UTF-8", "LANGUAGE": "ja_JP"})
-        # System Wine has no Proton script to turn HOST_LC_ALL into LC_ALL and
-        # uses the host's locales, so set LC_ALL and warn if it isn't installed.
-        if game.get("proton_path") == SYSTEM_WINE_SENTINEL:
-            e["LC_ALL"] = "ja_JP.UTF-8"
-            if not host_locale_available("ja_JP.UTF-8"):
-                _NAGOLog.launch("[warn] Japanese locale: ja_JP.UTF-8 isn't installed "
-                                "on this system — System Wine will use your own "
-                                "locale (Fedora: sudo dnf install glibc-langpack-ja)")
-    if plan.nwjs_fallback and game["game_type"] == "native":
-        _NAGOLog.launch("runner         native entry has a Windows executable "
-                        "— launching through Proton")
-
-    if game.get("use_wined3d") and proton:
-        e["PROTON_USE_WINED3D"] = "1"
-    if game.get("use_wow64") and proton:
-        e["PROTON_USE_WOW64"] = "1"
-    if game.get("legacy_dx") and proton:
-        e.update(LEGACY_DX_ENV)
-
-    # Wayland. Under gamescope Wine's Wayland driver must be OFF (the game
-    # draws into gamescope's XWayland); Proton Wineland turns it on by default
-    # so it has to be said. Both spellings: builds read them in turn, the last
-    # one wins. A Wayland value you typed (entry or global) wins and NAGO then
-    # sets neither, or its other spelling would override yours.
-    user_wl = {"PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND"} & (
-        set(plan.typed_env) | set(plan.global_env))
-    if plan.gamescope_active and proton and not user_wl:
-        e["PROTON_ENABLE_WAYLAND"] = "0"
-        e["PROTON_USE_WAYLAND"] = "0"
-    if (game.get("use_wayland") and not game.get("upscale_enabled")
-            and not plan.gamescope_active and proton):
-        e["PROTON_ENABLE_WAYLAND"] = "1"
-        e["PROTON_USE_WAYLAND"] = "1"
-
-    # HDR. Under gamescope, gamescope owns HDR: DXVK_HDR only, and only when
-    # it supports --hdr-enabled (otherwise HDR10 into an SDR surface looks
-    # washed out). Direct: Proton's Wayland + HDR flags, both spellings.
-    # Native games only need the display switch prep already did.
-    if game.get("hdr_enabled") and not game.get("upscale_enabled"):
-        if plan.gamescope_active:
-            if proton and prep["gamescope_hdr_ok"]:
-                e["DXVK_HDR"] = "1"
-        elif proton:
-            e["PROTON_ENABLE_WAYLAND"] = "1"
-            e["PROTON_USE_WAYLAND"] = "1"
-            e["PROTON_ENABLE_HDR"] = "1"
-            e["PROTON_USE_HDR"] = "1"
-
-    if proton:
-        # FSR4 upgrade: always 1 (an old pinned version may be one Proton
-        # refuses to fetch; a pin in the Env field still wins). Proton
-        # Wineland's switch for the same thing is PROTON_UPSCALER_UPGRADE.
-        if (game.get("fsr4_upgrade") or "").strip():
-            e["PROTON_FSR4_UPGRADE"] = "1"
-            e["PROTON_UPSCALER_UPGRADE"] = "1"
-        # Sync: always explicit 1/0 so the launch log documents itself.
-        # ntsync gets both conventions: PROTON_NO_NTSYNC (GE 10-10+, Proton 11)
-        # and PROTON_USE_NTSYNC (GE 10-9). Each is inert where unread; don't
-        # drop either based on a grep of current builds only.
-        e["PROTON_NO_ESYNC"] = "1" if game.get("no_esync") else "0"
-        e["PROTON_NO_FSYNC"] = "1" if game.get("no_fsync") else "0"
-        no_nt = bool(game.get("no_ntsync"))
-        e["PROTON_NO_NTSYNC"] = "1" if no_nt else "0"
-        e["PROTON_USE_NTSYNC"] = "0" if no_nt else "1"
-        # GStreamer video decode: FORCE_GST is the real name (Proton-CachyOS);
-        # USE_GST kept as a harmless fallback spelling.
-        if (game.get("video_decode_mode", "default") or "default") == "winegstreamer":
-            e["PROTON_MEDIA_FORCE_GST"] = "1"
-            e["PROTON_MEDIA_USE_GST"] = "1"
-
-    # Only what differs from what you typed is NAGO's: a typed variable with
-    # the same value stays yours.
-    plan.auto_env = {k: v for k, v in e.items()
-                     if k not in plan.typed_env or plan.typed_env[k] != v}
-
-
 # ── 2. Runner and command ─────────────────────────────────────────────────────
 def build_command(host, plan: LaunchPlan) -> None:
-    game = plan.game
-    if game["game_type"] == "steam":
-        _steam_command(plan)
-    elif plan.nwjs_active:
+    if plan.runner.kind == "steam":
+        appid = plan.game["exe_path"].strip()
+        plan.cmd = [plan.runner.binary, f"steam://rungameid/{appid}"]
+        plan.env = os.environ.copy()
+    elif plan.runner.kind == "nwjs":
         _nwjs_command(plan)
-    elif game["game_type"] == "native" and not plan.nwjs_fallback:
+    elif plan.runner.kind == "native":
         _native_command(plan)
     else:
         _windows_command(host, plan)
         _tool_dpi(plan)
 
 
-def _steam_command(plan: LaunchPlan) -> None:
-    # steam:// URL: Steam handles Proton, runtime, cloud saves. Launch args
-    # are Steam's business (its own launch options), so none are added.
-    appid = (plan.game.get("exe_path") or "").strip()
-    if not appid:
-        raise LaunchAbort("No Steam Game",
-                          "This entry has no Steam appid stored. Edit the game and pick one.")
-    url = f"steam://rungameid/{appid}"
-    steam_bin = shutil.which("steam") or shutil.which("steam-runtime")
-    if steam_bin:
-        plan.cmd = [steam_bin, url]
-    elif shutil.which("xdg-open"):
-        plan.cmd = ["xdg-open", url]
-    else:
-        raise LaunchAbort("Steam Not Found",
-                          "Couldn't find the steam command on your PATH. "
-                          "Make sure Steam is installed and accessible.")
-    plan.env = os.environ.copy()
-
-
 def _nwjs_command(plan: LaunchPlan) -> None:
     game = plan.game
-    nw_bin = (get_setting("nwjs_path") or "").strip()
+    nw_bin = plan.runner.binary
     plan.env = os.environ.copy()
     plan.cmd = nwjs_launch_cmd(game["exe_path"], nw_bin, plan.launch_args)
     _NAGOLog.launch(f"NW.js          {nw_bin}")
@@ -310,11 +178,11 @@ def _native_command(plan: LaunchPlan) -> None:
     # You picked this file as the game, so a lost execute bit (common after
     # extracting an archive) is fixed. RenPy ships a matching binary under
     # lib/ that needs it too.
-    exe = Path(plan.game["exe_path"])
+    exe = Path(plan.runner.binary)
     _chmod_x(exe)
     for lib in ("lib/py3-linux-x86_64", "lib/linux-x86_64"):
         _chmod_x(exe.parent / lib / exe.stem, " renpy bin")
-    plan.cmd = [plan.game["exe_path"], *plan.launch_args]
+    plan.cmd = [plan.runner.binary, *plan.launch_args]
     plan.env = os.environ.copy()
 
 
@@ -329,45 +197,15 @@ def _windows_command(host, plan: LaunchPlan) -> None:
         _NAGOLog.launch(f"[abort] prefix location missing: {pfx}")
         raise LaunchAbort("Prefix Not Available", loc_err)
 
-    proton = game.get("proton_path") or get_setting("default_proton", plan.config)
-    proton, note = resolve_proton_value(proton, plan.config)
-    if note:
-        _NAGOLog.launch(f"Proton fallback {note}")
-    plan.proton = proton
-
-    if proton == SYSTEM_WINE_SENTINEL:
-        # Tools only (the dialog offers it only for tools). No umu, no Proton.
-        wine = shutil.which("wine")
-        if not wine:
-            from .common import _util
-            raise LaunchAbort(
-                "System Wine Not Found",
-                f"This {_util} is set to launch with System Wine, but no "
-                "'wine' binary was found on PATH.\n\n"
-                "Install Wine via your package manager, or edit this "
-                f"{_util} and pick a Proton build instead.")
-        plan.cmd = [wine, game["exe_path"], *plan.launch_args]
-        plan.env = os.environ.copy()
-        plan.env["WINEPREFIX"] = pfx
-        plan.reg_bin, plan.wine_native = wine, True
-        _NAGOLog.launch(f"runner         system wine ({wine})")
+    runner = plan.runner
+    if runner.fallback_note:
+        _NAGOLog.launch(f"Proton fallback {runner.fallback_note}")
+    plan.cmd = [runner.binary, game["exe_path"], *plan.launch_args]
+    env = plan.env = windows_env(runner, pfx, [game["exe_path"]])
+    if plan.wine_native:
+        _NAGOLog.launch(f"runner         system wine ({runner.binary})")
         return
-
-    umu_bin = find_umu_run()
-    if not umu_bin:
-        raise LaunchAbort(
-            "umu-launcher Not Found",
-            "umu-launcher is required to launch Proton games but 'umu-run' isn't installed.\n\n"
-            "Install it from Settings → umu-launcher.")
-
-    proton_arg = umu_proton_arg(proton)
-
-    # Protonfixes off: its loose matcher applied other games' fixes. No GAMEID
-    # or STORE is passed, so umu applies none.
-    env = plan.env = build_umu_env(os.environ.copy(), wineprefix=pfx, proton_path=proton_arg,
-                                   game_id="", store="",
-                                   extra_share_paths=[game.get("exe_path", "")],
-                                   disable_protonfixes=True)
+    proton_arg = runner.proton_arg
 
     # Shared prefix: umu's default verb waits for the prefix's wineserver to
     # exit, so a second launch into a busy prefix just hangs. umu's FAQ says
@@ -422,8 +260,6 @@ def _windows_command(host, plan: LaunchPlan) -> None:
         else:
             plan.umu_checks.append(auto_kind)
             _NAGOLog.launch(f"auto proton      {auto_kind}: umu checks GitHub for the latest (daily)")
-    plan.cmd = [umu_bin, game["exe_path"], *plan.launch_args]
-    plan.umu_bin, plan.reg_bin, plan.wine_native = umu_bin, umu_bin, False
 
 
 def _tool_dpi(plan: LaunchPlan) -> None:
@@ -517,15 +353,8 @@ def resolve_cwd(plan: LaunchPlan) -> None:
 
 
 # ── 4. Env layers ─────────────────────────────────────────────────────────────
-def apply_env_layers(plan: LaunchPlan) -> None:
-    """NAGO's switches, then global env, then the entry's own.
-    NAGO_MANAGED_ENV keys can't be set from either user layer; they're
-    reported instead of dropped silently. HOME only reaches NW.js and
-    native launches (under Proton umu would fill it with a second copy of
-    its runtimes)."""
+def _shader_cache(plan: LaunchPlan) -> None:
     game, env, auto = plan.game, plan.env, plan.auto_env
-    home_ok = plan.nwjs_active or (plan.gtype == "native" and not plan.nwjs_fallback)
-
     # Per-game shader cache (opt-in in Settings). NAGO's layer, so your own
     # MESA_SHADER_CACHE_DIR still wins.
     if not game.get("is_tool") and _per_game_shader_cache_on():
@@ -539,23 +368,6 @@ def apply_env_layers(plan: LaunchPlan) -> None:
         except Exception as e:
             _NAGOLog.launch(f"shader cache     shared (couldn't make the per-game one: {e})")
 
-    apply_user_env(env, auto, allow_home=home_ok)
-    typed, glob = plan.typed_env, plan.global_env
-    for k in sorted(set(glob) | set(typed)):
-        yours = typed.get(k, glob.get(k))
-        if k in auto and k not in NAGO_MANAGED_ENV and auto[k] != yours:
-            _NAGOLog.launch(f"env            your {k}={yours} overrides NAGO's {auto[k]}")
-    blocked = apply_user_env(env, glob, allow_home=home_ok)
-    if typed:
-        blocked += [k for k in apply_user_env(env, typed, allow_home=home_ok)
-                    if k not in blocked]
-    plan.blocked = blocked
-
-    # Respect the final env, including a user opting out on a due day.
-    if "runtime" in plan.umu_checks and env.get("UMU_RUNTIME_UPDATE") == "0":
-        plan.umu_checks.remove("runtime")
-        _NAGOLog.launch("umu runtime      check disabled by environment")
-
 
 # ── 5. OptiScaler ─────────────────────────────────────────────────────────────
 def apply_optiscaler(plan: LaunchPlan) -> None:
@@ -564,7 +376,7 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
     (prefix-wide) when that route is chosen."""
     game, env = plan.game, plan.env
     dll = (game.get("optiscaler_dll") or "").strip()
-    windows = plan.gtype in ("proton", "gog") and not plan.nwjs_active
+    windows = plan.gtype in ("proton", "gog") and plan.runner.kind != "nwjs"
     if dll and windows:
         route, why = optiscaler_route()
         if route == "proton":
@@ -573,7 +385,7 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
             _optiscaler_nago(plan, dll)
     if plan.pfx:            # Proton or System Wine ran it
         no_wine_menu_entries(env)
-    _report_env(plan)
+    report_env(plan)
 
 
 def _optiscaler_proton(plan: LaunchPlan, dll: str, why: str) -> None:
@@ -628,28 +440,6 @@ def _optiscaler_nago(plan: LaunchPlan, dll: str) -> None:
     optiscaler_cleanup_when_idle(game["id"], env["WINEPREFIX"], res["gen"])
 
 
-def _report_env(plan: LaunchPlan) -> None:
-    """Reserved keys you set, and the LC_ALL fix-up for Proton."""
-    env = plan.env
-    if "HOME" in plan.blocked:
-        _NAGOLog.launch("env            HOME= ignored — only NW.js and native "
-                        "launches use it; under Proton umu would fill it with a "
-                        "second copy of its runtimes")
-    if plan.blocked:
-        plan.status.append(
-            f"Ignored {len(plan.blocked)} reserved env var(s): {', '.join(plan.blocked)}")
-    # Proton drops LC_ALL unless HOST_LC_ALL is set, so mirror yours into it
-    # (unless you set HOST_LC_ALL yourself).
-    if plan.is_proton_runtime:
-        lc = (plan.typed_env.get("LC_ALL") or plan.global_env.get("LC_ALL") or "").strip()
-        host = (plan.typed_env.get("HOST_LC_ALL") or plan.global_env.get("HOST_LC_ALL") or "").strip()
-        if lc and not host and env.get("LC_ALL"):
-            env["HOST_LC_ALL"] = env["LC_ALL"]
-            _NAGOLog.launch(f"locale         HOST_LC_ALL={env['LC_ALL']} "
-                            f"(mirrored from your LC_ALL — Proton ignores LC_ALL alone)")
-
-
-# ── 6. Overlays and wrappers ──────────────────────────────────────────────────
 def apply_overlays(plan: LaunchPlan) -> None:
     _mangohud_env(plan)
     _upscaler_env(plan)
@@ -666,9 +456,9 @@ def _mangohud_env(plan: LaunchPlan) -> None:
     switch_on = bool(game.get("mangohud_enabled", 0))
     hidden = plan.gtype != "steam" and not switch_on and fps > 0 and mh_user != "0"
     plan.mh_on = plan.gtype != "steam" and (switch_on or hidden)
-    if plan.mh_on and plan.nwjs_active:
+    if plan.mh_on and plan.runner.kind == "nwjs":
         _NAGOLog.launch("mangohud       skipped (not supported through NW.js)")
-    if not plan.mh_on or plan.nwjs_active:
+    if not plan.mh_on or plan.runner.kind == "nwjs":
         return
     env["MANGOHUD"] = "1"
     cycle, src = mangohud_fps_cycle(game.get("exe_path", ""), plan.gtype,
@@ -736,7 +526,7 @@ def _wrappers(plan: LaunchPlan) -> None:
     OpenGL needs the `mangohud` wrapper's LD_PRELOAD. Inside gamescope so the
     HUD draws on the game, not on gamescope's surface."""
     game = plan.game
-    if plan.mh_on and not plan.nwjs_active:
+    if plan.mh_on and plan.runner.kind != "nwjs":
         mh = shutil.which("mangohud")
         if mh:
             plan.cmd = [mh, *plan.cmd]

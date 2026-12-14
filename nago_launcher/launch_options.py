@@ -1,6 +1,7 @@
 """Shared compatibility flags and MangoHud configuration for Steam and direct launches."""
 
 import re
+import shlex
 
 
 # Legacy DirectX via Vulkan (Proton tab › Fixes). Direct3D 8 through DXVK, and
@@ -131,3 +132,61 @@ def merge_mangohud_fps_limit(existing_config: str, fps_limit: int,
             values.append(v)
     terms.append("fps_limit=" + "+".join(str(v) for v in values))
     return ",".join(["read_cfg"] + terms)
+
+
+def parse_launch_args(raw: str) -> list[str]:
+    """Split a launch-arguments string into argv tokens.
+    Uses shell-style splitting so quotes work: `-foo "bar baz"` → ['-foo', 'bar baz'].
+    Returns [] for empty/None input. Falls back to whitespace split if shlex chokes
+    (e.g. on unbalanced quotes in user input)."""
+    s = (raw or "").strip()
+    if not s:
+        return []
+    try:
+        return shlex.split(s)
+    except ValueError:
+        return s.split()
+
+
+def parse_env_vars(raw: str) -> dict:
+    """Parse a string of `KEY=VALUE` pairs separated by whitespace into a dict.
+    Uses shell-style splitting so values with spaces work when quoted:
+    `FOO=bar BAZ="hello world"` → {'FOO': 'bar', 'BAZ': 'hello world'}.
+    Tokens without '=' are skipped silently."""
+    s = (raw or "").strip()
+    if not s:
+        return {}
+    try:
+        tokens = shlex.split(s)
+    except ValueError:
+        tokens = s.split()
+    out: dict[str, str] = {}
+    for tok in tokens:
+        if "=" not in tok:
+            continue
+        key, _, value = tok.partition("=")
+        key = key.strip()
+        if key:
+            out[key] = value
+    return out
+
+
+def proton_display_env(*, gamescope: bool, hdr: bool, wayland: bool,
+                       user_wayland: bool) -> dict:
+    """Shared by local launches and the Steam launch-options generator."""
+    env = {}
+    if gamescope:
+        # Gamescope owns HDR. Wine must draw into its XWayland surface.
+        if hdr:
+            env["DXVK_HDR"] = "1"
+        # Wineland defaults to Wayland. Either explicit spelling takes
+        # precedence, since a build may read both names in either order.
+        if not user_wayland:
+            env.update(PROTON_ENABLE_WAYLAND="0", PROTON_USE_WAYLAND="0")
+    else:
+        # Direct HDR also requires enabling the Wayland driver explicitly.
+        if wayland or hdr:
+            env.update(PROTON_ENABLE_WAYLAND="1", PROTON_USE_WAYLAND="1")
+        if hdr:
+            env.update(PROTON_ENABLE_HDR="1", PROTON_USE_HDR="1")
+    return env

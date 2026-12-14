@@ -40,7 +40,7 @@ def measure(count, artwork, phase, start):
     from PIL import __version__ as pillow
     import shutil
     from PyQt6.QtCore import QTimer, PYQT_VERSION_STR, qVersion
-    from nago_launcher import app, launch, launch_build
+    from nago_launcher import app, launch, launch_build, runners
     from nago_launcher.common import THUMB_CACHE
     from nago_launcher.game_dialog import GameDialog
     from nago_launcher.pages import SettingsDialog
@@ -62,8 +62,8 @@ def measure(count, artwork, phase, start):
         results = []
         worker.ready.connect(results.append)
         worker.run()
-        p = launch_build.new_plan(page, game, results[0])
-        launch_build.fill_plan(page, p)
+        p = launch_build.new_plan(page.lifecycle, game, results[0])
+        launch_build.fill_plan(page.lifecycle, p)
         if p.env.get("BENCHMARK") != "1" or game["exe_path"] not in p.cmd:
             raise RuntimeError("Unexpected launch plan")
 
@@ -88,8 +88,8 @@ def measure(count, artwork, phase, start):
             page._v2_go("gen")
             return SettingsDialog(page, win)
 
-        launch_build.find_umu_run = lambda: "/fixture/umu-run"
-        wine = dict(game, proton_path=launch_build.SYSTEM_WINE_SENTINEL, is_tool=1)
+        runners.find_umu_run = lambda: "/fixture/umu-run"
+        wine = dict(game, proton_path=runners.SYSTEM_WINE_SENTINEL, is_tool=1)
         for state in ("first", "repeat"):
             shutil.which = runner_lookup
             for name, entry in (("umu", game), ("wine", wine)):
@@ -227,7 +227,7 @@ def main():
         parser.error("Use positive sizes and runs, and nonnegative covers")
     def read(path):
         return Path(path).read_text().strip() if Path(path).exists() else "unknown"
-    sources = sorted((ROOT / "nago_launcher").glob("*.py"))
+    sources = sorted((ROOT / "nago_launcher").rglob("*.py"))
     digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
     report = dict(python=platform.python_version(), system=platform.platform(),
                   cpu=next((x.split(":")[-1].strip() for x in read("/proc/cpuinfo").splitlines()

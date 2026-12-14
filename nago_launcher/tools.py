@@ -398,7 +398,7 @@ def build_umu_env(base_env: dict, *, wineprefix: str, proton_path: str = "",
     """
     env = dict(base_env)
     # ── Clear inherited values FIRST ──────────────────────────────────────
-    # base_env is os.environ.copy() at every call site, so anything exported
+    # base_env comes from os.environ, so anything exported
     # into NAGO's own process (a shell profile, or Steam when NAGO is added as
     # a non-Steam game) was surviving into the child. Every assignment below is
     # conditional, so when NAGO intends a default it simply doesn't set the var
