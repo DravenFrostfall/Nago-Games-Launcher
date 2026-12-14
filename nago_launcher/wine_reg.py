@@ -194,31 +194,35 @@ def _set_prefix_dpi(umu_bin: str, env: dict, dpi: int, on_proc=None,
 
 
 def _restore_prefix_dpi(umu_bin: str, env: dict, win_exe_path: str = "",
-                        originals: "dict | None" = None) -> None:
+                        originals: "dict | None" = None) -> bool:
     """Undo _set_prefix_dpi through the reg tool (used when the prefix is
     busy and user.reg can't be edited directly). Puts back the value each
     key had before NAGO changed it (originals, from _dpi_claim), or deletes
     it when there was none — deleting unconditionally used to wipe a DPI you
     had set yourself in winecfg on a prefix a scaled tool shares.
     win_exe_path: also undo the AppCompatFlags\\Layers entry for that exe
-    (System Wine's HIGHDPIAWARE flag). Best-effort — errors swallowed."""
+    (System Wine's HIGHDPIAWARE flag). Report failure so the recovery record survives."""
     originals = originals or {}
+
+    ok = True
 
     def _put(key_rel: str, name: str, add_args: "list | None"):
         full = "HKEY_CURRENT_USER\\" + key_rel
         cmd = ([umu_bin, "reg", "add", full, "/v", name, *add_args, "/f"] if add_args
                else [umu_bin, "reg", "delete", full, "/v", name, "/f"])
         try:
-            subprocess.run(cmd, env=env, capture_output=True, timeout=60)
-        except Exception:
-            pass
+            return subprocess.run(cmd, env=env, capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError) as exc:
+            _NAGOLog.session(f"[warn] DPI restore command failed: {type(exc).__name__}")
+            return False
 
     for key, name, _rhs in _scale_values(0, win_exe_path):
         prev = originals.get((key.lower(), name.lower())) or ""
         m = re.match(r"dword:([0-9a-fA-F]{1,8})$", prev)
         q = re.match(r'^"(.*)"$', prev)
-        _put(key, name, ["/t", "REG_DWORD", "/d", str(int(m.group(1), 16))] if m else
-             ["/t", "REG_SZ", "/d", q.group(1)] if q else None)
+        ok = _put(key, name, ["/t", "REG_DWORD", "/d", str(int(m.group(1), 16))] if m else
+             ["/t", "REG_SZ", "/d", q.group(1)] if q else None) and ok
+    return ok
 
 
 # ── Direct registry-file DPI writes ─────────────────────────────────────────
@@ -396,7 +400,7 @@ def _user_reg_path(pfx: str) -> "Path | None":
     return top
 
 
-def _user_reg_read(pfx: str, pairs) -> dict:
+def _user_reg_read(pfx: str, pairs, *, strict=False) -> dict:
     """Current values in <pfx>/user.reg for (key, value_name) pairs, as the
     text after '=' ('dword:00000078', '"~ HIGHDPIAWARE"'); None for a value
     that isn't set (or a multi-line one NAGO won't round-trip). Keys are
@@ -404,10 +408,14 @@ def _user_reg_read(pfx: str, pairs) -> dict:
     out = {(k.lower(), n.lower()): None for k, n in pairs}
     path = _user_reg_path(pfx) if pfx else None
     if path is None or not path.is_file():
+        if strict:
+            raise OSError("Wine registry unavailable or ambiguous")
         return out
     try:
         lines = path.read_bytes().decode("utf-8", "surrogateescape").split("\n")
-    except Exception:
+    except OSError:
+        if strict:
+            raise
         return out
     want_keys = {}
     for k, n in pairs:
@@ -708,13 +716,18 @@ def _scale_in_worker(umu_bin: str, env: dict, pfx: str, dpi: int,
 _PENDING_PATH = NAGO_HOME / "dpi-pending.json"
 
 
-def _pending_load() -> dict:
+def _pending_load() -> dict | None:
     try:
         import json
         d = json.loads(_PENDING_PATH.read_text())
-        return d if isinstance(d, dict) else {}
-    except Exception:
+        if not isinstance(d, dict):
+            raise ValueError("Invalid DPI recovery record")
+        return d
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        _NAGOLog.session(f"[warn] Cannot read DPI recovery record: {exc}")
+        return None
 
 
 def _pending_save(d: dict) -> None:
@@ -727,8 +740,8 @@ def _pending_save(d: dict) -> None:
         tmp = _PENDING_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(d, indent=1))
         os.replace(tmp, _PENDING_PATH)
-    except Exception:
-        pass
+    except (OSError, ValueError, TypeError) as exc:
+        _NAGOLog.session(f"[warn] DPI recovery record could not be saved: {exc}")
 
 
 def _pending_add(pfx: str, dpi: int, win_exe_path: str, originals: dict,
@@ -737,7 +750,7 @@ def _pending_add(pfx: str, dpi: int, win_exe_path: str, originals: dict,
     overlapping run must not record the first run's DPI as the original."""
     key = _norm_prefix_path(pfx)
     d = _pending_load()
-    if key in d:
+    if d is None or key in d:
         return
     pairs = [[k, n, r, originals.get((k.lower(), n.lower()))]
              for k, n, r in _scale_values(dpi, win_exe_path, font)]
@@ -749,7 +762,7 @@ def _pending_drop(pfx: str) -> None:
     key = _norm_prefix_path(pfx)
     with _REG_EDIT_LOCK:
         d = _pending_load()
-        if d.pop(key, None) is not None:
+        if d is not None and d.pop(key, None) is not None:
             _pending_save(d)
 
 
@@ -764,16 +777,19 @@ def restore_stale_dpi() -> None:
             if not d:
                 return
             for key, ent in list(d.items()):
-                pfx = (ent or {}).get("pfx", "")
-                pairs = (ent or {}).get("pairs", [])
-                if not pfx or not Path(pfx).is_dir():
-                    d.pop(key, None)
+                try:
+                    pfx = (ent or {}).get("pfx", "")
+                    pairs = (ent or {}).get("pairs", [])
+                    if not pfx or not Path(pfx).is_dir():
+                        continue  # The drive may only be temporarily unavailable.
+                    if _prefix_busy(pfx):
+                        continue
+                    cur = _user_reg_read(pfx, [(k, n) for k, n, _s, _o in pairs], strict=True)
+                    edits = [(k, n, o) for k, n, s_, o in pairs
+                             if cur.get((k.lower(), n.lower())) == s_]
+                except (OSError, AttributeError, TypeError, ValueError) as exc:
+                    _NAGOLog.session(f"[warn] Deferring DPI recovery: {exc}")
                     continue
-                if _prefix_busy(pfx):
-                    continue
-                cur = _user_reg_read(pfx, [(k, n) for k, n, _s, _o in pairs])
-                edits = [(k, n, o) for k, n, s_, o in pairs
-                         if cur.get((k.lower(), n.lower())) == s_]
                 if not edits or _user_reg_edit(pfx, edits):
                     d.pop(key, None)
                     for _k in {k for k, _n, _r in _scale_values(0)}:
@@ -830,7 +846,9 @@ def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
     if gen is not None and _DPI_RESTORE_GEN.get(key) != gen:
         return
     if reg_bin:
-        _restore_prefix_dpi(reg_bin, env, win_exe_path, originals)
+        if not _restore_prefix_dpi(reg_bin, env, win_exe_path, originals):
+            log("[warn] tool DPI restore incomplete. Keeping recovery data for retry.")
+            return
         with _REG_EDIT_LOCK:
             if _DPI_RESTORE_GEN.get(key) == gen or gen is None:
                 _DPI_ORIGINALS.pop(key, None)

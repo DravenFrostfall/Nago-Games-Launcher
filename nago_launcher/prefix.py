@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .common import OPTISCALER_HOME, PREFIXES_PATH, UMU_BIN, UMU_HOME
 from .logs import _NAGOLog
-from .db import db_con, load_config, save_config
+from .db import db_con, load_config, merge_save_config
 
 
 def find_umu_run() -> str:
@@ -88,8 +88,7 @@ def get_umu_version() -> str:
             try:
                 tag = version_file.read_text().strip()
                 if tag:
-                    cfg["umu_version"] = tag
-                    save_config(cfg)
+                    merge_save_config({"umu_version": tag})
                     version_file.unlink(missing_ok=True)
                     _umu_version_cache = tag
                     return _umu_version_cache

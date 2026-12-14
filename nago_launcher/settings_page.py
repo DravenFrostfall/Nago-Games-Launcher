@@ -45,7 +45,7 @@ from .optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, OptiScalerLatestVersionWorker,
     optiscaler_update_text, get_asi_loader_version, ASILoaderInstallWorker,
     ASILoaderLatestVersionWorker,
-    get_optipatcher_version, optiscaler_manager, OptiPatcherInstallWorker,
+    get_optipatcher_version, OptiPatcherInstallWorker,
     OptiPatcherLatestVersionWorker,
 )
 from .combos import NAGOComboBox, ProtonComboBox
@@ -1083,7 +1083,7 @@ class SettingsPage(QWidget):
         self._opti_mgr_combo.setObjectName("dlgCombo")
         self._opti_mgr_combo.addItem("By NAGO", userData="nago")
         self._opti_mgr_combo.addItem("By Proton", userData="proton")
-        self._opti_mgr_combo.setCurrentIndex(1 if optiscaler_manager() == "proton" else 0)
+        self._set_opti_manager(self.config)
         self._opti_mgr_combo.setFixedWidth(130)
         self._opti_mgr_combo.setToolTip(
             tips.OPTI_MANAGER)
@@ -1936,6 +1936,9 @@ class SettingsPage(QWidget):
                 lines.append(f"{k}={v}")
         return "\n".join(lines)
 
+    def _set_opti_manager(self, cfg):
+        self._opti_mgr_combo.setCurrentIndex(1 if cfg.get("optiscaler_manager") == "proton" else 0)
+
     def revert(self):
         """Reset all fields to the last saved config values. Called when navigating
         away from Settings without saving."""
@@ -1996,6 +1999,7 @@ class SettingsPage(QWidget):
         self._hover_details_chk.setChecked(bool(cfg.get("card_hover_details", True)))
         self._pg_shader_cache_chk.setChecked(bool(cfg.get("per_game_shader_cache", False)))
         self._set_scale_combo(cfg)
+        self._set_opti_manager(cfg)
         self._light_theme_chk.setChecked(cfg.get("theme", "dark") == "light")
 
     def _pick_accent(self, color: str):
@@ -2043,7 +2047,7 @@ class SettingsPage(QWidget):
         nearest existing ancestor is a writable directory."""
         if not path:
             return True, ""
-        p = Path(path).expanduser()
+        p = Path(os.path.expanduser(path))
         # Reject relative paths. get_prefixes_root() expands ~ and env vars but
         # leaves a relative path relative, so it resolves against NAGO's CWD —
         # a terminal launch from ~ and a .desktop launch land on different
@@ -2075,6 +2079,10 @@ class SettingsPage(QWidget):
         # Validate the prefixes path up front. If it's bad, abort the whole save
         # before touching anything so a single bad field can't half-persist.
         prefix_path = self.prefix_path_input.text().strip()
+        # Store a stable path when a terminal-only variable supplies the root.
+        # A later desktop launch may not inherit that variable.
+        if prefix_path.startswith("$"):
+            prefix_path = os.path.expandvars(prefix_path)
         ok, err = self._validate_prefix_path(prefix_path)
         if not ok:
             NAGOMessageBox.warning(self, "Invalid Prefixes Location", err)
@@ -2130,7 +2138,13 @@ class SettingsPage(QWidget):
             "nwjs_path":        self._nwjs_path_for_save(),
             "optiscaler_manager": self._opti_mgr_combo.currentData() or "nago",
         }
-        self.config = merge_save_config(owned)
+        try:
+            self.config = merge_save_config(owned)
+        except (OSError, ValueError, TypeError) as exc:
+            _NAGOLog.session(f"[error] Settings save failed ({type(exc).__name__})")
+            NAGOMessageBox.warning(self, "Settings Not Saved",
+                                   "Could not save settings. Check disk space and permissions, then retry.")
+            return
         self._last_save_ok = True
         self.config_saved.emit(self.config)
 

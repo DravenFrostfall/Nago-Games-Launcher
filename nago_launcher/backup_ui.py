@@ -47,7 +47,11 @@ def run_job(fn, *args, on_done=None, on_failed=None, **kwargs) -> EngineJob:
     if on_failed:
         job.failed.connect(on_failed)
     job.finished.connect(lambda j=job: _JOBS.discard(j))
-    job.start()
+    def failed(message):
+        _JOBS.discard(job)
+        job.failed.emit(message)
+
+    job.start_or_fail(failed)
     return job
 
 

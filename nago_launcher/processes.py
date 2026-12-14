@@ -540,7 +540,7 @@ def _prefix_run_log_header(game_name: str, exe_path: str, pfx: str,
         f"  runner  : {umu_bin}",
     ]
     if raw_env:
-        lines.append(f"  env vars: {raw_env}")
+        lines.append("  env vars: configured")
     if share_paths:
         lines.append(f"  share   : {share_paths}  (outside $HOME, exposed to sandbox)")
     lines.append("=" * 64)

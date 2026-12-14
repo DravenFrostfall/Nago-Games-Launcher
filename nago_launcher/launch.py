@@ -18,7 +18,7 @@ from .common import (
     _human_size, ART_PATH, build_display, CFG_PATH, DB_PATH, NAGO_HOME,
     PREFIXES_PATH, VERSION, XDG_DATA,
 )
-from .logs import _NAGOLog
+from .logs import _NAGOLog, log_command, log_env
 from .gog import COMET_BIN, gog_tokens, spawn_comet, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from .theme import DEFAULT_ACCENT
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
@@ -199,10 +199,7 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
     _NAGOLog.launch("-" * 64)
     # Executable
     _NAGOLog.launch(f"Executable     {game.get('exe_path', '(none)')}")
-    if game.get('launch_args'):
-        _NAGOLog.launch(f"Launch args    {game['launch_args']}")
-    # Full command
-    _NAGOLog.launch(f"Full command    {' '.join(str(c) for c in cmd)}")
+    _NAGOLog.launch(f"Full command    {log_command(cmd)}")
     _NAGOLog.launch("-" * 64)
     # Proton / Wine
     if gt in ("proton", "gog") and proton_path:
@@ -319,7 +316,7 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
             _sw = list(hdr_switched if hdr_switched is not None else hdr_capable)
             _on = list(hdr_already_on or [])
             if _sw:
-                _NAGOLog.launch(f"HDR              on  (tool={hdr_tool}, switched={', '.join(_sw)})")
+                _NAGOLog.launch(f"HDR              requested (tool={hdr_tool}, targets={', '.join(_sw)})")
             else:
                 _NAGOLog.launch(f"HDR              on  (tool={hdr_tool}) — every monitor was "
                                 f"already in HDR, nothing to switch or restore")
@@ -332,15 +329,15 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
                                 "output comes from its Steam launch options")
     if game.get("pre_launch_cmd"):
         _NAGOLog.launch("-" * 64)
-        _NAGOLog.launch(f"Pre-launch cmd {game['pre_launch_cmd']}")
+        _NAGOLog.launch("Pre-launch cmd configured")
     if game.get("post_exit_cmd"):
-        _NAGOLog.launch(f"Post-exit cmd  {game['post_exit_cmd']}")
+        _NAGOLog.launch("Post-exit cmd  configured")
     # Env diff
     _NAGOLog.launch("-" * 64)
     if env_diff:
         _NAGOLog.launch("Env overrides  (NAGO-set, diff from system):")
         for k, v in sorted(env_diff.items()):
-            _NAGOLog.launch(f"  {k}={v}")
+            _NAGOLog.launch(f"  {log_env(k, v)}")
     else:
         _NAGOLog.launch("Env overrides  (none)")
     if _pre_notes or prep_secs is not None:
@@ -491,6 +488,11 @@ class _LaunchPrepWorker(_NAGOThread):
         }
         start = time.monotonic()
         pool = None
+
+        def warn(message):
+            prep["warnings"].append(message)
+            _NAGOLog.launch(f"[warn] {message}")
+
         try:
             # HDR launch state — computed once, used by the enable, the
             # restore and the launch log. hdr_monitor is NOT required: the
@@ -534,27 +536,31 @@ class _LaunchPrepWorker(_NAGOThread):
                     _NAGOLog.launch(f"[warn] parallel launch probes unavailable: {e}")
 
             _hdr_states: dict = {}
-            if _hdr_will_fire:
-                _use_ksd, _use_gdct = _hdr_tool_choice()
-                prep["hdr_tool_used"] = ("kscreen-doctor" if _use_ksd
-                                         else "gdctl" if _use_gdct else "")
-                if prep["hdr_tool_used"]:
-                    _hdr_states = _hdr_connector_states()
-                    prep["hdr_capable"] = list(_hdr_states)
-                    prep["hdr_already_on"] = [c for c, st in _hdr_states.items() if st.get("hdr")]
-                    prep["hdr_switched"] = [c for c, st in _hdr_states.items() if not st.get("hdr")]
+            try:
+                if _hdr_will_fire:
+                    _use_ksd, _use_gdct = _hdr_tool_choice()
+                    prep["hdr_tool_used"] = ("kscreen-doctor" if _use_ksd
+                                             else "gdctl" if _use_gdct else "")
+                    if prep["hdr_tool_used"]:
+                        _hdr_states = _hdr_connector_states()
+                        prep["hdr_capable"] = list(_hdr_states)
+                        prep["hdr_already_on"] = [c for c, st in _hdr_states.items() if st.get("hdr")]
+                        prep["hdr_switched"] = [c for c, st in _hdr_states.items() if not st.get("hdr")]
 
-            # Gamescope probes BEFORE the HDR switch: they read the same
-            # kscreen-doctor/gdctl output the HDR probe just cached (one
-            # display query per launch instead of two), and they never see
-            # the display mid-modeset. Excluded with AI upscaling — the two
-            # can't stack, and the Edit dialog keeps the gamescope tick saved
-            # while upscaling greys it out, so the DB can hold both flags.
-            if _gamescope_active:
-                prep["gamescope_res"] = _gamescope_resolution()
-                if probe_hdr:
-                    prep["gamescope_hdr_ok"] = (hdr_future.result() if hdr_future is not None
-                                                else _gamescope_supports_hdr())
+                # Gamescope probes BEFORE the HDR switch: they read the same
+                # kscreen-doctor/gdctl output the HDR probe just cached (one
+                # display query per launch instead of two), and they never see
+                # the display mid-modeset. Excluded with AI upscaling — the two
+                # can't stack, and the Edit dialog keeps the gamescope tick saved
+                # while upscaling greys it out, so the DB can hold both flags.
+                if _gamescope_active:
+                    prep["gamescope_res"] = _gamescope_resolution()
+                    if probe_hdr:
+                        prep["gamescope_hdr_ok"] = (hdr_future.result() if hdr_future is not None
+                                                    else _gamescope_supports_hdr())
+            except Exception as exc:
+                # A failed optional probe must not skip the user's hook.
+                warn(f"Display probe failed ({type(exc).__name__})")
             probes_done = time.monotonic()
 
             # HDR enable — its own subprocess BEFORE the user pre_cmd so
@@ -567,11 +573,13 @@ class _LaunchPrepWorker(_NAGOThread):
                 prep["hdr_post_cmd"] = _hdr_post_cmd
                 if _hdr_pre:
                     try:
-                        subprocess.run(_hdr_pre, shell=True, timeout=15)  # output → Terminal tab
+                        subprocess.run(_hdr_pre, shell=True, timeout=15, check=True)
+                    except subprocess.CalledProcessError as exc:
+                        warn(f"HDR enable exited with code {exc.returncode}")
                     except subprocess.TimeoutExpired:
-                        _NAGOLog.launch("[warn] HDR enable timed out (15s)")
-                    except Exception as e:
-                        _NAGOLog.launch(f"[warn] HDR enable failed: {e}")
+                        warn("HDR enable timed out (15s)")
+                    except OSError as exc:
+                        warn(f"HDR enable failed ({type(exc).__name__})")
                     finally:
                         # The display state just changed; nothing cached
                         # from before the switch may be reused.
@@ -581,14 +589,14 @@ class _LaunchPrepWorker(_NAGOThread):
             display_done = time.monotonic()
             if pre_cmd and not self.isInterruptionRequested():
                 try:
-                    subprocess.run(pre_cmd, shell=True, timeout=30,
+                    subprocess.run(pre_cmd, shell=True, timeout=30, check=True,
                                    stdin=subprocess.DEVNULL)  # output → Terminal tab
+                except subprocess.CalledProcessError as exc:
+                    warn(f"Pre-launch command exited with code {exc.returncode}")
                 except subprocess.TimeoutExpired:
-                    prep["warnings"].append("Pre-launch command timed out (30s)")
-                    _NAGOLog.launch(f"[warn] Pre-launch command timed out (30s): {pre_cmd}")
-                except Exception as e:
-                    prep["warnings"].append(f"Pre-launch command failed: {e}")
-                    _NAGOLog.launch(f"[error] Pre-launch command failed: {e}  cmd={pre_cmd}")
+                    warn("Pre-launch command timed out (30s)")
+                except OSError as exc:
+                    warn(f"Pre-launch command failed ({type(exc).__name__})")
 
             # comet — here, not in phase 2: spawn_comet refreshes a stale GOG
             # token over the network (up to 15s), which froze the whole UI
@@ -616,7 +624,8 @@ class _LaunchPrepWorker(_NAGOThread):
             # Fail-soft: launch proceeds with whatever prep got through —
             # including hdr_post_cmd if the enable already ran — rather than
             # dying in prep.
-            _NAGOLog.launch(f"[warn] launch prep failed: {e}")
+            prep["warnings"].append("Launch preparation incomplete. See Game Log.")
+            _NAGOLog.launch(f"[warn] launch prep failed: {type(e).__name__}")
         finally:
             if pool is not None:
                 pool.shutdown(wait=True)

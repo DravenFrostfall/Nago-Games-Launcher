@@ -1,7 +1,11 @@
 """SQLite database setup and access, config.json load/save, Steam playtime, categories, and stored icons."""
 
+from copy import deepcopy
 import io
 import json
+import os
+import tempfile
+import threading
 import sqlite3
 from pathlib import Path
 
@@ -490,16 +494,21 @@ def db_con():
     return con
 
 
+_config_lock = threading.RLock()
 _config_cache: dict | None = None                       # None = not yet loaded
 
 
 def load_config():
-    """Load config from disk. Result is cached — call save_config() to persist
-    changes, which also invalidates the cache so the next call re-reads."""
+    """Read the current profile, keeping cache initialization serialized with writes."""
+    with _config_lock:
+        return _load_config_locked()
+
+
+def _load_config_locked():
     from .theme import DEFAULT_ACCENT  # late import: theme imports this module
     global _config_cache
     if _config_cache is not None:
-        return dict(_config_cache)  # return a copy so callers can't mutate the cache
+        return deepcopy(_config_cache)  # return a copy so callers can't mutate the cache
     CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
     if CFG_PATH.exists():
         with open(CFG_PATH) as f:
@@ -510,31 +519,39 @@ def load_config():
             "umu_default_enabled": True, "global_env": "",
             "accent_color": DEFAULT_ACCENT, "card_width": 180,
         }
-    return dict(_config_cache)
+    return deepcopy(_config_cache)
 
 def save_config(cfg: dict):
-    """Persist config to disk and update the in-memory cache."""
+    """Replace the whole profile. Use merge_save_config for individual updates."""
+    with _config_lock:
+        _save_config_locked(cfg)
+
+
+def _save_config_locked(cfg: dict):
     global _config_cache
     CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(CFG_PATH, "w") as f:
-        json.dump(cfg, f, indent=2)
-    _config_cache = dict(cfg)  # update cache to match what was written
+    # Serialize before touching disk. Replace on the same filesystem so a
+    # failed write cannot truncate the last working profile.
+    payload = json.dumps(cfg, indent=2)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=CFG_PATH.parent, delete=False,
+                                         mode="w", encoding="utf-8") as f:
+            tmp = Path(f.name)
+            f.write(payload)
+        os.replace(tmp, CFG_PATH)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+    _config_cache = deepcopy(cfg)  # update cache to match what was written
 
 def merge_save_config(partial: dict) -> dict:
-    """Merge-save: overlay ONLY the given keys onto the freshest config and
-    persist. Returns the merged dict so callers can refresh their local copy.
-
-    Use this instead of save_config() whenever the caller holds a config
-    snapshot older than "right now" — i.e. any long-lived widget. Passing a
-    stale full dict to save_config() reverts every key another component
-    saved in the meantime (umu_version after an update, last_browse_dir from
-    file dialogs, winetricks_etag, dialog geometry, ...). Verified clobber,
-    fixed 12-07-2026. Callers pass exactly the keys they own — nothing else
-    on disk can be touched, so the bug class is dead rather than patched."""
-    cfg = load_config()
-    cfg.update(partial)
-    save_config(cfg)
-    return cfg
+    """Keep the entire read-modify-write operation atomic across NAGO threads."""
+    with _config_lock:
+        cfg = _load_config_locked()
+        cfg.update(partial)
+        _save_config_locked(cfg)
+        return cfg
 
 # ── Steam playtime helpers ─────────────────────────────────────────────────────
 def steam_playtime_for_appid(appid: str, api_key: str) -> int:

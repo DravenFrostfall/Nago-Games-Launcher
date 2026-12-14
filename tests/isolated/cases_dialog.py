@@ -1,11 +1,11 @@
 """Drive real Qt controls, save through LibraryPage and build a launch plan."""
 import json
 import shutil
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt6.QtWidgets import QDialog
 
-from nago_launcher import db, game_dialog, launch, launch_build
+from nago_launcher import db, game_dialog, launch, launch_build, main_window, settings_page
 from nago_launcher.game_dialog import GameDialog
 from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
@@ -188,15 +188,91 @@ class DialogTests(DesktopCase):
         d._save()
         self.assertEqual(d.result(), QDialog.DialogCode.Accepted)
         self.assertEqual(d.result_data["proton_path"], launch_build.UMU_DEFAULT_SENTINEL)
-        # Persist only the fields needed to reopen the new profile. MainWindow's
-        # artwork and install workflows are outside this test.
-        self.game_id = self.con.execute(
-            "INSERT INTO games(name,exe_path,game_type,proton_path) "
-            "VALUES (:name,:exe_path,:game_type,:proton_path)", d.result_data
-        ).lastrowid
-        self.con.commit()
+        self.add_dialog(d)
         self.edit(lambda dialog: self.assertEqual(
             dialog.proton_selector.selected_path(), launch_build.UMU_DEFAULT_SENTINEL))
         plan = self.plan()
         self.assertIn(str(exe), plan.cmd)
         self.assertNotIn("PROTONPATH", plan.env)
+
+    def add_dialog(self, dialog):
+        # Exercise the production INSERT, avoiding desktop integration and artwork.
+        host = Mock(config=self.config)
+        host.library_page = self.page
+        host.tools_page._all_games = []
+        host.tools_page._cards = {}
+        host.tools_page._game_cats = {}
+        self.replace(self.page, "_make_card")
+        with (patch.object(main_window, "GameDialog", return_value=dialog),
+              patch.object(dialog, "exec", return_value=dialog.result())):
+            main_window.MainWindow._add_game(host)
+        self.game_id = self.con.execute("SELECT MAX(id) FROM games").fetchone()[0]
+
+    def test_add_and_restart_preserves_frame_limit_and_env(self):
+        settings = settings_page.SettingsPage(self.config)
+        settings._add_env_row("GAME_MODE", "global")
+        settings._add_env_row("SAMPLE", "a=b")
+        settings._save()
+        self.config = db.load_config()
+        d = GameDialog(self.config)
+        d.type_combo.setCurrentIndex(d.type_combo.findData("proton"))
+        d._install_dir_input.setText(str(self.root))
+        exe = self.root / "Frame Test.exe"
+        exe.touch()
+        d.exe_input.setText(str(exe))
+        d.name_input.setPlainText("New")
+        d._mangohud_cb.setChecked(True)
+        d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(90))
+        d.env_vars_input.setText("GAME_MODE=local")
+        d._save()
+        self.add_dialog(d)
+        self.assertEqual(self.game_id, 2)
+        db._config_cache = None
+        self.config = db.load_config()
+        self.page = LibraryPage(self.config)
+        row = self.row()
+        self.assertEqual((row["fps_limit"], row["mangohud_enabled"]), (90, 1))
+        reopened = GameDialog(self.config, row)
+        self.assertTrue(reopened._mangohud_cb.isChecked())
+        self.assertEqual(reopened._fps_limit_combo.currentData(), 90)
+        p = self.plan()
+        self.assertEqual(p.env["GAME_MODE"], "local")
+        self.assertEqual(p.env["SAMPLE"], "a=b")
+        self.assertEqual(p.env["MANGOHUD"], "1")
+        self.assertIn("fps_limit=90", p.env["MANGOHUD_CONFIG"])
+
+    def test_cancel_add_and_edit(self):
+        original = self.row()
+        d = GameDialog(self.config)
+        d.name_input.setPlainText("Discard")
+        d.reject()
+        self.add_dialog(d)
+        self.assertEqual(self.game_id, 1)
+
+        def cancel(dialog):
+            dialog._no_fsync_cb.setChecked(True)
+            dialog.env_vars_input.setText("DISCARD=1")
+            dialog.reject()
+            return dialog.result()
+
+        with patch.object(GameDialog, "exec", cancel):
+            self.page._edit_game(original.copy())
+        self.assertEqual(self.row(), original)
+
+    def test_add_tool_keeps_shared_prefix_unowned(self):
+        shared = self.root / "shared"
+        shared.mkdir()
+        exe = self.root / "Utility.exe"
+        exe.touch()
+        d = GameDialog(self.config, as_tool=True)
+        d.type_combo.setCurrentIndex(d.type_combo.findData("proton"))
+        d.exe_input.setText(str(exe))
+        d.name_input.setPlainText("Utility")
+        d._prefix_combo.setCurrentIndex(d._add_or_select_custom_prefix(str(shared)))
+        d._save()
+        self.assertEqual(d.result(), QDialog.DialogCode.Accepted)
+        self.add_dialog(d)
+        row = self.row()
+        self.assertEqual(row["is_tool"], 1)
+        self.assertEqual(row["prefix_path"], str(shared))
+        self.assertEqual(row["prefix_owned"], 0)

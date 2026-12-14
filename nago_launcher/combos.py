@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
     QStylePainter, QVBoxLayout, QWidget,
 )
 
-from .db import load_config, save_config
+from .db import load_config, merge_save_config
 from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from .theme import _t
 from .icons import ph_icon
@@ -1442,13 +1442,8 @@ class ProtonComboBox(QWidget):
         # game exes/covers/installers were last browsed from, so sharing
         # the key would usually point this dialog somewhere unhelpful.
         #
-        # Reads/writes config.json directly (load_config()/save_config())
-        # rather than relying on self._config alone — self._config is only
-        # ever flushed to disk when Settings' Save button runs, so a plain
-        # in-place mutation here would survive for the rest of the running
-        # process but be lost on the next launch. Same fix pattern already
-        # used correctly by the cover-image picker's browse button.
-        #
+        # Only persist the folder. Install workers can update config while
+        # the file picker is open.
         # getOpenFileName, not getExistingDirectory — every other Browse
         # button in the app (exe, GOG exe, cover, Run in Prefix) uses the
         # file picker and all confirmed to remember their folder correctly
@@ -1466,13 +1461,13 @@ class ProtonComboBox(QWidget):
         )
         if not path:
             return ""
-        cfg["last_proton_browse_dir"] = str(Path(path).parent)
-        save_config(cfg)
+        folder = str(Path(path).parent)
+        merge_save_config({"last_proton_browse_dir": folder})
         if self._config is not None:
             # Keep the live in-memory copy in sync too, so anything else in
             # this same session reading self._config sees the fresh value
             # without needing its own disk round-trip.
-            self._config["last_proton_browse_dir"] = cfg["last_proton_browse_dir"]
+            self._config["last_proton_browse_dir"] = folder
         return path
 
     def _refresh_installs(self):

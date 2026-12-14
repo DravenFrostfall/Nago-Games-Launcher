@@ -230,8 +230,13 @@ class _Session:
         _SESSIONS.mkdir(parents=True, exist_ok=True)
         _sweep_sessions()
         self.dir = Path(tempfile.mkdtemp(prefix="op-", dir=str(_SESSIONS)))
-        os.symlink(_MANIFEST, self.dir / "manifest.yaml")
-        self.rewrite()
+        try:
+            os.symlink(_MANIFEST, self.dir / "manifest.yaml")
+            self.rewrite()
+        except Exception:
+            # Context managers receive no __exit__ if __enter__ raises.
+            shutil.rmtree(self.dir, ignore_errors=True)
+            raise
         return self
 
     def rewrite(self, redirects: list | None = None, titles=None):

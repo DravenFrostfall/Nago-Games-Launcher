@@ -1,6 +1,6 @@
 # NAGO master plan
 
-**Phase 1 is in progress. Next up is the exception handling audit.**
+**Phase 1 is in progress. Real hardware verification remains open.**
 
 Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop integration, visual identity and existing features. Improve reliability first, then make the code easier to change and measure performance before optimizing it.
 
@@ -14,6 +14,9 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | --- | --- |
 | [2807561](https://github.com/DravenFrostfall/Nago-Games-Launcher/commit/2807561) | Library ordering, search and toolbar fixes, faster launch preparation and seven launch tests. This was the assessment baseline. |
 | [75e94e8](https://github.com/DravenFrostfall/Nago-Games-Launcher/commit/75e94e8) | Fixed the HDR and Wayland interaction, addressed eight [data-loss findings](docs/data-loss-audit.md) and expanded coverage to 49 tests. Passed at 100% and 150% Qt scale. Hardware checks remain open. |
+| 14 Dec 2026 | Completed the [exception handling audit](docs/exception-handling-audit.md). Added 16 failure tests. All 65 tests passed at 100% and 150% Qt scale. Real runner and display checks remain open. |
+| 14 Dec 2026 | Completed the [settings persistence audit](docs/settings-persistence-audit.md). Added nine tests and exercised the production Add Game insert. All 74 tests passed at 100% and 150% Qt scale. |
+| 14 Dec 2026 | Established [repeatable benchmarks](benchmarks/README.md) and a [40-start baseline](docs/performance-baseline.md). Warm rebuilds reached 1.94 s at 500 games. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 
@@ -24,12 +27,12 @@ Update the checkboxes and add a dated or linked checkpoint when a milestone land
 - [x] Expand automated coverage for interacting settings, launch plans, storage and library behavior.
 - [x] Audit deletion, backup, restore, prefix management and database integrity. Implement safeguards and failure tests.
 - [x] Investigate the save restoration TODOs. Remap known prefix paths on re-add, separate backups by game key and protect ambiguous legacy copies.
-- [ ] **Audit exception handling.** Start with failed launches and workers that can leave the UI stuck. Trace each failure through cleanup, logging and the next retry.
-- [ ] **Audit settings persistence.** Exercise Add, Edit, Save, Cancel, Revert, reopen and restart. Compare widget state, stored values and the actual launch command and environment. Include missing dependencies, disabled controls and background configuration updates.
-- [ ] **Establish repeatable benchmarks.** Record cold and warm runs for startup, library rebuilds, opening dialogs and launch preparation. Track hardware, software versions, library size, artwork, memory, median and variability.
+- [x] **Audit exception handling.** Start with failed launches and workers that can leave the UI stuck. Trace each failure through cleanup, logging and the next retry.
+- [x] **Audit settings persistence.** Exercise Add, Edit, Save, Cancel, Revert, reopen and restart. Compare widget state, stored values and the actual launch command and environment. Include missing dependencies, disabled controls and background configuration updates.
+- [x] **Establish repeatable benchmarks.** Record cold and warm runs for startup, library rebuilds, opening dialogs and launch preparation. Track hardware, software versions, library size, artwork, memory, median and variability.
 - [ ] Verify real Wine and Proton launches, HDR restoration, Steam detection, post-exit backup ordering, forced termination, scaling and upscaling. Restore into a disposable prefix and verify the save in game. Check Trash on a second drive.
 
-#### Next audit checklist
+#### Exception handling checklist
 
 1. Inventory broad catches. Distinguish expected Qt teardown and optional probes from failures that lose work or hide a broken feature.
 2. Follow database, filesystem and subprocess errors through to user feedback. Check for false success messages.
@@ -141,6 +144,8 @@ The largest GameDialog methods were `_build` (1,795 lines), `_build_edit_v2` (72
 Dependency overhead was low, feature complexity low to moderate, and internal duplication moderate to high. The best cleanup opportunities were redundant layouts, repeated helpers, scattered compatibility rules and overlapping database access.
 
 ## Performance baseline
+
+See the [repeatable measurements](docs/performance-baseline.md) for current results. The historical figures below are retained for context.
 
 These were individual measurements from a cloud environment using offscreen Qt and a fresh profile. Stage durations and cumulative milestones overlap. Do not sum them.
 

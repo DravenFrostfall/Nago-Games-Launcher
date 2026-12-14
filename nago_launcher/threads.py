@@ -89,21 +89,27 @@ class _NAGOThread(QThread):
         about how workers do their work, and cannot itself crash (it only
         adds/removes from a set at start and finish). It is the global fix the
         per-site teardowns were only approximating."""
+        _NAGOThread._running.add(self)
         try:
-            _NAGOThread._running.add(self)
-            # Remove from the registry once the thread genuinely finishes.
-            # Connect via a bound helper, not deleteLater, so the reference is
-            # released exactly when the thread is done — not before.
             self.finished.connect(self._unregister)
+            super().start(*args, **kwargs)
         except Exception:
-            pass
-        super().start(*args, **kwargs)
+            self._unregister()
+            raise
 
     def _unregister(self):
+        _NAGOThread._running.discard(self)
+
+    def start_or_fail(self, on_failed):
+        """Route synchronous start failures through the owner's normal recovery."""
         try:
-            _NAGOThread._running.discard(self)
-        except Exception:
-            pass
+            self.start()
+        except (RuntimeError, OSError) as exc:
+            _NAGOLog.session(f"[error] Cannot start {self._cls()}: {exc}")
+            on_failed(f"Could not start background work ({type(exc).__name__}). Try again.")
+            self.deleteLater()
+            return False
+        return True
 
     def stop_safely(self, grace_ms: int = 1500):
         """Disconnect, ask to quit, wait briefly; if still running, park so it
@@ -144,10 +150,12 @@ class _NAGOThread(QThread):
             pass
         try:
             if not self.isRunning():
+                self._unregister()
                 self.deleteLater()
                 return
             self.quit()
             if self.wait(grace_ms):
+                self._unregister()
                 self.deleteLater()
                 return
             try:

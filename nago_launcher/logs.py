@@ -3,6 +3,7 @@
 import collections
 import datetime
 import sys
+import re
 
 from PyQt6.QtCore import pyqtSignal, QObject
 
@@ -12,6 +13,30 @@ from .common import _fmt_stamp
 # ── NAGO Logger ────────────────────────────────────────────────────────────────
 # Global in-memory log store. Two sections: session (startup) and last launch.
 # Written once at startup for session info, overwritten on every game launch.
+
+_SENSITIVE = re.compile(r"token|password|passwd|secret|api[_-]?key|credential|cookie|authorization|private[_-]?key", re.I)
+
+
+def log_env(key, value):
+    """Mask common credential names in diagnostics only."""
+    return f"{key}={'[redacted]' if _SENSITIVE.search(key) else value}"
+
+
+def log_command(cmd):
+    parts = []
+    hide_next = False
+    for arg in map(str, cmd):
+        key, sep, _ = arg.partition("=")
+        if hide_next:
+            parts.append("[redacted]")
+            hide_next = False
+        elif (sep or key.startswith("-")) and _SENSITIVE.search(key):
+            parts.append(key + "=[redacted]" if sep else key)
+            hide_next = not sep
+        else:
+            parts.append(arg)
+    return " ".join(parts)
+
 
 class _NAGOLog:
     """Singleton in-memory log store shared across the app."""

@@ -1,5 +1,7 @@
 """LibraryPage: the main library view, game launching and management."""
 
+from contextlib import closing
+import sqlite3
 import json
 import os
 import re
@@ -22,7 +24,7 @@ from .common import (
     _fmt_stamp_short, _pil_image, _util, _utils, ART_PATH,
     NAGO_HOME, UTIL_NOUN,
 )
-from .logs import _NAGOLog
+from .logs import _NAGOLog, log_command, log_env
 from .db import (
     _save_icon_bytes, db_con, db_get_categories, db_get_game_categories,
     db_set_game_categories, load_config, merge_save_config,
@@ -155,6 +157,7 @@ class LibraryPage(QWidget):
         # Games whose launch prep (phase 1) is in flight — blocks double-launch
         # between the Play click and the actual Popen in phase 2.
         self._launching_games: set = set()
+        self._poll_errors = set()
         # Maps game_id -> _LaunchPrepWorker while phase-1 prep runs.
         self._launch_prep_workers: dict[int, object] = {}
         # Play-click time per gid, for the 'NAGO prep' line in the launch log.
@@ -696,41 +699,51 @@ class LibraryPage(QWidget):
         # cancelling the NW.js question, only after HDR had already been
         # switched on — and several of those returns left it on.
         clicked = time.monotonic()
-        _pre_notes = self._preflight_launch(game)
-        if _pre_notes is None:
-            return
-        self._launching_games.add(gid)
-        self._launch_clicked[gid] = clicked
-        self._set_card_running(gid, False, launching=True)
-        self.status_message.emit(f"Launching {game['name']}…")
-        # Start this launch's record now, so lines the prep worker logs (HDR
-        # timeouts, pre-launch command failures, gamescope probe fallbacks)
-        # survive into it as 'Pre-launch notes'. Phase 2 used to clear here
-        # and silently dropped them.
-        _NAGOLog.clear_launch()
-        for _ln in _pre_notes:
-            _NAGOLog.launch(_ln)
-        # Claim the monitor before prep can switch it: while this launch is
-        # in prep, another HDR game exiting must not restore SDR underneath
-        # it. Same condition prep uses for _hdr_will_fire. The real restore
-        # command is merged in by phase 2.
-        if game.get("hdr_enabled") and not game.get("upscale_enabled"):
-            self._hdr_games.setdefault(gid, "")
-        worker = _LaunchPrepWorker(game, config=dict(self.config), parent=self)
-        worker.ready.connect(self._launch_game_phase2)
-        # Second, independent net under phase 2's finally.
-        #
-        # Phase 2 only runs if `ready` is delivered. Any path where it isn't
-        # (an exception in run() outside its try blocks, or teardown between
-        # `ready` being queued and delivered) would leak the gid in
-        # _launching_games — every later Play hits the guard above and does
-        # nothing until restart — and leak the HDR claim made above, leaving
-        # the monitor in HDR. `finished` fires however the thread ended; see
-        # _on_prep_finished for how it tells "phase 2 never ran" apart.
-        worker.finished.connect(lambda g=gid, w=worker: self._on_prep_finished(g, w))
-        worker.finished.connect(worker.deleteLater)
-        self._launch_prep_workers[gid] = worker
-        worker.start()
+        try:
+            _pre_notes = self._preflight_launch(game)
+            if _pre_notes is None:
+                return
+            self._launching_games.add(gid)
+            self._launch_clicked[gid] = clicked
+            self._set_card_running(gid, False, launching=True)
+            self.status_message.emit(f"Launching {game['name']}…")
+            # Start this launch's record now, so lines the prep worker logs (HDR
+            # timeouts, pre-launch command failures, gamescope probe fallbacks)
+            # survive into it as 'Pre-launch notes'. Phase 2 used to clear here
+            # and silently dropped them.
+            _NAGOLog.clear_launch()
+            for _ln in _pre_notes:
+                _NAGOLog.launch(_ln)
+            # Claim the monitor before prep can switch it: while this launch is
+            # in prep, another HDR game exiting must not restore SDR underneath
+            # it. Same condition prep uses for _hdr_will_fire. The real restore
+            # command is merged in by phase 2.
+            if game.get("hdr_enabled") and not game.get("upscale_enabled"):
+                self._hdr_games.setdefault(gid, "")
+            worker = _LaunchPrepWorker(game, config=dict(self.config), parent=self)
+            worker.ready.connect(self._launch_game_phase2)
+            # Second, independent net under phase 2's finally.
+            #
+            # Phase 2 only runs if `ready` is delivered. Any path where it isn't
+            # (an exception in run() outside its try blocks, or teardown between
+            # `ready` being queued and delivered) would leak the gid in
+            # _launching_games — every later Play hits the guard above and does
+            # nothing until restart — and leak the HDR claim made above, leaving
+            # the monitor in HDR. `finished` fires however the thread ended; see
+            # _on_prep_finished for how it tells "phase 2 never ran" apart.
+            worker.finished.connect(lambda g=gid, w=worker: self._on_prep_finished(g, w))
+            worker.finished.connect(worker.deleteLater)
+            self._launch_prep_workers[gid] = worker
+            worker.start()
+        except Exception as exc:
+            failed_worker = self._launch_prep_workers.pop(gid, None)
+            if failed_worker is not None:
+                failed_worker.deleteLater()
+            self._launching_games.discard(gid)
+            self._launch_clicked.pop(gid, None)
+            self._set_card_running(gid, False)
+            self._abort_launch(gid, None)
+            self._report_launch_error(game, exc, None)
 
     def _on_prep_finished(self, gid: int, worker) -> None:
         """Safety net for a prep worker whose `ready` never reached phase 2.
@@ -990,7 +1003,7 @@ class LibraryPage(QWidget):
         spawned = False
         try:
             for _w in prep.get("warnings", []):
-                self.status_message.emit(_w)
+                self.status_warning.emit(_w)
             # Fold this launch's restore command into the claim made at the
             # Play click. Merged, not assigned: another HDR game that exited
             # during prep may have handed its restore to this claim.
@@ -1036,8 +1049,15 @@ class LibraryPage(QWidget):
             # From here the game is running: a failure is logged, never shown
             # as a launch error. The upscaler starts only now — a window
             # search for a game that never started would run 90 s for nothing.
-            self._ensure_poll_running()
-            self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
+            try:
+                self._ensure_poll_running()
+            except RuntimeError as exc:
+                _NAGOLog.session(f"[warn] game {gid} exit timer failed, retrying: {exc}")
+                QTimer.singleShot(1000, self._ensure_poll_running)
+            if prep.get("warnings"):
+                self.status_warning.emit(f"Launched {game['name']} — {prep['warnings'][-1]}")
+            else:
+                self.status_message.emit(f"Launched: {game['name']}  (log: {log_path.name})")
             timings = {"preflight + prep": phase2 - clicked, "plan": built - phase2,
                        "logging + spawn": spawn_time - built}
             detail = " · ".join(f"{k} {v * 1000:.1f} ms" for k, v in timings.items())
@@ -1055,7 +1075,11 @@ class LibraryPage(QWidget):
                 except Exception as _e:
                     _NAGOLog.launch(f"[warn] after start: {_e}")
         except Exception as e:
-            self._report_launch_error(game, e, log_path)
+            if spawned:
+                _NAGOLog.session(f"[warn] game {gid} started but monitoring failed: {e}")
+                self.status_warning.emit("Game started. Check the session log for monitoring errors.")
+            else:
+                self._report_launch_error(game, e, log_path)
         finally:
             # Every exit path: the game is now either tracked or not launching.
             self._launching_games.discard(gid)
@@ -1084,12 +1108,12 @@ class LibraryPage(QWidget):
         self._rotate_log(log_path, keep=3)
         with open(log_path, "w") as log_file:
             log_file.write(f"=== NAGO launch: {plan.game['name']} ===\n")
-            log_file.write(f"CMD : {' '.join(str(a) for a in plan.cmd)}\n")
+            log_file.write(f"CMD : {log_command(plan.cmd)}\n")
             log_file.write(f"CWD : {plan.cwd}\n")
             log_file.write("ENV (overrides / additions vs system environment):\n")
             for k, v in sorted(plan.env.items()):
                 if os.environ.get(k) != v:
-                    log_file.write(f"  {k}={v}\n")
+                    log_file.write(f"  {log_env(k, v)}\n")
             log_file.write("=" * 40 + "\n\n")
             log_file.flush()
             # The child gets its own copy of the handle; ours closes here.
@@ -1114,7 +1138,6 @@ class LibraryPage(QWidget):
             self._session_starts[gid] = now
             return
         self._running_games[gid] = (proc, post_cmd, bool(game.get("auto_backup")))
-        self._dx_arm(game, proc.pid)
         # Leftover Windows services (Proton/GOG prefixes only). Opt out with
         # NAGO_KEEP_SERVICES=1 in the entry's or the global env.
         if (plan.gtype in ("proton", "gog") and plan.pfx
@@ -1126,7 +1149,11 @@ class LibraryPage(QWidget):
             self._tool_dpi_restore[gid] = (plan.reg_bin, plan.env, plan.win_exe_path,
                                            plan.pfx, plan.dpi_gen)
         self._session_starts[gid] = now
-        self._set_card_running(gid, True)
+        try:
+            self._set_card_running(gid, True)
+            self._dx_arm(game, proc.pid)
+        except Exception as e:
+            _NAGOLog.session(f"[warn] game {gid} started but card or graphics scan failed: {e}")
 
     def _abort_launch(self, gid: int, plan) -> None:
         """Undo a launch that ended before its game was running: the display
@@ -1142,14 +1169,17 @@ class LibraryPage(QWidget):
             _NAGOLog.launch(f"[error] HDR restore after abort failed: {_e}")
         try:
             self._stop_comet(gid, urgent=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            _NAGOLog.session(f"[warn] game {gid} Comet cleanup failed: {exc}")
         if plan is not None and plan.tool_dpi_wrapped and plan.dpi_gen is not None:
-            threading.Thread(target=_restore_tool_dpi,
-                             args=(plan.reg_bin, plan.env, plan.win_exe_path,
-                                   plan.pfx, plan.dpi_gen),
-                             daemon=True).start()
-            _NAGOLog.launch("tool DPI       launch aborted — putting it back")
+            try:
+                threading.Thread(target=_restore_tool_dpi,
+                                 args=(plan.reg_bin, plan.env, plan.win_exe_path,
+                                       plan.pfx, plan.dpi_gen),
+                                 daemon=True).start()
+                _NAGOLog.launch("tool DPI       launch aborted — putting it back")
+            except (RuntimeError, OSError) as exc:
+                _NAGOLog.session(f"[warn] game {gid} could not start DPI restore after abort: {exc}")
 
     def _set_card_running(self, gid: int, on: bool, *, launching: bool = False) -> None:
         card = self._cards.get(gid)
@@ -1270,10 +1300,13 @@ class LibraryPage(QWidget):
             try:
                 with open(log_path, "a") as f:
                     f.write("\n[NAGO] Launch error: " + str(e) + "\n" + tb)
-            except Exception:
-                pass
+            except OSError as exc:
+                _NAGOLog.session(f"[warn] Could not append launch error to log: {exc}")
         exe = (game.get("exe_path") or "") if isinstance(game, dict) else ""
-        if isinstance(e, FileNotFoundError):
+        failed_path = getattr(e, "filename", None)
+        if failed_path and str(failed_path) != exe and isinstance(e, (FileNotFoundError, PermissionError)):
+            msg = f"{e.strerror or 'Cannot access launch path'}: {failed_path}"
+        elif isinstance(e, FileNotFoundError):
             noun = UTIL_NOUN if (isinstance(game, dict) and game.get("is_tool")) else "Game"
             msg = (f"{noun} executable not found:\n{exe}\n\nCheck the path in Edit." if exe
                    else f"{noun} executable not found. Check the path in Edit.")
@@ -1389,14 +1422,12 @@ class LibraryPage(QWidget):
                 # Write the SAME fields a manual-click backup writes, so the card's
                 # "Manual (raw copy)" line and restore routing stay consistent.
                 try:
-                    con2 = db_con()
-                    con2.execute(
-                        "UPDATE games SET last_backup=?, backup_summary=?, "
-                        "backup_location=? WHERE id=?",
-                        (stamp, summary, "manual", gid),
-                    )
-                    con2.commit()
-                    con2.close()
+                    with closing(db_con()) as con2, con2:
+                        con2.execute(
+                            "UPDATE games SET last_backup=?, backup_summary=?, "
+                            "backup_location=? WHERE id=?",
+                            (stamp, summary, "manual", gid),
+                        )
                 except Exception as e:
                     _NAGOLog.session(
                         f"[auto-backup] manual DB write failed for game {gid}: {e}"
@@ -1416,8 +1447,8 @@ class LibraryPage(QWidget):
             mbk.done.connect(_on_manual_done)
             mbk.failed.connect(_on_manual_failed)
             mbk.finished.connect(mbk.deleteLater)
-            mbk.start()
             self._auto_bk_workers.setdefault(gid, []).append(mbk)
+            mbk.start_or_fail(_on_manual_failed)
             return True
 
         # Per-game "Use Ludusavi" off → raw-copy the stored manual paths instead
@@ -1449,6 +1480,9 @@ class LibraryPage(QWidget):
             return
 
         def _on_done(summary: dict) -> None:
+            if summary.get("anyFailed"):
+                _on_failed("Ludusavi reported incomplete saves")
+                return
             n = int(summary.get("fileCount", 0) or 0)
             if n < 1:
                 # Ran clean, copied nothing: no save yet, or the saves moved.
@@ -1460,21 +1494,17 @@ class LibraryPage(QWidget):
             import datetime as _dt
             mb = summary.get("totalBytes", 0) / (1024 * 1024)
             try:
-                con2 = db_con()
-                con2.execute(
-                    "UPDATE games SET last_auto_backup=?, auto_backup_summary=? WHERE id=?",
-                    (_fmt_stamp_short(_dt.datetime.now()), f"{n} file(s) ({mb:.1f} MB)", gid),
-                )
-                con2.commit()
-                con2.close()
+                with closing(db_con()) as con2, con2:
+                    con2.execute(
+                        "UPDATE games SET last_auto_backup=?, auto_backup_summary=? WHERE id=?",
+                        (_fmt_stamp_short(_dt.datetime.now()), f"{n} file(s) ({mb:.1f} MB)", gid),
+                    )
             except Exception as e:
                 _NAGOLog.session(f"[auto-backup] DB write failed for game {gid}: {e}")
             _set_pill("success")
             _NAGOLog.session(
                 f"[auto-backup] success  game {gid} '{game.get('name','')}'  "
                 f"title='{title}'  files={n}  size={mb:.2f} MB  path='{summary.get('root')}'"
-                + ("  (ludusavi reported some files FAILED)"
-                   if summary.get("anyFailed") else "")
             )
 
         def _on_failed(msg: str) -> None:
@@ -1929,12 +1959,18 @@ class LibraryPage(QWidget):
             exited = []
             for gid, (proc, post_cmd, do_auto_bk) in self._running_games.items():
                 try:
-                    if proc.poll() is not None:
-                        # Capture returncode here while proc is still in hand —
-                        # gid is popped below, so re-fetching it later is too late.
-                        exited.append((gid, post_cmd, do_auto_bk, proc.returncode))
-                except Exception:
-                    exited.append((gid, post_cmd, do_auto_bk, None))
+                    code = proc.poll()
+                except Exception as exc:
+                    # An unknown state is not a confirmed exit. Never start a
+                    # backup or restore the display under a possibly live game.
+                    if gid not in self._poll_errors:
+                        self._poll_errors.add(gid)
+                        _NAGOLog.session(f"[warn] game {gid} poll failed, retrying: {exc}")
+                        self.status_warning.emit("Could not check game status. Retrying…")
+                    continue
+                self._poll_errors.discard(gid)
+                if code is not None:
+                    exited.append((gid, post_cmd, do_auto_bk, code))
             for gid, post_cmd, do_auto_bk, _exit_code in exited:
                 self._running_games.pop(gid, None)
                 self._finish_game(gid, post_cmd, do_auto_bk, _exit_code)
@@ -2183,10 +2219,10 @@ class LibraryPage(QWidget):
     def _run_post_exit(self, post_cmd: str) -> None:
         try:
             subprocess.Popen(post_cmd, shell=True, stdin=subprocess.DEVNULL)  # output → Terminal tab
-            _NAGOLog.launch(f"Post-exit cmd  started: {post_cmd}")
+            _NAGOLog.launch("Post-exit cmd  started")
         except Exception as e:
             self.status_message.emit(f"Post-exit command failed: {e}")
-            _NAGOLog.launch(f"[error] Post-exit command failed: {e}  cmd={post_cmd}")
+            _NAGOLog.launch(f"[error] Post-exit command failed: {type(e).__name__}")
 
     def _log_resolved_proton(self, gid: int) -> None:
         """Thread: log the Proton build umu actually ran, read back from the
@@ -2306,21 +2342,13 @@ class LibraryPage(QWidget):
             self.status_message.emit(f"Couldn't open log: {e}")
 
     def _edit_game(self, game: dict):
-        # Always re-read cover_path from DB so the dialog shows the current cover
-        con = db_con()
-        row = con.execute("SELECT cover_path, hero_path, banner_zoom, banner_pos, banner_pos_x, "
-                          "dx_seen, dx_key, dx_last FROM games WHERE id=?", (game["id"],)).fetchone()
-        con.close()
-        if row:
-            game["dx_seen"], game["dx_key"], game["dx_last"] = row[5] or "", row[6] or "", row[7] or ""
-            game["cover_path"]  = row[0] or ""
-            game["hero_path"]   = row[1] or ""
-            game["banner_zoom"] = row[2] if row[2] is not None else 1.0
-            game["banner_pos"]  = row[3] if row[3] is not None else 50.0
-            game["banner_pos_x"] = row[4] if row[4] is not None else 50.0
-        # Save-backup fields change behind the card's back (the Save backups
-        # tab writes them directly, History restore sets backup_key).
-        fresh = self._entry_row(game["id"]) or {}
+        fresh = self._entry_row(game["id"])
+        if not fresh:
+            NAGOMessageBox.warning(self, "Edit Game", "Could not read the library entry. Please retry.")
+            return
+        for key in ("dx_seen", "dx_key", "dx_last", "cover_path", "hero_path",
+                    "banner_zoom", "banner_pos", "banner_pos_x", "prefix_owned", "prefix_path"):
+            game[key] = fresh[key]
         for k in ("backup_key", "ludusavi_title", "ludusavi_confirmed", "use_ludusavi",
                   "custom_save_paths", "auto_backup", "last_backup", "backup_summary",
                   "backup_location", "last_auto_backup", "auto_backup_summary"):
@@ -2335,102 +2363,66 @@ class LibraryPage(QWidget):
             # the is_tool=0 filter, so a full rebuild does both.
             _was_tool = bool(game.get("is_tool"))
             _now_tool = bool(d.get("is_tool"))
-            con = db_con()
-            con.execute("""
-                UPDATE games SET name=?, exe_path=?, game_type=?, proton_path=?,
-                                 umu_enabled=?, umu_gameid=?, umu_store=?,
-                                 launch_args=?, env_vars=?, vn_jp_locale=?,
-                                 use_wined3d=?, use_wow64=?, use_wayland=?,
-                                 no_esync=?, no_fsync=?, no_ntsync=?,
-                                 legacy_mediaconv=?, video_decode_mode=?,
-                                 pre_launch_cmd=?, post_exit_cmd=?,
-                                 auto_backup=?, use_ludusavi=?,
-                                 gamescope_enabled=?,
-                                 upscale_enabled=?, upscale_model=?, upscale_crop=?,
-                                 hdr_enabled=?, hdr_monitor=?, gog_id=?,
-                                 fsr4_upgrade=?, optiscaler_dll=?, fsr4_indicator=?,
-                                 mangohud_enabled=?, fps_limit=?, rating=?, store_url=?,
-                                 install_dir=?,
-                                 is_tool=?, tool_dpi=?, use_comet=?,
-                                 steam_opts=?, use_nwjs=?
-                WHERE id=?
-            """, (d["name"], d["exe_path"], d["game_type"], d["proton_path"],
-                  d["umu_enabled"], d["umu_gameid"], d["umu_store"],
-                  d["launch_args"], d["env_vars"], d.get("vn_jp_locale", 0),
-                  d.get("use_wined3d", 0), d.get("use_wow64", 0), d.get("use_wayland", 0),
-                  d.get("no_esync", 0), d.get("no_fsync", 0), d.get("no_ntsync", 0),
-                  d.get("legacy_mediaconv", 0), d.get("video_decode_mode", "default"),
-                  d["pre_launch_cmd"], d["post_exit_cmd"],
-                  d.get("auto_backup", 0),
-                  d.get("use_ludusavi", 1),
-                  d.get("gamescope_enabled", 0),
-                  d.get("upscale_enabled", 0), d.get("upscale_model", "fast"),
-                  d.get("upscale_crop", ""),
-                  d.get("hdr_enabled", 0), d.get("hdr_monitor", ""), d.get("gog_id", ""),
-                  d.get("fsr4_upgrade", ""), d.get("optiscaler_dll", ""), d.get("fsr4_indicator", 0),
-                  d.get("mangohud_enabled", 0), d.get("fps_limit", 0), d.get("rating", 0), d.get("store_url", ""),
-                  d.get("install_dir", ""),
-                  d.get("is_tool", 0), d.get("tool_dpi", 0), d.get("use_comet", 0),
-                  d.get("steam_opts", ""), d.get("use_nwjs", 0),
-                  game["id"]))
-            con.execute("UPDATE games SET legacy_dx=? WHERE id=?",
-                        (d.get("legacy_dx", 0), game["id"]))
-            con.commit()
-            con.close()
-            # Wine Prefix dropdown (Edit Tool only). Two cases:
-            #   - an explicit choice (existing row or Browse for Prefix) →
-            #     pin it directly, prefix_owned=0. Repointing is a silent
-            #     detach — nothing on disk is touched, matches Edit's other
-            #     "just overwrite the pointer" fields.
-            #   - dropdown back on "New Prefix" AND this tool previously
-            #     referenced something else (prefix_owned was 0) → the user
-            #     is reversing a share; give it back a fresh canonical prefix
-            #     of its own. If it was already owned (never shared), this
-            #     is a no-op — don't touch a perfectly good existing pin.
-            if d.get("is_tool"):
-                _prefix_choice = (d.get("_prefix_dropdown_choice") or "").strip()
-                if _prefix_choice:
-                    try:
-                        _pcon = db_con()
-                        _pcon.execute(
-                            "UPDATE games SET prefix_path=?, prefix_owned=0 WHERE id=?",
-                            (_prefix_choice, game["id"]))
-                        _pcon.commit()
-                        _pcon.close()
-                        _NAGOLog.session(
-                            f"[edit-game] tool '{d['name']}' now shares prefix: {_prefix_choice}")
-                    except Exception as _pe:
-                        _NAGOLog.session(f"[warn] _edit_game: failed to pin shared prefix_path: {_pe}")
-                else:
-                    _prev_owned = (bool(int(game.get("prefix_owned", 1) or 0))
-                                   if game.get("prefix_owned") is not None else True)
-                    if not _prev_owned:
-                        try:
-                            _fresh_pfx = str(derive_prefix_path(d["name"], game["id"]))
-                            _pcon = db_con()
-                            _pcon.execute(
-                                "UPDATE games SET prefix_path=?, prefix_owned=1 WHERE id=?",
-                                (_fresh_pfx, game["id"]))
-                            _pcon.commit()
-                            _pcon.close()
-                            _NAGOLog.session(
-                                f"[edit-game] tool '{d['name']}' reverted to its own prefix: {_fresh_pfx}")
-                        except Exception as _pe:
-                            _NAGOLog.session(f"[warn] _edit_game: failed to revert to owned prefix: {_pe}")
-            # Manually edited playtime — separate targeted write, only when
-            # the dialog staged one (key absent otherwise, see result_data).
-            if "playtime_minutes" in d:
-                _ptcon = db_con()
-                try:
-                    _ptcon.execute("UPDATE games SET playtime_minutes=? WHERE id=?",
-                                   (int(d["playtime_minutes"]), game["id"]))
-                    _ptcon.commit()
-                finally:
-                    _ptcon.close()
-                _NAGOLog.session(
-                    f'[edit-game] "{d["name"]}" playtime manually set to '
-                    f'{int(d["playtime_minutes"])} min'
-                )
+            # Keep the runner, tool prefix and edited playtime in one transaction.
+            try:
+                with closing(db_con()) as con, con:
+                    updated = con.execute("""
+                        UPDATE games SET name=?, exe_path=?, game_type=?, proton_path=?,
+                                         umu_enabled=?, umu_gameid=?, umu_store=?,
+                                         launch_args=?, env_vars=?, vn_jp_locale=?,
+                                         use_wined3d=?, use_wow64=?, use_wayland=?,
+                                         no_esync=?, no_fsync=?, no_ntsync=?,
+                                         legacy_mediaconv=?, video_decode_mode=?,
+                                         pre_launch_cmd=?, post_exit_cmd=?,
+                                         auto_backup=?, use_ludusavi=?,
+                                         gamescope_enabled=?,
+                                         upscale_enabled=?, upscale_model=?, upscale_crop=?,
+                                         hdr_enabled=?, hdr_monitor=?, gog_id=?,
+                                         fsr4_upgrade=?, optiscaler_dll=?, fsr4_indicator=?,
+                                         mangohud_enabled=?, fps_limit=?, rating=?, store_url=?,
+                                         install_dir=?,
+                                         is_tool=?, tool_dpi=?, use_comet=?,
+                                         steam_opts=?, use_nwjs=?
+                        WHERE id=?
+                    """, (d["name"], d["exe_path"], d["game_type"], d["proton_path"],
+                          d["umu_enabled"], d["umu_gameid"], d["umu_store"],
+                          d["launch_args"], d["env_vars"], d.get("vn_jp_locale", 0),
+                          d.get("use_wined3d", 0), d.get("use_wow64", 0), d.get("use_wayland", 0),
+                          d.get("no_esync", 0), d.get("no_fsync", 0), d.get("no_ntsync", 0),
+                          d.get("legacy_mediaconv", 0), d.get("video_decode_mode", "default"),
+                          d["pre_launch_cmd"], d["post_exit_cmd"],
+                          d.get("auto_backup", 0),
+                          d.get("use_ludusavi", 1),
+                          d.get("gamescope_enabled", 0),
+                          d.get("upscale_enabled", 0), d.get("upscale_model", "fast"),
+                          d.get("upscale_crop", ""),
+                          d.get("hdr_enabled", 0), d.get("hdr_monitor", ""), d.get("gog_id", ""),
+                          d.get("fsr4_upgrade", ""), d.get("optiscaler_dll", ""), d.get("fsr4_indicator", 0),
+                          d.get("mangohud_enabled", 0), d.get("fps_limit", 0), d.get("rating", 0), d.get("store_url", ""),
+                          d.get("install_dir", ""),
+                          d.get("is_tool", 0), d.get("tool_dpi", 0), d.get("use_comet", 0),
+                          d.get("steam_opts", ""), d.get("use_nwjs", 0),
+                          game["id"]))
+                    con.execute("UPDATE games SET legacy_dx=? WHERE id=?",
+                                (d.get("legacy_dx", 0), game["id"]))
+                    if updated.rowcount != 1:
+                        raise sqlite3.DatabaseError("Entry no longer exists")
+                    if _now_tool:
+                        choice = (d.get("_prefix_dropdown_choice") or "").strip()
+                        if choice or game.get("prefix_owned") == 0:
+                            d["prefix_path"] = choice or str(derive_prefix_path(d["name"], game["id"]))
+                            d["prefix_owned"] = int(not choice)
+                            con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
+                                        (d["prefix_path"], d["prefix_owned"], game["id"]))
+                    if "playtime_minutes" in d:
+                        con.execute("UPDATE games SET playtime_minutes=? WHERE id=?",
+                                    (int(d["playtime_minutes"]), game["id"]))
+                    cover_row = con.execute("SELECT cover_path FROM games WHERE id=?",
+                                            (game["id"],)).fetchone()
+            except (sqlite3.Error, OSError, ValueError) as exc:
+                _NAGOLog.session(f"[error] edit game {game['id']} failed: {exc}")
+                NAGOMessageBox.warning(self, "Edit Game", "Could not save game settings. Please retry.")
+                return
             # Update the card in-place — no full rebuild, no flash.
             card = self._cards.get(game["id"])
             if card:
@@ -2438,12 +2430,6 @@ class LibraryPage(QWidget):
                 if "playtime_minutes" in d:
                     card.update_playtime(int(d["playtime_minutes"]))
             # Refresh cover if it changed — re-read from DB to get the committed path
-            con2 = db_con()
-            try:
-                cover_row = con2.execute("SELECT cover_path FROM games WHERE id=?",
-                                         (game["id"],)).fetchone()
-            finally:
-                con2.close()
             new_cover = cover_row[0] if cover_row else ""
             if new_cover and Path(new_cover).exists():
                 self._refresh_single_cover(game["id"], new_cover)
@@ -2674,7 +2660,8 @@ class LibraryPage(QWidget):
             w.failed.connect(lambda m: (_NAGOLog.session(f"[history] manual backup failed for {name}: {m}"),
                                         on_done("failed")))
             _keep(w)
-            w.start()
+            if not w.start_or_fail(w.failed.emit):
+                self._hist_workers.remove(w)
             return True
 
         def _nothing(why: str):
@@ -2936,7 +2923,10 @@ class LibraryPage(QWidget):
             if appid:
                 killed = _kill_steam_appid_processes(appid)
                 _NAGOLog.launch(f"[force-terminate] steam appid={appid}  killed={killed} processes")
-                self.status_message.emit(f"Force-terminated {gname}")
+                if killed:
+                    self.status_message.emit(f"Termination requested for {gname}")
+                else:
+                    self.status_warning.emit(f"No Steam processes terminated for {gname}")
             return
 
         entry = self._running_games.get(gid)
@@ -2948,8 +2938,12 @@ class LibraryPage(QWidget):
         except Exception:
             try:
                 proc.kill()
-            except Exception:
-                pass
+            except ProcessLookupError:
+                return  # Already gone. Let the exit poll perform cleanup.
+            except Exception as exc:
+                _NAGOLog.session(f"[warn] force terminate game {gid} failed: {exc}")
+                self.status_warning.emit(f"Could not terminate {gname}. See the session log.")
+                return
 
         # Tool DPI restore is claimed here rather than left to the exit poll.
         # The poll would fire it ~0-2s from now, i.e. WHILE the prefix sweep
@@ -3011,8 +3005,11 @@ class LibraryPage(QWidget):
             try:
                 _up.kill()
                 _NAGOLog.launch(f"[force-terminate] upscaler killed  pid={_up.pid}  game_id={gid}")
-            except Exception:
+            except ProcessLookupError:
                 pass
+            except OSError as exc:
+                self._upscale_procs[gid] = _up
+                _NAGOLog.session(f"[warn] could not stop upscaler for game {gid}: {exc}")
 
         _NAGOLog.launch(f"[force-terminate] game_id={gid}  pid={proc.pid}")
         self.status_message.emit(f"Force-terminated {gname}")
@@ -3025,8 +3022,10 @@ class LibraryPage(QWidget):
             _cp = (prep or {}).get("comet_proc")
             if _cp is not None:
                 _cp.terminate()
-        except Exception:
+        except ProcessLookupError:
             pass
+        except OSError as exc:
+            _NAGOLog.session(f"[warn] cancelled launch Comet cleanup failed: {exc}")
         try:
             if ((prep or {}).get("hdr_will_fire") and prep.get("hdr_post_cmd")
                     and not self._hdr_games):
@@ -3298,7 +3297,8 @@ class LibraryPage(QWidget):
         worker.failed.connect(_on_failed)
         worker.cancelled.connect(_on_cancelled)
         worker.finished.connect(worker.deleteLater)
-        worker.start()
+        if not worker.start_or_fail(_on_failed):
+            return
         self._prefix_run_workers[gid] = worker
         if card is not None:
             card.set_prefix_running(True)

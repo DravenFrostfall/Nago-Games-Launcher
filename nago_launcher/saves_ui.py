@@ -19,7 +19,7 @@ from .common import (
     _fmt_stamp_short, _home_short, _human_size, NAGO_MANUAL_BACKUPS,
 )
 from .logs import _NAGOLog
-from .db import db_con, load_config, merge_save_config, save_config
+from .db import db_con, load_config, merge_save_config
 from .theme import _t
 from .icons import ph_icon
 from .widgets_base import _NAGODialog, LeftDoubleClickList, NAGOMessageBox
@@ -1246,11 +1246,9 @@ class ManualPathsDialog(_NAGODialog):
     def done(self, r):
         # Persist the current size on every close path (OK / Cancel / Esc).
         try:
-            cfg = load_config()
-            cfg["manual_paths_dialog"] = {
+            merge_save_config({"manual_paths_dialog": {
                 "width": self.width(), "height": self.height()
-            }
-            save_config(cfg)
+            }})
         except Exception as e:
             _NAGOLog.session(f"[warn] could not save manual-paths dialog size: {e}")
         super().done(r)

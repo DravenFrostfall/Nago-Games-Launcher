@@ -1881,6 +1881,10 @@ class MainWindow(QMainWindow):
             # left older rows (added before the autofill existed) permanently
             # without one. Non-Steam types still store whatever the user typed.
             d["store_url"] = (d.get("store_url") or "").strip()
+            # Persist the shared prefix and ownership with the row, before any
+            # install, archive or orphan handling can assign a different prefix.
+            _prefix_override_path = (d.get("_prefix_dropdown_choice") or "").strip()
+            _prefix_override_applied = bool(_prefix_override_path)
             con = db_con()
             try:
                 con.execute("""
@@ -1899,11 +1903,13 @@ class MainWindow(QMainWindow):
                                        fsr4_upgrade, optiscaler_dll, fsr4_indicator,
                                        install_dir, store_url, is_tool,
                                        tool_dpi, use_comet, steam_opts, use_nwjs,
-                                       sort_pos, added_at)
+                                       mangohud_enabled, fps_limit, legacy_dx, rating,
+                                       prefix_path, prefix_owned, sort_pos, added_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                             ?, ?, ?, ?,
                             ?, ?,
                             ?, ?, ?,
+                            ?, ?, ?, ?, ?, ?,
                             (SELECT COALESCE(MAX(sort_pos), 0) + 1 FROM games),
                             datetime('now'))
                 """, (d["name"], d["exe_path"], d["game_type"], d["proton_path"],
@@ -1924,37 +1930,19 @@ class MainWindow(QMainWindow):
                       d.get("install_dir", ""), d.get("store_url", ""),
                       d.get("is_tool", 0),
                       d.get("tool_dpi", 0), d.get("use_comet", 0),
-                      d.get("steam_opts", ""), d.get("use_nwjs", 0)))
+                      d.get("steam_opts", ""), d.get("use_nwjs", 0),
+                      d.get("mangohud_enabled", 0), d.get("fps_limit", 0),
+                      d.get("legacy_dx", 0), d.get("rating", 0),
+                      _prefix_override_path, int(not _prefix_override_applied)))
                 con.commit()
                 new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
-                con.execute("UPDATE games SET legacy_dx=? WHERE id=?",
-                            (d.get("legacy_dx", 0), new_id))
-                con.commit()
                 # Remember whether this entry belongs to the Tools grid so the
                 # post-add view switch lands on the page that shows it.
                 self._added_is_tool = bool(d.get("is_tool", 0))
 
-                # Wine Prefix dropdown (Add Tool): an explicit existing-prefix
-                # choice is pinned immediately, before ANY of the tmp-prefix
-                # rename / canonical-pin / archive-restore / orphan-scan logic
-                # below can run — all four of those are guarded off when this
-                # is set, since they exist to give a row ITS OWN prefix, which
-                # is exactly what an explicit share overrides. Run in Prefix
-                # installs straight into the chosen prefix, so no temp prefix
-                # exists here; if the dropdown changed AFTER an install,
-                # GameDialog._save already asked which prefix to keep.
-                _prefix_override_path = (d.get("_prefix_dropdown_choice") or "").strip()
-                _prefix_override_applied = bool(_prefix_override_path)
                 if _prefix_override_applied:
-                    try:
-                        con.execute(
-                            "UPDATE games SET prefix_path=?, prefix_owned=0 WHERE id=?",
-                            (_prefix_override_path, new_id))
-                        con.commit()
-                        _NAGOLog.session(
-                            f"[add-game] pinned shared prefix for tool: {_prefix_override_path}")
-                    except Exception as _pe:
-                        _NAGOLog.session(f"[warn] _add_game: failed to pin shared prefix_path for game {new_id}: {_pe}")
+                    _NAGOLog.session(
+                        f"[add-game] pinned shared prefix for tool: {_prefix_override_path}")
                 _NAGOLog.session(
                     f'[add-game] "{d["name"]}"'
                 )

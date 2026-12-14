@@ -17,7 +17,7 @@ from .common import (
     TOOLS_HOME, UMU_BIN, UMU_HOME, WINETRICKS_BIN, WINETRICKS_URL,
 )
 from .logs import _NAGOLog
-from .db import load_config, merge_save_config, save_config, steam_bulk_playtime_fetch
+from .db import load_config, merge_save_config, steam_bulk_playtime_fetch
 from .gog import COMET_BIN, COMET_HOME, gog_login, GOGAuthError, UMU_DEFAULT_SENTINEL
 from .prefix import NAGO_MANAGED_ENV
 from .display import _hdr_capable_connectors
@@ -218,9 +218,7 @@ class UmuInstallWorker(_NAGOThread):
                 tmp_path.unlink(missing_ok=True)
 
             UMU_BIN.chmod(0o755)
-            cfg = load_config()
-            cfg["umu_version"] = tag
-            save_config(cfg)
+            merge_save_config({"umu_version": tag})
             self.finished_ok.emit(tag)
         except Exception as e:
             # Don't leave a partial download or a half-written new file behind.
@@ -650,9 +648,7 @@ class WinetricksInstallWorker(_NAGOThread):
             # Persist the new ETag so the next update check can skip the download.
             new_etag = resp.headers.get("etag", "").strip()
             if new_etag:
-                cfg = load_config()
-                cfg["winetricks_etag"] = new_etag
-                save_config(cfg)
+                merge_save_config({"winetricks_etag": new_etag})
 
             _invalidate_winetricks_version_cache()
             self.finished_ok.emit(version)
@@ -883,9 +879,7 @@ class CometInstallWorker(_NAGOThread):
                 COMET_BIN.unlink()
             tmp_path.replace(COMET_BIN)
             COMET_BIN.chmod(0o755)
-            cfg = load_config()
-            cfg["comet_version"] = tag
-            save_config(cfg)
+            merge_save_config({"comet_version": tag})
             _invalidate_comet_version_cache()
             self.finished_ok.emit(tag)
         except Exception as e:
@@ -1063,9 +1057,7 @@ class LudusaviInstallWorker(_NAGOThread):
             tmp_path.unlink(missing_ok=True)
 
             LUDUSAVI_BIN.chmod(0o755)
-            cfg = load_config()
-            cfg["ludusavi_version"] = tag
-            save_config(cfg)
+            merge_save_config({"ludusavi_version": tag})
             _invalidate_ludusavi_version_cache()
             self.finished_ok.emit(tag)
         except Exception as e:

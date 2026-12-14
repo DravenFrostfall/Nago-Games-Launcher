@@ -76,7 +76,8 @@ class _RunInPrefixWorker(_NAGOThread):
             try:
                 self.install_result = compute_install_result(
                     self._pfx, self.pre_exes, self.pre_uninstall)
-            except Exception:
+            except Exception as exc:
+                self._log(f"[warn] Install detection failed: {type(exc).__name__}")
                 self.install_result = None
         self.finished_ok.emit()
 
@@ -124,6 +125,9 @@ class _RunInPrefixWorker(_NAGOThread):
     def run(self):
         from .install_detect import _scan_prefix_exes, _scan_uninstall_keys  # late import: install_detect imports this module
         try:
+            if self._cancelled:
+                self.cancelled.emit()
+                return
             if self._pre_dpi:
                 self.dpi_set_ok = _scale_in_worker(self._umu_bin, self._env, self._pfx,
                                                    self._pre_dpi, on_proc=self._set_proc,
@@ -197,11 +201,16 @@ class _RunInPrefixWorker(_NAGOThread):
                 start_new_session=True,
             )
             self._set_proc(proc)
-            for line in proc.stdout:
-                stripped = line.rstrip()
-                _NAGOLog.prefix_run(stripped)
-                _prefix_run_bridge.line_ready.emit(stripped)
-            proc.wait()
+            # Keep ownership until exit even if output capture breaks. A
+            # failure signal releases the prefix and may start DPI recovery.
+            try:
+                with proc.stdout:
+                    for line in proc.stdout:
+                        self._log(line.rstrip())
+            except (OSError, RuntimeError) as exc:
+                _NAGOLog.session(f"[warn] prefix output unavailable: {type(exc).__name__}")
+            finally:
+                proc.wait()
             self.returncode = proc.returncode
             self._finish()
         except Exception as e:

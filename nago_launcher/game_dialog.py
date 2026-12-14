@@ -1,5 +1,7 @@
 """GameDialog, the Add/Edit game window."""
 
+from contextlib import closing
+import sqlite3
 import datetime
 import json
 import os
@@ -4316,14 +4318,13 @@ class GameDialog(_NAGODialog):
         if not gid:
             return "", "", "", "", "", ""
         try:
-            con = db_con()
-            row = con.execute(
-                "SELECT ludusavi_title, last_backup, backup_location, backup_summary,"
-                "       last_auto_backup, auto_backup_summary"
-                " FROM games WHERE id=?",
-                (gid,)
-            ).fetchone()
-            con.close()
+            with closing(db_con()) as con:
+                row = con.execute(
+                    "SELECT ludusavi_title, last_backup, backup_location, backup_summary,"
+                    "       last_auto_backup, auto_backup_summary"
+                    " FROM games WHERE id=?",
+                    (gid,)
+                ).fetchone()
             if row:
                 return tuple(v or "" for v in row)
         except Exception as e:
@@ -4339,27 +4340,25 @@ class GameDialog(_NAGODialog):
         if not gid:
             return
         try:
-            con = db_con()
-            if title is not None:
-                con.execute("UPDATE games SET ludusavi_title=? WHERE id=?", (title, gid))
-            if last_backup is not None:
-                con.execute("UPDATE games SET last_backup=? WHERE id=?", (last_backup, gid))
-            if backup_location is not None:
-                con.execute("UPDATE games SET backup_location=? WHERE id=?", (backup_location, gid))
-            if backup_summary is not None:
-                con.execute("UPDATE games SET backup_summary=? WHERE id=?", (backup_summary, gid))
-            if last_auto_backup is not None:
-                con.execute("UPDATE games SET last_auto_backup=? WHERE id=?", (last_auto_backup, gid))
-            if auto_backup_summary is not None:
-                con.execute("UPDATE games SET auto_backup_summary=? WHERE id=?", (auto_backup_summary, gid))
-            if use_ludusavi is not None:
-                con.execute("UPDATE games SET use_ludusavi=? WHERE id=?", (use_ludusavi, gid))
-            if confirmed is not None:
-                con.execute("UPDATE games SET ludusavi_confirmed=? WHERE id=?", (confirmed, gid))
-            if suggestions is not None:
-                con.execute("UPDATE games SET ludusavi_suggestions=? WHERE id=?", (suggestions, gid))
-            con.commit()
-            con.close()
+            with closing(db_con()) as con, con:
+                if title is not None:
+                    con.execute("UPDATE games SET ludusavi_title=? WHERE id=?", (title, gid))
+                if last_backup is not None:
+                    con.execute("UPDATE games SET last_backup=? WHERE id=?", (last_backup, gid))
+                if backup_location is not None:
+                    con.execute("UPDATE games SET backup_location=? WHERE id=?", (backup_location, gid))
+                if backup_summary is not None:
+                    con.execute("UPDATE games SET backup_summary=? WHERE id=?", (backup_summary, gid))
+                if last_auto_backup is not None:
+                    con.execute("UPDATE games SET last_auto_backup=? WHERE id=?", (last_auto_backup, gid))
+                if auto_backup_summary is not None:
+                    con.execute("UPDATE games SET auto_backup_summary=? WHERE id=?", (auto_backup_summary, gid))
+                if use_ludusavi is not None:
+                    con.execute("UPDATE games SET use_ludusavi=? WHERE id=?", (use_ludusavi, gid))
+                if confirmed is not None:
+                    con.execute("UPDATE games SET ludusavi_confirmed=? WHERE id=?", (confirmed, gid))
+                if suggestions is not None:
+                    con.execute("UPDATE games SET ludusavi_suggestions=? WHERE id=?", (suggestions, gid))
         except Exception as e:
             _NAGOLog.session(f"[warn] _bk_db_write: {e}")
 
@@ -4905,19 +4904,17 @@ class GameDialog(_NAGODialog):
         self._bk_forget_versions()
         _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
         self._bk_list_key = None
-        if not r.get("fileCount"):
+        if r.get("anyFailed") or not r.get("fileCount"):
             self._refresh_backup_card()
-            self._bk_flash("Nothing backed up: the match found no save files", ok=False)
+            self._bk_flash("Backup incomplete. Some files failed." if r.get("anyFailed") else
+                           "Nothing backed up: the match found no save files", ok=False)
             return
         mb = r.get("totalBytes", 0) / (1024 * 1024)
         summary = f"{r['fileCount']} file(s) ({mb:.1f} MB)"
         self._bk_db_write(last_backup=_fmt_stamp_short(_dt.datetime.now()),
                           backup_location="", backup_summary=summary)
         self._refresh_backup_card()
-        if r.get("anyFailed"):
-            self._bk_flash(f"Backed up, some files failed — {summary}", ok=False)
-        else:
-            self._bk_flash(f"Backed up — {summary}", ok=True)
+        self._bk_flash(f"Backed up — {summary}", ok=True)
 
     # ── Manual raw-copy backup ────────────────────────────────────────────────
 
@@ -4945,21 +4942,22 @@ class GameDialog(_NAGODialog):
         except Exception:
             return []
 
-    def _save_custom_paths(self, paths: list):
-        """Persist custom_save_paths to DB and update the in-memory game dict."""
+    def _save_custom_paths(self, paths: list) -> bool:
         payload = json.dumps(paths, ensure_ascii=False)
         gid = self.game.get("id")
         if gid:
             try:
-                con = db_con()
-                con.execute(
-                    "UPDATE games SET custom_save_paths=? WHERE id=?", (payload, gid)
-                )
-                con.commit()
-                con.close()
-            except Exception as e:
-                _NAGOLog.session(f"[manual-backup] failed to save custom paths: {e}")
+                with closing(db_con()) as con, con:
+                    changed = con.execute("UPDATE games SET custom_save_paths=? WHERE id=?",
+                                          (payload, gid))
+                    if changed.rowcount != 1:
+                        raise sqlite3.DatabaseError("Game no longer exists")
+            except sqlite3.Error as exc:
+                _NAGOLog.session(f"[manual-backup] save paths for game {gid} failed: {exc}")
+                NAGOMessageBox.warning(self, "Save Paths", "Could not store these paths. Please retry.")
+                return False
         self.game = dict(self.game, custom_save_paths=payload)
+        return True
 
     def _trigger_manual_backup(self):
         """Entry point for manual raw-copy fallback.
@@ -4985,7 +4983,8 @@ class GameDialog(_NAGODialog):
         # Always persist the accepted state — including an empty list. Clearing
         # the list is a deliberate edit and MUST overwrite the stored paths,
         # otherwise the next backup reads the stale previous list from the DB.
-        self._save_custom_paths(paths)
+        if not self._save_custom_paths(paths):
+            return
         if not paths:
             # Nothing selected — can't back up. Refresh; the next manual backup
             # reopens this picker since no paths are stored.
@@ -5003,7 +5002,7 @@ class GameDialog(_NAGODialog):
         self._manual_worker.done.connect(self._on_manual_backup_done)
         self._manual_worker.failed.connect(self._on_manual_backup_failed)
         self._manual_worker.finished.connect(self._manual_worker.deleteLater)
-        self._manual_worker.start()
+        self._manual_worker.start_or_fail(self._on_manual_backup_failed)
 
     def _on_manual_backup_done(self, result: dict):
         import datetime as _dt
@@ -5122,7 +5121,7 @@ class GameDialog(_NAGODialog):
         self._manual_restore_worker.finished.connect(
             self._manual_restore_worker.deleteLater
         )
-        self._manual_restore_worker.start()
+        self._manual_restore_worker.start_or_fail(self._on_manual_restore_failed)
 
     def _on_manual_restore_done(self, result: dict):
         _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
@@ -7277,8 +7276,11 @@ class GameDialog(_NAGODialog):
                         stripped = line.rstrip()
                         _NAGOLog.winetricks(stripped)
                         _winetricks_bridge.line_ready.emit(stripped)
-                    proc.wait()
-                    self.finished_ok.emit()
+                    code = proc.wait()
+                    if code:
+                        self.failed.emit(f"Winetricks exited with code {code}. See the Proton log.")
+                    else:
+                        self.finished_ok.emit()
                 except Exception as e:
                     self.failed.emit(str(e))
 
@@ -7305,7 +7307,8 @@ class GameDialog(_NAGODialog):
         worker.finished_ok.connect(_on_done)
         worker.failed.connect(_on_failed)
         worker.finished.connect(worker.deleteLater)
-        worker.start()
+        if not worker.start_or_fail(_on_failed):
+            return
         self._winetricks_worker = worker  # keep reference
 
 
@@ -7349,8 +7352,8 @@ class GameDialog(_NAGODialog):
                         stripped = line.rstrip()
                         _NAGOLog.winetricks(stripped)
                         _winetricks_bridge.line_ready.emit(stripped)
-                    proc.wait()
-                    self.done.emit("")
+                    code = proc.wait()
+                    self.done.emit(f"Winecfg exited with code {code}. See the Proton log." if code else "")
                 except Exception as e:
                     self.done.emit(str(e))
 
@@ -7370,7 +7373,8 @@ class GameDialog(_NAGODialog):
 
         worker.done.connect(_on_done)
         worker.finished.connect(worker.deleteLater)
-        worker.start()
+        if not worker.start_or_fail(_on_done):
+            return
         self._winecfg_worker = worker  # keep a reference so it isn't GC'd mid-run
 
     def _set_prefix_run_button_state(self, button, running: bool):
@@ -7782,7 +7786,8 @@ class GameDialog(_NAGODialog):
                                 share_paths=env.get("STEAM_COMPAT_LIBRARY_PATHS", ""))
         for _ln in _pre_lines:
             self._prefix_log_line(_ln)
-        worker.start()
+        if not worker.start_or_fail(_on_failed):
+            return
         self._run_in_prefix_worker = worker  # keep reference
 
     def _browse_exe(self):
