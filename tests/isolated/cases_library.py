@@ -39,21 +39,21 @@ class LibraryTests(DesktopCase):
         self.assertEqual(self.page.last_count, 3)
         self.assertEqual(self.page._empty_lbl_e.text(), "No matches found")
 
-    def test_upscaler_gets_uncapped_hud_and_game_keeps_hidden_limiter(self):
+    def test_upscaler_keeps_original_hud_and_game_keeps_hidden_limiter(self):
         controller = self.page.lifecycle
         controller._running_games[1] = (Mock(), "")
         self.addCleanup(controller._running_games.clear)
         self.addCleanup(controller._upscale_procs.clear)
-        for settings, expected, output in (
-            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "read_cfg,fps_limit=30+60+0,gpu_temp"},
-             "read_cfg,fps_limit=30+60+0,gpu_temp,no_display=1", "read_cfg,gpu_temp,fps_limit=0"),
+        for settings, expected in (
+            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "read_cfg,fps_limit=30"},
+             "read_cfg,fps_limit=30,no_display=1"),
             ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "fps_limit=30,no_display"},
-             "fps_limit=30,no_display", "no_display,fps_limit=0"),
+             "fps_limit=30,no_display"),
             ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "no_display=0,fps_limit=30"},
-             "no_display=1,fps_limit=30", "no_display=0,fps_limit=0"),
-            ({"MANGOHUD": "1"}, "read_cfg,no_display=1", "read_cfg,fps_limit=0"),
-            ({"MANGOHUD": "0"}, None, None),
-            ({}, None, None),
+             "no_display=1,fps_limit=30"),
+            ({"MANGOHUD": "1"}, "read_cfg,no_display=1"),
+            ({"MANGOHUD": "0"}, None),
+            ({}, None),
         ):
             env = {**settings, "MANGOHUD_CONFIGFILE": "/custom/hud.conf", "DISPLAY": ":1"}
             plan = SimpleNamespace(game={"id": 1, "name": "Test", "upscale_enabled": 1},
@@ -71,8 +71,6 @@ class LibraryTests(DesktopCase):
                 expected_env = env.copy()
                 if expected is not None:
                     expected_env["MANGOHUD_CONFIG"] = expected
-                if output is not None:
-                    env["MANGOHUD_CONFIG"] = output
                 self.assertEqual(child, env)
                 self.assertEqual(plan.env, expected_env)
 

@@ -183,10 +183,7 @@ class LaunchTests(unittest.TestCase):
             for visible in (0, 1):
                 p = self.plan(upscale_enabled=1, mangohud_enabled=visible, fps_limit=30)
                 for env in (p.env, p.upscale_env):
-                    self.assertEqual(env["MANGOHUD"], "1")
-                self.assertIn("fps_limit=30", p.env["MANGOHUD_CONFIG"])
-                limits = [t for t in p.upscale_env["MANGOHUD_CONFIG"].split(",") if t.startswith("fps_limit=")]
-                self.assertEqual(limits, ["fps_limit=0"])
+                    self.assertIn("fps_limit=30", env["MANGOHUD_CONFIG"])
                 self.assertIn("no_display=1", p.env["MANGOHUD_CONFIG"])
                 self.assertEqual("no_display" in p.upscale_env["MANGOHUD_CONFIG"], not visible)
         with patch("shutil.which", side_effect=lambda name: None if name == "upscale" else "/" + name):
