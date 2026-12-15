@@ -712,13 +712,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             _NAGOLog.launch("  crop           "
                             + "  ".join(f"{s}={px}" for s, px in zip(sides, crop) if px))
         _NAGOLog.launch("  status         looking for the game window (every 0.5s, up to 90s)")
-        # The captured game already includes its HUD. Enabling MangoHud on
-        # the output surface draws it twice and can cap the upscaler too.
-        env = plan.env.copy()
-        for key in ("MANGOHUD", "MANGOHUD_CONFIG", "MANGOHUD_CONFIGFILE"):
-            env.pop(key, None)
-        env["DISABLE_MANGOHUD"] = "1"
-        gname = game["name"]
+        env, gname = plan.env, game["name"]
 
         def _on_ready(_bin: str, _title: str, _model: str, _gid: int, _log_msg: str):
             if _log_msg:

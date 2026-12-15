@@ -38,7 +38,7 @@ class LibraryTests(DesktopCase):
         self.assertEqual(self.page.last_count, 3)
         self.assertEqual(self.page._empty_lbl_e.text(), "No matches found")
 
-    def test_upscaler_does_not_inherit_game_hud_or_fps_cap(self):
+    def test_upscaler_inherits_game_hud_and_fps_cap(self):
         controller = self.page.lifecycle
         controller._running_games[1] = (Mock(), "")
         self.addCleanup(controller._running_games.clear)
@@ -55,11 +55,7 @@ class LibraryTests(DesktopCase):
                 ready = worker.return_value.ready.connect.call_args.args[0]
                 ready("upscale", "Test", "fast", 1, "")
                 child = spawn.call_args.kwargs["env"]
-                self.assertEqual(child["DISPLAY"], ":1")
-                self.assertNotIn("MANGOHUD", child)
-                self.assertEqual(child["DISABLE_MANGOHUD"], "1")
-                self.assertNotIn("MANGOHUD_CONFIG", child)
-                self.assertNotIn("MANGOHUD_CONFIGFILE", child)
+                self.assertEqual(child, env)
                 self.assertEqual(plan.env, env)
 
     def test_last_hdr_game_restores_display_once(self):
