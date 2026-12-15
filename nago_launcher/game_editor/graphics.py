@@ -29,7 +29,9 @@ from ..proton import _resolve_game_folder
 from ..processes import _DX_APIS, _DX_RULES
 from .. import game_settings
 from ..combos import NAGOComboBox, OptiPanesCombo
-from ..widgets import _tight_btn
+from ..widgets import _tight_btn, NAGOChoiceBar
+from ..game_settings import FpsMode
+from .environment import sync_dxvk_hud
 from .. import tooltips as tips
 
 
@@ -93,18 +95,9 @@ class GameGraphics:
         self._gamescope_cb.toggled.connect(self._on_gamescope_toggled)
 
         self._mangohud_installed = bool(shutil.which("mangohud"))
-        self._mangohud_cb = NAGOCheckBox("MangoHud")
-        self._mangohud_cb.setChecked(self._mangohud_installed and self._display_prefs.mangohud)
-        self._mangohud_cb.setToolTip(tips.MANGOHUD)
-        self._mh_tooltip = self._mangohud_cb.toolTip()  # restored by _sync_mangohud_state
-        if not self._mangohud_installed:
-            self._mangohud_cb.setEnabled(False)
-            self._mangohud_cb.setToolTip(tips.MANGOHUD_MISSING)
-        self._mangohud_cb.toggled.connect(lambda on: setattr(self._display_prefs, "mangohud", on))
-
-        self._proton_fps_cb = NAGOCheckBox("Proton limiter")
-        self._proton_fps_cb.setChecked(bool(self.game.get("proton_fps")))
-        self._proton_fps_cb.toggled.connect(lambda _: self._sync_mangohud_state())
+        self._fps_mode = NAGOChoiceBar(("Off", "MangoHud", "Proton"), self._display_prefs.fps_mode)
+        self._fps_mode.button(FpsMode.OFF).setToolTip(tips.FPS_OFF)
+        self._fps_mode.changed.connect(self._select_fps_mode)
         _FPS_LIMITS = [
             (0,   "Unlimited"),
             (30,  "30 FPS"),
@@ -124,18 +117,14 @@ class GameGraphics:
             if self._fps_limit_combo.itemData(_i) == _saved_fps:
                 self._fps_limit_combo.setCurrentIndex(_i)
                 break
-        # Usable with the switch off too: MangoHud then runs with its HUD
-        # hidden, just for the cap (mangohud_add_no_display).
-        self._fps_limit_combo.setEnabled(self._mangohud_cb.isEnabled())
-        self._fps_limit_combo.setToolTip(tips.FPS_LIMIT)
-        self._fps_tooltip = self._fps_limit_combo.toolTip()  # restored by _sync_mangohud_state
-        self._mangohud_cb.toggled.connect(lambda _c: self._sync_mh_desc())
-        self._fps_limit_combo.currentIndexChanged.connect(lambda _i: self._sync_mh_desc())
+        for widget in (self._hdr_cb, self._gamescope_cb, self._fps_mode, self._fps_limit_combo):
+            widget.setParent(self._park)
 
-        # ── Display controls ──────────────────────────────────────────────
-        for _w in (self._hdr_cb, self._gamescope_cb, self._mangohud_cb,
-                   self._proton_fps_cb, self._fps_limit_combo):
-            _w.setParent(self._park)
+    def _select_fps_mode(self, index):
+        self._display_prefs.fps_mode = FpsMode(index)
+        sync_dxvk_hud(self)
+        self._sync_mangohud_state()
+        self._v2_refresh_status()
 
     def _build_optiscaler_controls(self):
         # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
@@ -500,83 +489,41 @@ class GameGraphics:
     _MH_DESC_HIDDEN = "Overlay hidden · FPS capped"
 
     def _sync_mh_desc(self):
-        """MangoHud switch subtitle: what the launch will actually do, in all
-        four switch/cap combinations — including MangoHud running hidden
-        (switch off, an FPS cap set), so the cap working with the switch off
-        isn't a mystery."""
-        for cb, combo in ((getattr(self, "_mangohud_cb", None), getattr(self, "_fps_limit_combo", None)),
-                          (getattr(self, "_st_mangohud", None), getattr(self, "_st_fps_combo", None))):
-            if cb is None or combo is None or not getattr(cb, "_switch", False):
-                continue
-            capped = bool(combo.currentData() or 0) and combo.isEnabled()
-            if cb is self._mangohud_cb and not self._proton_fps_cb.isHidden():
-                limiter = self._proton_fps_cb
-                capped = capped and not (limiter.isEnabled() and limiter.isChecked())
-                want = ("HUD + cap" if cb.isChecked() else "Cap only") if capped else (
-                    self._MH_DESC_ON if cb.isChecked() else self._MH_DESC_OFF)
-            elif cb.isChecked():
-                want = self._MH_DESC_CAPPED if capped else self._MH_DESC_ON
-            else:
-                want = self._MH_DESC_HIDDEN if capped else self._MH_DESC_OFF
-            if getattr(cb, "_desc", "") != want:
-                cb.setDescription(want)
+        """The Steam launch-options generator has its own MangoHud switch."""
+        cb = getattr(self, "_st_mangohud", None)
+        if not getattr(cb, "_switch", False):
+            return
+        capped = bool(self._st_fps_combo.currentData()) and self._st_fps_combo.isEnabled()
+        if cb.isChecked():
+            want = self._MH_DESC_CAPPED if capped else self._MH_DESC_ON
+        else:
+            want = self._MH_DESC_HIDDEN if capped else self._MH_DESC_OFF
+        cb.setDescription(want)
 
     def _sync_mangohud_state(self, kind: str | None = None):
-        """MangoHud + FPS dropdown: hidden for Steam, disabled for NW.js.
+        """Keep the saved mode and limit when a runner becomes unavailable."""
+        kind = kind or self.type_combo.currentData()
+        bar, combo = self._fps_mode, self._fps_limit_combo
+        bar.setVisible(kind != "steam")
+        combo.setVisible(kind != "steam")
+        # MangoHud's LD_PRELOAD can hang NW.js at startup even with dlsym off.
+        nwjs = self._use_nwjs_cb.isChecked()
+        bar.setEnabled(not nwjs)
+        mh = bar.button(FpsMode.MANGOHUD)
+        mh.setEnabled(self._mangohud_installed)
+        mh.setToolTip(tips.MANGOHUD if self._mangohud_installed else tips.MANGOHUD_MISSING)
 
-        Steam hides them (see _on_type_change): Steam users get MangoHud from
-        the Launch Options generator, so a greyed box would point nowhere.
-
-        NW.js greys them out instead, keeping the tick visible so the stored
-        choice stays legible, with the reason in the tooltip (Qt still shows
-        tooltips on disabled widgets). NW.js is Chromium: measured on
-        hardware (id 227, NW.js 0.116.0), `mangohud nw …` hangs before NW.js
-        prints a single line — with dlsym hooking off, and with
-        --in-process-gpu, alike — so the LD_PRELOAD itself is the problem.
-        MANGOHUD=1 alone (Vulkan layer) starts the game but draws no HUD,
-        even with --use-angle=vulkan. MangoHud's own blacklist already
-        excludes Chromium/CEF front-ends (steamwebhelper, EpicWebHelper,
-        UplayWebCore…); `nw` just isn't on it.
-
-        Keyed on the checkbox, not on a usable runtime — same rule as the
-        Proton page. The stored mangohud_enabled is deliberately NOT
-        zeroed at save (unlike Steam): a disabled QCheckBox keeps its checked
-        state, the save path reads it as usual, and if the runtime is
-        unusable the launch falls back to Proton, where MangoHud works. The
-        launch path gates on _nwjs_active, which is what protects the process.
-
-        A missing mangohud binary wins over NW.js: the installation check
-        keeps the box disabled with its install hint."""
-        if kind is None:
-            kind = self.type_combo.currentData()
-        cb    = getattr(self, "_mangohud_cb", None)
-        combo = getattr(self, "_fps_limit_combo", None)
-        if cb is None or combo is None:
-            return
-        _nwjs = (hasattr(self, "_use_nwjs_cb")
-                 and self._use_nwjs_cb.isChecked())
-        _installed = self._mangohud_installed
-        _steam = (kind == "steam")
-        cb.setVisible(not _steam)
-        combo.setVisible(not _steam)
-        cb.setEnabled(_installed and not _nwjs)
         pg = kind in ("proton", "gog")
         wine = self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL
-        available = pg and not (_nwjs or wine or self._use_wined3d_cb.isChecked())
-        limiter = self._proton_fps_cb
-        limiter.setVisible(pg)
-        limiter.setEnabled(available)
-        limiter.setToolTip(tips.PROTON_FPS if available else
-                           "Requires Proton with DXVK or VKD3D-Proton. The FPS dropdown falls back "
-                           "to MangoHud if available.")
-        proton = available and limiter.isChecked()
-        combo.setEnabled(proton or (_installed and not _nwjs))
-        cb.setToolTip(tips.MANGOHUD_MISSING if not _installed else
-                      tips.NWJS_NO_MANGOHUD if _nwjs else self._mh_tooltip)
-        combo.setToolTip(tips.PROTON_FPS_LIMIT if proton else
-                         tips.MANGOHUD_MISSING if not _installed else
-                         tips.NWJS_NO_MANGOHUD if _nwjs else self._fps_tooltip)
-        self._sync_mh_desc()
+        proton = bar.button(FpsMode.PROTON)
+        proton.setVisible(pg)
+        proton.setEnabled(pg and not wine and not self._use_wined3d_cb.isChecked())
+        proton.setToolTip(tips.PROTON_FPS if proton.isEnabled() else tips.PROTON_FPS_UNAVAILABLE)
+        use_proton = proton.isEnabled() and bar.current() == FpsMode.PROTON
+        combo.setEnabled(not nwjs and (use_proton or self._mangohud_installed))
+        combo.setToolTip(tips.NWJS_NO_MANGOHUD if nwjs else
+                         tips.PROTON_FPS_LIMIT if use_proton else
+                         tips.FPS_LIMIT if self._mangohud_installed else tips.MANGOHUD_MISSING)
 
     # ── FSR version detection ──────────────────────────────────────────────
 

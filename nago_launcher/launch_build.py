@@ -41,8 +41,9 @@ from .prefix import (
     no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
     prefix_location_error, resolve_prefix,
 )
+from .game_settings import FpsMode
 from .launch_options import (
-    parse_env_vars, parse_launch_args,
+    DEFAULT_DXVK_HUD, parse_env_vars, parse_launch_args,
     MANGOHUD_FPS_CYCLE_EXTRA, mangohud_add_no_display,
     mangohud_uncapped_config, merge_mangohud_fps_limit, nago_fps_cycle,
 )
@@ -450,20 +451,17 @@ def apply_overlays(plan: LaunchPlan) -> None:
 def _apply_proton_limiter(plan: LaunchPlan, fps: int) -> bool:
     """Let the active DirectX translation layer enforce the selected limit."""
     game, env = plan.game, plan.env
-    if (not game.get("proton_fps") or plan.runner.kind != "umu"
-            or plan.gtype not in ("proton", "gog") or game.get("use_wined3d")
+    if (plan.runner.kind != "umu" or game.get("use_wined3d")
             or env.get("PROTON_USE_WINED3D") == "1"):
         return False
 
     env["DXVK_FRAME_RATE"] = env["VKD3D_FRAME_RATE"] = str(fps)
     _NAGOLog.launch(f"Proton FPS     DXVK / VKD3D-Proton: {fps or 'unlimited'}")
-    if game.get("mangohud_enabled") or env.get("MANGOHUD") == "1":
-        # Keep the overlay, but prevent a second cap from MangoHud.conf or the hotkey cycle.
-        cfg = env.get("MANGOHUD_CONFIG") or "read_cfg"
-        terms = [t for t in cfg.split(",") if t.partition("=")[0].strip().lower() != "fps_limit"]
-        env["MANGOHUD_CONFIG"] = ",".join([*terms, "fps_limit=0"])
-    else:
-        env.setdefault("DXVK_HUD", "fps,frametimes,scale=1.2,opacity=0.8")
+    # In Proton mode even an inherited MANGOHUD=1 would draw a second HUD.
+    if env.get("MANGOHUD") == "1":
+        env["MANGOHUD"] = "0"
+    if game.get("dxvk_hud_auto") is None:  # Existing entries predate the editable default.
+        env.setdefault("DXVK_HUD", DEFAULT_DXVK_HUD)
     return True
 
 
@@ -471,18 +469,20 @@ def _mangohud_env(plan: LaunchPlan) -> None:
     """Load MangoHud for a visible overlay or for its own hidden limiter."""
     game, env = plan.game, plan.env
     fps = int(game.get("fps_limit", 0) or 0)
-    proton_cap = _apply_proton_limiter(plan, fps)
+    mode = FpsMode.from_game(game)
+    if mode == FpsMode.PROTON and _apply_proton_limiter(plan, fps):
+        plan.mh_on = False
+        return
     mh_user = (plan.typed_env.get("MANGOHUD") or plan.global_env.get("MANGOHUD") or "").strip()
-    switch_on = bool(game.get("mangohud_enabled", 0))
-    hidden = not proton_cap and plan.gtype != "steam" and not switch_on and fps > 0 and mh_user != "0"
+    switch_on = mode == FpsMode.MANGOHUD
+    hidden = plan.gtype != "steam" and not switch_on and fps > 0 and mh_user != "0"
     plan.mh_on = plan.gtype != "steam" and (switch_on or hidden)
     if plan.mh_on and plan.runner.kind == "nwjs":
         _NAGOLog.launch("mangohud       skipped (not supported through NW.js)")
     if not plan.mh_on or plan.runner.kind == "nwjs":
         return
     env["MANGOHUD"] = "1"
-    if not proton_cap:
-        _apply_mangohud_limit(plan, fps)
+    _apply_mangohud_limit(plan, fps)
     if hidden:
         env["MANGOHUD_CONFIG"] = mangohud_add_no_display(env.get("MANGOHUD_CONFIG", ""))
         _NAGOLog.launch("mangohud       HUD hidden (FPS cap only — Right Shift+F12 shows it)")

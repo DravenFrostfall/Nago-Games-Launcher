@@ -1,7 +1,21 @@
 """Per-entry preferences and availability rules, independent of Qt."""
 
 from dataclasses import dataclass
+from enum import IntEnum
 import re
+
+
+class FpsMode(IntEnum):
+    OFF = 0
+    MANGOHUD = 1
+    PROTON = 2
+
+    @classmethod
+    def from_game(cls, game):
+        # Older entries could have both switches on. Proton owned the cap.
+        if game.get("proton_fps") and game.get("game_type") in ("proton", "gog"):
+            return cls.PROTON
+        return cls.MANGOHUD if game.get("mangohud_enabled") else cls.OFF
 
 
 @dataclass(frozen=True)
@@ -25,7 +39,7 @@ class DisplayPreferences:
     hdr: bool
     gamescope: bool
     upscale: bool
-    mangohud: bool
+    fps_mode: FpsMode
 
     @classmethod
     def from_game(cls, game: dict):
@@ -33,7 +47,7 @@ class DisplayPreferences:
                    hdr=bool(game.get("hdr_enabled")),
                    gamescope=bool(game.get("gamescope_enabled")),
                    upscale=bool(game.get("upscale_enabled")),
-                   mangohud=bool(game.get("mangohud_enabled")))
+                   fps_mode=FpsMode.from_game(game))
 
     def resolve(self, kind: str, *, gamescope_installed: bool, upscale_installed: bool,
                 system_wine: bool) -> DisplayState:
@@ -62,7 +76,8 @@ class DisplayPreferences:
             "hdr_enabled": int(self.hdr),
             "gamescope_enabled": int(direct and self.gamescope),
             "upscale_enabled": int(direct and self.upscale),
-            "mangohud_enabled": int(direct and self.mangohud),
+            "mangohud_enabled": int(direct and self.fps_mode == FpsMode.MANGOHUD),
+            "proton_fps": int(kind in ("proton", "gog") and self.fps_mode == FpsMode.PROTON),
         }
 
 

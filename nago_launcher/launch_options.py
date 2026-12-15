@@ -4,6 +4,9 @@ import re
 import shlex
 
 
+DEFAULT_DXVK_HUD = "fps,frametimes,scale=1.2,opacity=0.8"
+
+
 # Legacy DirectX via Vulkan (Proton tab › Fixes). Direct3D 8 through DXVK, and
 # DirectDraw / Direct3D 7 through D7VK — older games, many visual novels among
 # them, where Wine's own OpenGL path stutters or draws wrong. Opt-in per game:

@@ -3,13 +3,41 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QPushButton, QWidget
 
-from ..launch_options import parse_env_vars
+from ..launch_options import DEFAULT_DXVK_HUD, parse_env_vars
+from ..game_settings import FpsMode
+from ..config import get_setting
 from .. import tooltips as tips
 from ..icons import ph_icon
-from ..prefix import add_dll_overrides, find_proxy_dlls, parse_dll_overrides
+from ..prefix import parse_env_lines, add_dll_overrides, find_proxy_dlls, parse_dll_overrides
 from ..theme import _t
 from ..widgets import _tight_btn
 from ..widgets_base import _ElideLabel, NAGOCheckBox
+
+
+_HUD_TOKEN = "DXVK_HUD=" + DEFAULT_DXVK_HUD
+
+
+def has_auto_hud(dialog, text):
+    # The generated assignment is always first. Never rewrite a quoted value
+    # or a manually entered assignment elsewhere in the field.
+    return dialog._auto_hud and text.split(maxsplit=1)[:1] == [_HUD_TOKEN]
+
+
+def sync_dxvk_hud(dialog):
+    field = dialog.env_vars_input
+    text = field.text().strip()
+    if dialog._display_prefs.fps_mode == FpsMode.PROTON:
+        if "DXVK_HUD" in parse_env_vars(text):
+            return
+        if "DXVK_HUD" in parse_env_lines(get_setting("global_env", dialog.config)):
+            return
+        field.setText((_HUD_TOKEN + " " + text).rstrip())
+        field.setCursorPosition(0)
+        dialog._auto_hud = True
+    else:
+        if has_auto_hud(dialog, text):
+            field.setText(text[len(_HUD_TOKEN):].lstrip())
+        dialog._auto_hud = False
 
 
 def build_launch_fields(dialog):
@@ -45,6 +73,11 @@ def build_launch_fields(dialog):
     dialog.env_vars_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps MANGOHUD=1")
     dialog.env_vars_input.setToolTip(tips.ENV_VARS)
     dialog.env_vars_input.setParent(dialog._park)
+    # NULL marks older entries where the default existed only at launch.
+    # An explicit zero also remembers a deleted HUD across edits.
+    dialog._auto_hud = bool(dialog.game.get("dxvk_hud_auto"))
+    if dialog.game.get("dxvk_hud_auto") is None:
+        sync_dxvk_hud(dialog)
 
     # Launch hooks — pre/post commands
     dialog.pre_launch_input = QLineEdit(dialog.game.get("pre_launch_cmd", "") if dialog.game else "")

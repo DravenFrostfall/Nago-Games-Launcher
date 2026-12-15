@@ -547,16 +547,19 @@ GAMESCOPE_MISSING = ("Install Gamescope with your distribution’s package manag
                      "On Fedora, run `sudo dnf install gamescope`.")
 GAMESCOPE_UPSCALER = ("Turn off AI upscaling to use Gamescope. The upscaler can’t capture "
                       "the game inside Gamescope’s window.")
-MANGOHUD = ("Show frame rate, temperatures and other performance stats while you play.\n\n"
-            "Turning this on overrides any `MANGOHUD` value you set globally or for this "
-            "game. Turning it off leaves your own settings in effect.")
+FPS_OFF = ("Hide the overlay. If you choose a frame limit, MangoHud runs in the background "
+           "to enforce it. Choose No FPS cap to leave both off.")
+MANGOHUD = ("Show performance stats with MangoHud. Choose a frame limit or leave it uncapped.")
 MANGOHUD_MISSING = ("Install MangoHud with your distribution’s package manager, then reopen "
                     "this window.\n\n"
                     "On Fedora, run `sudo dnf install mangohud`.")
-PROTON_FPS = ("Use DXVK or VKD3D-Proton to limit DirectX games. MangoHud can still show "
-              "stats without limiting FPS. With MangoHud off, DXVK shows FPS and a frame-time graph. "
-              "DirectX 12 needs MangoHud for stats. This setting overrides DXVK_FRAME_RATE and "
-              "VKD3D_FRAME_RATE.\n\nFor OpenGL or Vulkan games, turn this off to use MangoHud.")
+PROTON_FPS = ("Use DXVK or VKD3D-Proton to limit DirectX games. DXVK shows FPS and a "
+              "frame-time graph. Edit or remove DXVK_HUD in Environment variables to customize it. "
+              "DirectX 12 gets the limit without a counter.\n\n"
+              "This overrides DXVK_FRAME_RATE and VKD3D_FRAME_RATE. For OpenGL or Vulkan "
+              "games, choose MangoHud instead.")
+PROTON_FPS_UNAVAILABLE = ("Requires Proton with DXVK or VKD3D-Proton. With System Wine or "
+                          "WineD3D, MangoHud applies the limit in the background if available.")
 PROTON_FPS_LIMIT = ("Set the DirectX frame limit for this game. No FPS cap disables the "
                     "Proton limit. MangoHud’s Shift+F1 shortcut won’t change this limit.")
 FPS_LIMIT = ("Limit this game’s frame rate with MangoHud.\n\n"

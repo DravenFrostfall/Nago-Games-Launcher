@@ -192,7 +192,7 @@ class LaunchTests(unittest.TestCase):
                 self.assertNotIn("no_display", p.env["MANGOHUD_CONFIG"])
                 self.assertFalse(p.upscale_env)
 
-    def test_proton_limit_replaces_manual_caps_and_preserves_overlay_options(self):
+    def test_old_double_selection_uses_proton_only(self):
         for kind in ("proton", "gog"):
             for fps in (0, 60):
                 with self.subTest(kind=kind, fps=fps):
@@ -201,17 +201,17 @@ class LaunchTests(unittest.TestCase):
                                            "MANGOHUD_CONFIG=read_cfg,gpu_temp,fps_limit=30+90")
                     self.assertEqual(p.env["DXVK_FRAME_RATE"], str(fps))
                     self.assertEqual(p.env["VKD3D_FRAME_RATE"], str(fps))
-                    self.assertEqual(p.env["MANGOHUD_CONFIG"], "read_cfg,gpu_temp,fps_limit=0")
-                    self.assertEqual(p.env["MANGOHUD"], "1")
-                    self.assertNotIn("DXVK_HUD", p.env)
+                    self.assertFalse(p.mh_on)
+                    self.assertNotIn("MANGOHUD", p.env)
+                    self.assertEqual(p.env["DXVK_HUD"], "fps,frametimes,scale=1.2,opacity=0.8")
 
     def test_proton_limiter_dxvk_overlay_respects_custom_settings(self):
         for custom in ("fps", "0"):
             p = self.plan(proton_fps=1, fps_limit=60, env_vars=f"DXVK_HUD={custom}")
             self.assertEqual(p.env["DXVK_HUD"], custom)
         p = self.plan(proton_fps=1, fps_limit=60, env_vars="MANGOHUD=1")
-        self.assertNotIn("DXVK_HUD", p.env)
-        self.assertEqual(p.env["MANGOHUD_CONFIG"], "read_cfg,fps_limit=0")
+        self.assertIn("DXVK_HUD", p.env)
+        self.assertEqual(p.env["MANGOHUD"], "0")
 
     def test_wined3d_keeps_mangohud_limiter(self):
         p = self.plan(use_wined3d=1, proton_fps=1, fps_limit=30)

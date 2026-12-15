@@ -11,7 +11,7 @@ class DisplayTests(unittest.TestCase):
     def test_temporary_constraints_leave_saved_choices_intact(self):
         for kind, hdr, gs, upscale, wayland in product(("proton", "gog"), *[(False, True)] * 4):
             with self.subTest(kind=kind, hdr=hdr, gs=gs, upscale=upscale, wayland=wayland):
-                prefs = game_settings.DisplayPreferences(wayland, hdr, gs, upscale, True)
+                prefs = game_settings.DisplayPreferences(wayland, hdr, gs, upscale, game_settings.FpsMode.MANGOHUD)
                 state = prefs.resolve(kind, gamescope_installed=True, upscale_installed=True,
                                       system_wine=False)
                 self.assertEqual(state.hdr, hdr and not upscale)
@@ -21,18 +21,18 @@ class DisplayTests(unittest.TestCase):
                 self.assertEqual(prefs.saved_fields(kind), {
                     "use_wayland": int(wayland), "hdr_enabled": int(hdr),
                     "gamescope_enabled": int(gs), "upscale_enabled": int(upscale),
-                    "mangohud_enabled": 1,
+                    "mangohud_enabled": 1, "proton_fps": 0,
                 })
 
     def test_steam_keeps_monitor_hdr_separate_from_wrappers(self):
-        prefs = game_settings.DisplayPreferences(False, True, True, True, True)
+        prefs = game_settings.DisplayPreferences(False, True, True, True, game_settings.FpsMode.MANGOHUD)
         self.assertEqual(prefs.saved_fields("steam"), {
             "use_wayland": 0, "hdr_enabled": 1, "gamescope_enabled": 0,
-            "upscale_enabled": 0, "mangohud_enabled": 0,
+            "upscale_enabled": 0, "mangohud_enabled": 0, "proton_fps": 0,
         })
 
     def test_missing_tools_do_not_block_hdr(self):
-        prefs = game_settings.DisplayPreferences(False, True, True, True, False)
+        prefs = game_settings.DisplayPreferences(False, True, True, True, game_settings.FpsMode.OFF)
         state = prefs.resolve("proton", gamescope_installed=False, upscale_installed=False,
                               system_wine=False)
         self.assertTrue(state.hdr)

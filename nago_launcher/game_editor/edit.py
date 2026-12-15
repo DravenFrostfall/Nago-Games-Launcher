@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 from ..config import get_setting
 from ..common import UTIL_NOUN
 from .. import editor_data
+from ..game_settings import FpsMode
 from ..db import db_get_categories, db_get_game_categories
 from ..gog import SYSTEM_WINE_SENTINEL
 from ..theme import _t
@@ -340,7 +341,7 @@ class EditGameLayout:
 
         # ── Live status lines in the nav ────────────────────────────────────
         _watch_toggles = [getattr(self, n, None) for n in (
-            "_hdr_cb", "_gamescope_cb", "_mangohud_cb", "_proton_fps_cb", "_use_wined3d_cb", "_fsr4_cb", "_opti_cb",
+            "_hdr_cb", "_gamescope_cb", "_use_wined3d_cb", "_fsr4_cb", "_opti_cb",
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
             "_st_legacy_dx", "_legacy_dx_cb", "_st_opti_sw",
@@ -606,9 +607,7 @@ class EditGameLayout:
                 self._gamescope_cb.setSwitch("")
                 if is_pg:
                     self._fsr4_cb.setSwitch("", label="FSR4 upgrade")
-                self._mangohud_cb.setSwitch(self._MH_DESC_OFF)
                 self._fps_limit_combo.setItemText(0, "No FPS cap")
-                self._sync_mh_desc()
                 _pair = QWidget()
                 _ph = QHBoxLayout(_pair)
                 _ph.setContentsMargins(0, 0, 0, 0)
@@ -620,12 +619,8 @@ class EditGameLayout:
                 if is_pg:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
-                v.addWidget(section_divider())     # MangoHud + its cap read as their own row
-                fps_row = self._v2_row(self._mangohud_cb, self._fps_limit_combo)
-                if is_pg:
-                    self._proton_fps_cb.setSwitch("DXVK / VKD3D")
-                    fps_row.layout().insertWidget(1, self._proton_fps_cb, 1)
-                v.addWidget(fps_row)
+                v.addWidget(section_divider())
+                v.addWidget(self._v2_row(self._fps_mode, self._fps_limit_combo))
             v.addWidget(section_divider())
             _uh = QHBoxLayout()
             _uh.setContentsMargins(0, 0, 0, 0)
@@ -1025,8 +1020,10 @@ class EditGameLayout:
                 if on("_gamescope_cb"):
                     parts.append("Gamescope")
                 _fps = self._fps_limit_combo.currentData() or 0
-                if on("_mangohud_cb"):
+                if self._fps_mode.current() == FpsMode.MANGOHUD:
                     parts.append(f"{_fps} FPS" if _fps else "MangoHud")
+                elif self._fps_mode.button(FpsMode.PROTON).isEnabled() and self._fps_mode.current() == FpsMode.PROTON:
+                    parts.append(f"Proton · {_fps} FPS" if _fps else "Proton · No cap")
                 elif _fps and self._fps_limit_combo.isEnabled():
                     parts.append(f"{_fps} FPS")
                 if on("_fsr4_cb") and kind in ("proton", "gog"):

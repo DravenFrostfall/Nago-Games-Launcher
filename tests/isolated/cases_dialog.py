@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import QDialog
 
 from nago_launcher import config as profile, game_dialog, launch, launch_build, main_window, settings_page
 from nago_launcher.game_dialog import GameDialog
+from nago_launcher.game_settings import FpsMode
 from nago_launcher.game_editor import graphics, saving, sources
 from nago_launcher.gog import SYSTEM_WINE_SENTINEL
 from nago_launcher.library_page import LibraryPage
@@ -61,39 +62,106 @@ class DialogTests(DesktopCase):
         launch_build.fill_plan(self.page.lifecycle, plan)
         return plan
 
-    def test_proton_fps_selection_round_trips_independently_of_overlay(self):
-        def enable(d):
-            self.assertFalse(d._proton_fps_cb.isChecked())
-            d._proton_fps_cb.setChecked(True)
-            d._mangohud_cb.setChecked(True)
-            d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(60))
-        row = self.edit(enable)
-        self.assertEqual((row["proton_fps"], row["fps_limit"], row["mangohud_enabled"]), (1, 60, 1))
-        p = self.plan()
-        self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
-        self.assertEqual(p.env["VKD3D_FRAME_RATE"], "60")
-        self.assertIn("fps_limit=0", p.env["MANGOHUD_CONFIG"])
+    def test_fps_modes_round_trip_independently_of_limit(self):
+        previous = FpsMode.OFF
+        for fps in (60, 0):
+            for mode in FpsMode:
+                with self.subTest(mode=mode, fps=fps):
+                    def select(d):
+                        bar = d._fps_mode
+                        self.assertEqual(bar.current(), previous)
+                        combo = d._fps_limit_combo
+                        combo.setCurrentIndex(combo.findData(fps))
+                        bar.button(mode).click()
+                        self.assertEqual([m for m in FpsMode if bar.button(m).isChecked()], [mode])
+                        self.assertEqual(combo.currentData(), fps)
+                        self.assertTrue(combo.isEnabled())
+                    row = self.edit(select)
+                    previous = mode
+                    self.assertEqual(row["fps_limit"], fps)
+                    self.assertEqual(row["proton_fps"], mode == FpsMode.PROTON)
+                    self.assertEqual(row["mangohud_enabled"], mode == FpsMode.MANGOHUD)
+                    plan = self.plan()
+                    env = plan.env
+                    if mode == FpsMode.PROTON:
+                        self.assertEqual(env["DXVK_FRAME_RATE"], str(fps))
+                        self.assertEqual(env["VKD3D_FRAME_RATE"], str(fps))
+                        self.assertIn("DXVK_HUD", env)
+                        self.assertNotIn("MANGOHUD", env)
+                        self.assertFalse(plan.mh_on)
+                    else:
+                        self.assertNotIn("DXVK_FRAME_RATE", env)
+                        self.assertNotIn("VKD3D_FRAME_RATE", env)
+                        self.assertNotIn("DXVK_HUD", env)
+                        self.assertEqual(plan.mh_on, bool(fps) or mode == FpsMode.MANGOHUD)
+                        cfg = env.get("MANGOHUD_CONFIG", "")
+                        self.assertEqual("fps_limit=60" in cfg, bool(fps))
+                        self.assertEqual("no_display=1" in cfg, bool(fps) and mode == FpsMode.OFF)
 
-        def disable(d):
-            self.assertTrue(d._proton_fps_cb.isChecked())
-            self.assertEqual(d._fps_limit_combo.currentData(), 60)
-            d._proton_fps_cb.setChecked(False)
-        self.edit(disable)
+    def test_legacy_both_switches_reopen_as_proton(self):
+        self.con.execute("UPDATE games SET mangohud_enabled=1, proton_fps=1, fps_limit=90")
+        self.con.commit()
+        row = self.edit(lambda d: self.assertEqual(d._fps_mode.current(), FpsMode.PROTON))
+        self.assertEqual((row["proton_fps"], row["mangohud_enabled"], row["fps_limit"]), (1, 0, 90))
+
+    def test_proton_hud_field_preserves_user_values_and_quoted_text(self):
+        default = "DXVK_HUD=fps,frametimes,scale=1.2,opacity=0.8"
+        other = 'NOTE="hello DXVK_HUD=fps world" SAMPLE=a=b'
+        def select(d):
+            d.env_vars_input.setText(other)
+            for _ in range(2):
+                d._fps_mode.button(FpsMode.PROTON).click()
+                self.assertEqual(d.env_vars_input.text(), default + " " + other)
+                d._fps_mode.button(FpsMode.OFF).click()
+                self.assertEqual(d.env_vars_input.text(), other)
+            d._fps_mode.button(FpsMode.PROTON).click()
+        row = self.edit(select)
+        self.assertEqual(row["env_vars"], default + " " + other)
+        self.assertEqual(row["dxvk_hud_auto"], 1)
+        self.assertEqual(self.plan().env["NOTE"], "hello DXVK_HUD=fps world")
+
+        def customize(d):
+            d._fps_mode.button(FpsMode.MANGOHUD).click()
+            self.assertEqual(d.env_vars_input.text(), other)
+            d._fps_mode.button(FpsMode.PROTON).click()
+            d.env_vars_input.setText("DXVK_HUD=fps " + other)
+            d._fps_mode.button(FpsMode.OFF).click()
+            self.assertEqual(d.env_vars_input.text(), "DXVK_HUD=fps " + other)
+            d._fps_mode.button(FpsMode.PROTON).click()
+            self.assertEqual(d.env_vars_input.text().count("DXVK_HUD="), 2)
+        row = self.edit(customize)
+        self.assertEqual(row["dxvk_hud_auto"], 0)
+        self.assertEqual(self.plan().env["DXVK_HUD"], "fps")
+
+    def test_deleted_proton_hud_stays_deleted(self):
+        self.con.execute("UPDATE games SET proton_fps=1, fps_limit=60")
+        self.con.commit()
+        self.assertIn("DXVK_HUD", self.plan().env)
+        def remove(d):
+            self.assertTrue(d.env_vars_input.text().startswith("DXVK_HUD="))
+            d.env_vars_input.clear()
+        self.edit(remove)
+        self.edit(lambda d: self.assertEqual(d.env_vars_input.text(), ""))
         p = self.plan()
-        self.assertNotIn("DXVK_FRAME_RATE", p.env)
-        self.assertNotIn("VKD3D_FRAME_RATE", p.env)
-        self.assertIn("fps_limit=60", p.env["MANGOHUD_CONFIG"])
+        self.assertNotIn("DXVK_HUD", p.env)
+        self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
+
+    def test_global_dxvk_hud_is_not_shadowed(self):
+        self.config["global_env"] = "DXVK_HUD=devinfo"
+        row = self.edit(lambda d: d._fps_mode.button(FpsMode.PROTON).click())
+        self.assertNotIn("DXVK_HUD", row["env_vars"])
+        self.assertEqual(self.plan().env["DXVK_HUD"], "devinfo")
 
     def test_proton_cap_without_mangohud_installed(self):
         self.binaries.remove("mangohud")
         def select(d):
-            self.assertFalse(d._mangohud_cb.isEnabled())
+            self.assertFalse(d._fps_mode.button(FpsMode.MANGOHUD).isEnabled())
             self.assertFalse(d._fps_limit_combo.isEnabled())
-            d._proton_fps_cb.setChecked(True)
+            d._fps_mode.button(FpsMode.PROTON).click()
             self.assertTrue(d._fps_limit_combo.isEnabled())
             d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(30))
             d._use_wined3d_cb.setChecked(True)
-            self.assertFalse(d._proton_fps_cb.isEnabled())
+            self.assertFalse(d._fps_mode.button(FpsMode.PROTON).isEnabled())
             self.assertFalse(d._fps_limit_combo.isEnabled())
             d._use_wined3d_cb.setChecked(False)
             self.assertTrue(d._fps_limit_combo.isEnabled())
@@ -169,7 +237,7 @@ class DialogTests(DesktopCase):
             dialog._upscale_cb.setChecked(True)
             dialog._upscale_cb.setChecked(False)
             for cb in (dialog._hdr_cb, dialog._no_esync_cb, dialog._no_fsync_cb,
-                       dialog._no_ntsync_cb, dialog._fsr4_cb, dialog._proton_fps_cb):
+                       dialog._no_ntsync_cb, dialog._fsr4_cb, dialog._fps_mode.button(FpsMode.PROTON)):
                 self.assertFalse(cb.isEnabled())
         dialog._sync_wine_toggle_state()
         self.assertTrue(dialog._hdr_cb.isEnabled())
@@ -182,7 +250,8 @@ class DialogTests(DesktopCase):
         self.binaries.difference_update({"mangohud", "upscale", "gamescope"})
 
         def inspect(d):
-            for cb in (d._gamescope_cb, d._upscale_cb, d._mangohud_cb):
+            self.assertFalse(d._fps_mode.button(FpsMode.MANGOHUD).isEnabled())
+            for cb in (d._gamescope_cb, d._upscale_cb):
                 self.assertFalse(cb.isEnabled())
                 self.assertFalse(cb.isChecked())
         row = self.edit(inspect)
@@ -282,7 +351,7 @@ class DialogTests(DesktopCase):
         exe.touch()
         d.exe_input.setText(str(exe))
         d.name_input.setPlainText("New")
-        d._mangohud_cb.setChecked(True)
+        d._fps_mode.button(FpsMode.MANGOHUD).click()
         d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(90))
         d.env_vars_input.setText("GAME_MODE=local")
         d._save()
@@ -294,7 +363,7 @@ class DialogTests(DesktopCase):
         row = self.row()
         self.assertEqual((row["fps_limit"], row["mangohud_enabled"]), (90, 1))
         reopened = GameDialog(self.config, row)
-        self.assertTrue(reopened._mangohud_cb.isChecked())
+        self.assertTrue(reopened._fps_mode.button(FpsMode.MANGOHUD).isChecked())
         self.assertEqual(reopened._fps_limit_combo.currentData(), 90)
         p = self.plan()
         self.assertEqual(p.env["GAME_MODE"], "local")
