@@ -89,6 +89,7 @@ class LaunchPlan:
     status: list = field(default_factory=list)     # status-bar lines, in order
     mh_on: bool = False
     upscale_bin: str = ""
+    upscale_env: dict = field(default_factory=dict)
     native_x11_note: str = ""
     gs_res: "tuple | None" = None
 
@@ -517,6 +518,13 @@ def _upscaler_env(plan: LaunchPlan) -> None:
             env["SDL_VIDEODRIVER"] = "x11"
             env["SDL_VIDEO_DRIVER"] = "x11"
             plan.native_x11_note = "SDL_VIDEODRIVER=x11 injected (SDL games use XWayland)"
+
+    # Draw the HUD at output resolution. Both processes keep their FPS
+    # limits, including hidden caps when the MangoHud switch is off.
+    plan.upscale_env = env.copy()
+    if env.get("MANGOHUD") == "1":
+        cfg = env.get("MANGOHUD_CONFIG") or "read_cfg"
+        env["MANGOHUD_CONFIG"] = mangohud_add_no_display(cfg, force=True)
 
 
 def _wrappers(plan: LaunchPlan) -> None:

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from nago_launcher import config as profile, db, library_page
+from nago_launcher.launch_build import _upscaler_env
 from nago_launcher.settings_page import SettingsPage
 from profile_case import DesktopCase
 
@@ -38,7 +39,7 @@ class LibraryTests(DesktopCase):
         self.assertEqual(self.page.last_count, 3)
         self.assertEqual(self.page._empty_lbl_e.text(), "No matches found")
 
-    def test_upscaler_hides_duplicate_hud_but_preserves_frame_limiter(self):
+    def test_upscaler_keeps_original_hud_and_game_keeps_hidden_limiter(self):
         controller = self.page.lifecycle
         controller._running_games[1] = (Mock(), "")
         self.addCleanup(controller._running_games.clear)
@@ -56,10 +57,13 @@ class LibraryTests(DesktopCase):
         ):
             env = {**settings, "MANGOHUD_CONFIGFILE": "/custom/hud.conf", "DISPLAY": ":1"}
             plan = SimpleNamespace(game={"id": 1, "name": "Test", "upscale_enabled": 1},
-                                   gtype="proton", upscale_bin="upscale", pfx="", env=env.copy())
+                                   gtype="proton", upscale_bin="", pfx="", env=env.copy())
             with self.subTest(settings=settings), patch("nago_launcher.launch._UpscalerLaunchWorker") as worker, \
                     patch("nago_launcher.lifecycle.controller.subprocess.Popen") as spawn, \
                     patch("nago_launcher.lifecycle.controller.threading.Thread"):
+                with patch("shutil.which", return_value="upscale"):
+                    _upscaler_env(plan)
+                env.update(PROTON_ENABLE_WAYLAND="0", PROTON_USE_WAYLAND="0")
                 controller._start_upscaler(plan)
                 ready = worker.return_value.ready.connect.call_args.args[0]
                 ready("upscale", "Test", "fast", 1, "")
@@ -67,8 +71,8 @@ class LibraryTests(DesktopCase):
                 expected_env = env.copy()
                 if expected is not None:
                     expected_env["MANGOHUD_CONFIG"] = expected
-                self.assertEqual(child, expected_env)
-                self.assertEqual(plan.env, env)
+                self.assertEqual(child, env)
+                self.assertEqual(plan.env, expected_env)
 
     def test_last_hdr_game_restores_display_once(self):
         self.page.lifecycle._hdr_games = {1: "restore", 2: ""}

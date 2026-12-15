@@ -66,7 +66,7 @@ _MH_NO_DISPLAY_RE = re.compile(r"(?:^|,)\s*no_display\b", re.IGNORECASE)
 
 def mangohud_add_no_display(cfg: str, *, force: bool = False) -> str:
     """cfg with no_display=1 appended, unless it already says no_display
-    (a value you typed yourself wins unless hiding the upscaler HUD)."""
+    (a value you typed yourself wins unless hiding the HUD in the captured game)."""
     if force and cfg:
         cfg = re.sub(r"(^|,)\s*no_display\s*=[^,]*", r"\1no_display=1", cfg,
                      flags=re.IGNORECASE)

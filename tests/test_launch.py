@@ -178,6 +178,20 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn("PROTONPATH", p.env)
         self.assertFalse(p.umu_checks)
 
+    def test_upscaling_moves_only_visible_hud_and_requires_binary(self):
+        with patch("shutil.which", side_effect=lambda name: "/" + name):
+            for visible in (0, 1):
+                p = self.plan(upscale_enabled=1, mangohud_enabled=visible, fps_limit=30)
+                for env in (p.env, p.upscale_env):
+                    self.assertIn("fps_limit=30", env["MANGOHUD_CONFIG"])
+                self.assertIn("no_display=1", p.env["MANGOHUD_CONFIG"])
+                self.assertEqual("no_display" in p.upscale_env["MANGOHUD_CONFIG"], not visible)
+        with patch("shutil.which", side_effect=lambda name: None if name == "upscale" else "/" + name):
+            for enabled in (0, 1):
+                p = self.plan(upscale_enabled=enabled, mangohud_enabled=1, fps_limit=30)
+                self.assertNotIn("no_display", p.env["MANGOHUD_CONFIG"])
+                self.assertFalse(p.upscale_env)
+
     def test_gamescope_and_mangohud_order(self):
         with patch("shutil.which", side_effect=lambda name: "/" + name):
             p = self.plan(game_type="gog", gamescope_enabled=1, hdr_enabled=1,
