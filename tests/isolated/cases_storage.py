@@ -27,6 +27,7 @@ class StorageTests(ProfileCase):
                                "prefix_owned,steam_opts FROM games ORDER BY id").fetchall()
             self.assertEqual(rows, [(1, "A=B", 1, 0, 0, 0, 42, 1, ""),
                                     (2, "A=C", 1, 1, 1, 1, 15, 1, "")])
+            self.assertEqual(con.execute("SELECT SUM(proton_fps) FROM games").fetchone()[0], 0)
             self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_history_restores_categories_and_backup_identity_without_overriding_args(self):

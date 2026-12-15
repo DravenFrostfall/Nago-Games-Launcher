@@ -398,8 +398,11 @@ class GameControls:
             (self._fsr4_cb,      self._fsr4_cb.toolTip()),
         ]
 
+        self._use_wined3d_cb.toggled.connect(lambda _: self._sync_mangohud_state())
+
         def _sync_wine_toggle_state():
             self._sync_upscale_conflicts()
+            self._sync_mangohud_state()
             # Edit nav: Proton page off under NW.js, Fixes off under System
             # Wine (see _v2_sync_nav) — re-run it on every change.
             getattr(self, "_v2_sync_nav", lambda: None)()

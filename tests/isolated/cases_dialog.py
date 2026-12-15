@@ -61,6 +61,49 @@ class DialogTests(DesktopCase):
         launch_build.fill_plan(self.page.lifecycle, plan)
         return plan
 
+    def test_proton_fps_selection_round_trips_independently_of_overlay(self):
+        def enable(d):
+            self.assertFalse(d._proton_fps_cb.isChecked())
+            d._proton_fps_cb.setChecked(True)
+            d._mangohud_cb.setChecked(True)
+            d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(60))
+        row = self.edit(enable)
+        self.assertEqual((row["proton_fps"], row["fps_limit"], row["mangohud_enabled"]), (1, 60, 1))
+        p = self.plan()
+        self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
+        self.assertEqual(p.env["VKD3D_FRAME_RATE"], "60")
+        self.assertIn("fps_limit=0", p.env["MANGOHUD_CONFIG"])
+
+        def disable(d):
+            self.assertTrue(d._proton_fps_cb.isChecked())
+            self.assertEqual(d._fps_limit_combo.currentData(), 60)
+            d._proton_fps_cb.setChecked(False)
+        self.edit(disable)
+        p = self.plan()
+        self.assertNotIn("DXVK_FRAME_RATE", p.env)
+        self.assertNotIn("VKD3D_FRAME_RATE", p.env)
+        self.assertIn("fps_limit=60", p.env["MANGOHUD_CONFIG"])
+
+    def test_proton_cap_without_mangohud_installed(self):
+        self.binaries.remove("mangohud")
+        def select(d):
+            self.assertFalse(d._mangohud_cb.isEnabled())
+            self.assertFalse(d._fps_limit_combo.isEnabled())
+            d._proton_fps_cb.setChecked(True)
+            self.assertTrue(d._fps_limit_combo.isEnabled())
+            d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(30))
+            d._use_wined3d_cb.setChecked(True)
+            self.assertFalse(d._proton_fps_cb.isEnabled())
+            self.assertFalse(d._fps_limit_combo.isEnabled())
+            d._use_wined3d_cb.setChecked(False)
+            self.assertTrue(d._fps_limit_combo.isEnabled())
+        self.edit(select)
+        p = self.plan()
+        self.assertEqual(p.env["DXVK_FRAME_RATE"], "30")
+        self.assertEqual(p.env["DXVK_HUD"], "fps,frametimes,scale=1.2,opacity=0.8")
+        self.assertFalse(p.mh_on)
+        self.assertNotIn("MANGOHUD", p.env)
+
     def test_hdr_forces_wayland_without_overwriting_user_choice(self):
         def enable(d):
             d._hdr_cb.setChecked(True)
@@ -126,7 +169,7 @@ class DialogTests(DesktopCase):
             dialog._upscale_cb.setChecked(True)
             dialog._upscale_cb.setChecked(False)
             for cb in (dialog._hdr_cb, dialog._no_esync_cb, dialog._no_fsync_cb,
-                       dialog._no_ntsync_cb, dialog._fsr4_cb):
+                       dialog._no_ntsync_cb, dialog._fsr4_cb, dialog._proton_fps_cb):
                 self.assertFalse(cb.isEnabled())
         dialog._sync_wine_toggle_state()
         self.assertTrue(dialog._hdr_cb.isEnabled())

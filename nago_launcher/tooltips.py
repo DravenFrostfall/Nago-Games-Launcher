@@ -553,6 +553,12 @@ MANGOHUD = ("Show frame rate, temperatures and other performance stats while you
 MANGOHUD_MISSING = ("Install MangoHud with your distribution’s package manager, then reopen "
                     "this window.\n\n"
                     "On Fedora, run `sudo dnf install mangohud`.")
+PROTON_FPS = ("Use DXVK or VKD3D-Proton to limit DirectX games. MangoHud can still show "
+              "stats without limiting FPS. With MangoHud off, DXVK shows FPS and a frame-time graph. "
+              "DirectX 12 needs MangoHud for stats. This setting overrides DXVK_FRAME_RATE and "
+              "VKD3D_FRAME_RATE.\n\nFor OpenGL or Vulkan games, turn this off to use MangoHud.")
+PROTON_FPS_LIMIT = ("Set the DirectX frame limit for this game. No FPS cap disables the "
+                    "Proton limit. MangoHud’s Shift+F1 shortcut won’t change this limit.")
 FPS_LIMIT = ("Limit this game’s frame rate with MangoHud.\n\n"
              "Press Shift+F1 to cycle through your `fps_limit` values and 240 FPS. Your "
              "MangoHud config file stays unchanged.\n\n"

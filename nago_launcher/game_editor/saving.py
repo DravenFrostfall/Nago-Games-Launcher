@@ -250,6 +250,7 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "pending_cover_path":  dialog._pending_cover_path,
         "upscale_model":       (dialog._upscale_model_combo.currentData() if hasattr(dialog, "_upscale_model_combo") else "fast") or "fast",
         "upscale_crop":        game_settings.crop_value(e.text() for e in dialog._upscale_crop_edits),
+        "proton_fps":          int(dialog._proton_fps_cb.isChecked()),
         "fps_limit":           (dialog._fps_limit_combo.currentData()
                                 if hasattr(dialog, "_fps_limit_combo") else 0) or 0,
         # Preserve card edits unless the user changed the rating here.

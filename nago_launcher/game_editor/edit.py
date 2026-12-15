@@ -340,7 +340,7 @@ class EditGameLayout:
 
         # ── Live status lines in the nav ────────────────────────────────────
         _watch_toggles = [getattr(self, n, None) for n in (
-            "_hdr_cb", "_gamescope_cb", "_mangohud_cb", "_fsr4_cb", "_opti_cb",
+            "_hdr_cb", "_gamescope_cb", "_mangohud_cb", "_proton_fps_cb", "_use_wined3d_cb", "_fsr4_cb", "_opti_cb",
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
             "_st_legacy_dx", "_legacy_dx_cb", "_st_opti_sw",
@@ -606,12 +606,6 @@ class EditGameLayout:
                 self._gamescope_cb.setSwitch("")
                 if is_pg:
                     self._fsr4_cb.setSwitch("", label="FSR4 upgrade")
-                # HDR and Gamescope (plain switches) share the first row, half
-                # each; MangoHud has the second row to itself with its FPS cap
-                # on the right, as Steam games and Upscaling have it. The old
-                # 2x2 grid put the cap under MangoHud but beside Gamescope, so
-                # it read either way. Two rows, not three: the page has no
-                # height to spare above the rt-upscaler block.
                 self._mangohud_cb.setSwitch(self._MH_DESC_OFF)
                 self._fps_limit_combo.setItemText(0, "No FPS cap")
                 self._sync_mh_desc()
@@ -627,7 +621,11 @@ class EditGameLayout:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
                 v.addWidget(section_divider())     # MangoHud + its cap read as their own row
-                v.addWidget(self._v2_row(self._mangohud_cb, self._fps_limit_combo))
+                fps_row = self._v2_row(self._mangohud_cb, self._fps_limit_combo)
+                if is_pg:
+                    self._proton_fps_cb.setSwitch("DXVK / VKD3D")
+                    fps_row.layout().insertWidget(1, self._proton_fps_cb, 1)
+                v.addWidget(fps_row)
             v.addWidget(section_divider())
             _uh = QHBoxLayout()
             _uh.setContentsMargins(0, 0, 0, 0)

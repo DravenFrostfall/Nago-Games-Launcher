@@ -92,11 +92,6 @@ class GameGraphics:
         self._gamescope_cb.setChecked(self._gamescope_installed and self._display_prefs.gamescope)
         self._gamescope_cb.toggled.connect(self._on_gamescope_toggled)
 
-        # ── MangoHud checkbox — forces MANGOHUD=1/0 at launch, overriding
-        # both global and per-game env vars (the most specific layer wins).
-        # Same missing-binary stash pattern as Gamescope above. Only acts when
-        # checked (force-enables MANGOHUD); unchecked leaves global/per-game
-        # env vars in control.
         self._mangohud_installed = bool(shutil.which("mangohud"))
         self._mangohud_cb = NAGOCheckBox("MangoHud")
         self._mangohud_cb.setChecked(self._mangohud_installed and self._display_prefs.mangohud)
@@ -107,13 +102,9 @@ class GameGraphics:
             self._mangohud_cb.setToolTip(tips.MANGOHUD_MISSING)
         self._mangohud_cb.toggled.connect(lambda on: setattr(self._display_prefs, "mangohud", on))
 
-        # ── FPS limit dropdown — sets MANGOHUD_CONFIG=fps_limit=N at launch.
-        # Per-launch env var, takes priority over MangoHud.conf, and doesn't
-        # touch the global config file at all. Only meaningful when MangoHud
-        # is actually loaded, so it's disabled whenever the checkbox above is
-        # unchecked (mirrors the upscale-model combo's enable-follows-checkbox
-        # pattern). The choice is the STARTING cap: the config file's own
-        # fps_limit list follows it, so Shift+F1 still cycles in-game.
+        self._proton_fps_cb = NAGOCheckBox("Proton limiter")
+        self._proton_fps_cb.setChecked(bool(self.game.get("proton_fps")))
+        self._proton_fps_cb.toggled.connect(lambda _: self._sync_mangohud_state())
         _FPS_LIMITS = [
             (0,   "Unlimited"),
             (30,  "30 FPS"),
@@ -143,7 +134,7 @@ class GameGraphics:
 
         # ── Display controls ──────────────────────────────────────────────
         for _w in (self._hdr_cb, self._gamescope_cb, self._mangohud_cb,
-                   self._fps_limit_combo):
+                   self._proton_fps_cb, self._fps_limit_combo):
             _w.setParent(self._park)
 
     def _build_optiscaler_controls(self):
@@ -518,7 +509,12 @@ class GameGraphics:
             if cb is None or combo is None or not getattr(cb, "_switch", False):
                 continue
             capped = bool(combo.currentData() or 0) and combo.isEnabled()
-            if cb.isChecked():
+            if cb is self._mangohud_cb and not self._proton_fps_cb.isHidden():
+                limiter = self._proton_fps_cb
+                capped = capped and not (limiter.isEnabled() and limiter.isChecked())
+                want = ("HUD + cap" if cb.isChecked() else "Cap only") if capped else (
+                    self._MH_DESC_ON if cb.isChecked() else self._MH_DESC_OFF)
+            elif cb.isChecked():
                 want = self._MH_DESC_CAPPED if capped else self._MH_DESC_ON
             else:
                 want = self._MH_DESC_HIDDEN if capped else self._MH_DESC_OFF
@@ -564,11 +560,22 @@ class GameGraphics:
         cb.setVisible(not _steam)
         combo.setVisible(not _steam)
         cb.setEnabled(_installed and not _nwjs)
-        combo.setEnabled(_installed and not _nwjs)
-        if _installed:
-            _why = tips.NWJS_NO_MANGOHUD
-            cb.setToolTip(_why if _nwjs else getattr(self, "_mh_tooltip", ""))
-            combo.setToolTip(_why if _nwjs else getattr(self, "_fps_tooltip", ""))
+        pg = kind in ("proton", "gog")
+        wine = self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL
+        available = pg and not (_nwjs or wine or self._use_wined3d_cb.isChecked())
+        limiter = self._proton_fps_cb
+        limiter.setVisible(pg)
+        limiter.setEnabled(available)
+        limiter.setToolTip(tips.PROTON_FPS if available else
+                           "Requires Proton with DXVK or VKD3D-Proton. The FPS dropdown falls back "
+                           "to MangoHud if available.")
+        proton = available and limiter.isChecked()
+        combo.setEnabled(proton or (_installed and not _nwjs))
+        cb.setToolTip(tips.MANGOHUD_MISSING if not _installed else
+                      tips.NWJS_NO_MANGOHUD if _nwjs else self._mh_tooltip)
+        combo.setToolTip(tips.PROTON_FPS_LIMIT if proton else
+                         tips.MANGOHUD_MISSING if not _installed else
+                         tips.NWJS_NO_MANGOHUD if _nwjs else self._fps_tooltip)
         self._sync_mh_desc()
 
     # ── FSR version detection ──────────────────────────────────────────────

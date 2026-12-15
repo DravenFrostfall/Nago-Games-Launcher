@@ -447,36 +447,42 @@ def apply_overlays(plan: LaunchPlan) -> None:
     _wrappers(plan)
 
 
+def _apply_proton_limiter(plan: LaunchPlan, fps: int) -> bool:
+    """Let the active DirectX translation layer enforce the selected limit."""
+    game, env = plan.game, plan.env
+    if (not game.get("proton_fps") or plan.runner.kind != "umu"
+            or plan.gtype not in ("proton", "gog") or game.get("use_wined3d")
+            or env.get("PROTON_USE_WINED3D") == "1"):
+        return False
+
+    env["DXVK_FRAME_RATE"] = env["VKD3D_FRAME_RATE"] = str(fps)
+    _NAGOLog.launch(f"Proton FPS     DXVK / VKD3D-Proton: {fps or 'unlimited'}")
+    if game.get("mangohud_enabled") or env.get("MANGOHUD") == "1":
+        # Keep the overlay, but prevent a second cap from MangoHud.conf or the hotkey cycle.
+        cfg = env.get("MANGOHUD_CONFIG") or "read_cfg"
+        terms = [t for t in cfg.split(",") if t.partition("=")[0].strip().lower() != "fps_limit"]
+        env["MANGOHUD_CONFIG"] = ",".join([*terms, "fps_limit=0"])
+    else:
+        env.setdefault("DXVK_HUD", "fps,frametimes,scale=1.2,opacity=0.8")
+    return True
+
+
 def _mangohud_env(plan: LaunchPlan) -> None:
-    """The MangoHud switch forces MANGOHUD=1. Off with an FPS cap: MangoHud
-    runs hidden, just for the cap, unless you set MANGOHUD=0 yourself.
-    Not through NW.js (the wrapper hangs nw). Steam entries never get it."""
+    """Load MangoHud for a visible overlay or for its own hidden limiter."""
     game, env = plan.game, plan.env
     fps = int(game.get("fps_limit", 0) or 0)
+    proton_cap = _apply_proton_limiter(plan, fps)
     mh_user = (plan.typed_env.get("MANGOHUD") or plan.global_env.get("MANGOHUD") or "").strip()
     switch_on = bool(game.get("mangohud_enabled", 0))
-    hidden = plan.gtype != "steam" and not switch_on and fps > 0 and mh_user != "0"
+    hidden = not proton_cap and plan.gtype != "steam" and not switch_on and fps > 0 and mh_user != "0"
     plan.mh_on = plan.gtype != "steam" and (switch_on or hidden)
     if plan.mh_on and plan.runner.kind == "nwjs":
         _NAGOLog.launch("mangohud       skipped (not supported through NW.js)")
     if not plan.mh_on or plan.runner.kind == "nwjs":
         return
     env["MANGOHUD"] = "1"
-    cycle, src = mangohud_fps_cycle(game.get("exe_path", ""), plan.gtype,
-                                    env.get("MANGOHUD_CONFIGFILE", ""))
-    if fps:
-        env["MANGOHUD_CONFIG"] = merge_mangohud_fps_limit(
-            env.get("MANGOHUD_CONFIG", ""), fps, nago_fps_cycle(cycle))
-        _NAGOLog.launch(
-            f"mangohud fps   start {fps}, Shift+F1 cycle from "
-            + (src if cycle else "(no fps_limit list found — unlimited)")
-            + " + " + "+".join(str(v) for v in MANGOHUD_FPS_CYCLE_EXTRA))
-    else:
-        unc = mangohud_uncapped_config(env.get("MANGOHUD_CONFIG", ""), cycle)
-        if unc != env.get("MANGOHUD_CONFIG", ""):
-            env["MANGOHUD_CONFIG"] = unc
-            _NAGOLog.launch(f"mangohud fps   start unlimited (your list in {src} "
-                            f"starts at {cycle[0]}; Shift+F1 still cycles it)")
+    if not proton_cap:
+        _apply_mangohud_limit(plan, fps)
     if hidden:
         env["MANGOHUD_CONFIG"] = mangohud_add_no_display(env.get("MANGOHUD_CONFIG", ""))
         _NAGOLog.launch("mangohud       HUD hidden (FPS cap only — Right Shift+F12 shows it)")
@@ -491,6 +497,25 @@ def _mangohud_env(plan: LaunchPlan) -> None:
         if _dropped:
             _NAGOLog.launch("mangohud       not hidden on (MangoHud's 255-character limit): "
                             + ", ".join(_dropped))
+
+
+def _apply_mangohud_limit(plan: LaunchPlan, fps: int) -> None:
+    game, env = plan.game, plan.env
+    cycle, src = mangohud_fps_cycle(game.get("exe_path", ""), plan.gtype,
+                                   env.get("MANGOHUD_CONFIGFILE", ""))
+    if fps:
+        env["MANGOHUD_CONFIG"] = merge_mangohud_fps_limit(
+            env.get("MANGOHUD_CONFIG", ""), fps, nago_fps_cycle(cycle))
+        _NAGOLog.launch(
+            f"mangohud fps   start {fps}, Shift+F1 cycle from "
+            + (src if cycle else "(no fps_limit list found — unlimited)")
+            + " + " + "+".join(str(v) for v in MANGOHUD_FPS_CYCLE_EXTRA))
+    else:
+        unc = mangohud_uncapped_config(env.get("MANGOHUD_CONFIG", ""), cycle)
+        if unc != env.get("MANGOHUD_CONFIG", ""):
+            env["MANGOHUD_CONFIG"] = unc
+            _NAGOLog.launch(f"mangohud fps   start unlimited (your list in {src} "
+                            f"starts at {cycle[0]}; Shift+F1 still cycles it)")
 
 
 def _upscaler_env(plan: LaunchPlan) -> None:
