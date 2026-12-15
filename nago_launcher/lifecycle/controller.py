@@ -712,7 +712,8 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             _NAGOLog.launch("  crop           "
                             + "  ".join(f"{s}={px}" for s, px in zip(sides, crop) if px))
         _NAGOLog.launch("  status         looking for the game window (every 0.5s, up to 90s)")
-        env, gname = plan.env, game["name"]
+        env = plan.upscale_env
+        gname = game["name"]
 
         def _on_ready(_bin: str, _title: str, _model: str, _gid: int, _log_msg: str):
             if _log_msg:

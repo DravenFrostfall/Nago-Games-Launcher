@@ -178,15 +178,22 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn("PROTONPATH", p.env)
         self.assertFalse(p.umu_checks)
 
-    def test_upscaling_preserves_game_hud_and_fps_cap(self):
-        for binary in (None, "/upscale"):
-            with patch("shutil.which", side_effect=lambda name: binary if name == "upscale" else "/" + name):
-                for visible in (0, 1):
-                    p = self.plan(upscale_enabled=1, mangohud_enabled=visible, fps_limit=30)
-                    self.assertEqual(p.upscale_bin, binary or "")
-                    self.assertEqual(p.env["MANGOHUD"], "1")
-                    self.assertIn("fps_limit=30", p.env["MANGOHUD_CONFIG"])
-                    self.assertEqual("no_display" in p.env["MANGOHUD_CONFIG"], not visible)
+    def test_upscaling_moves_only_visible_hud_and_requires_binary(self):
+        with patch("shutil.which", side_effect=lambda name: "/" + name):
+            for visible in (0, 1):
+                p = self.plan(upscale_enabled=1, mangohud_enabled=visible, fps_limit=30)
+                for env in (p.env, p.upscale_env):
+                    self.assertEqual(env["MANGOHUD"], "1")
+                self.assertIn("fps_limit=30", p.env["MANGOHUD_CONFIG"])
+                limits = [t for t in p.upscale_env["MANGOHUD_CONFIG"].split(",") if t.startswith("fps_limit=")]
+                self.assertEqual(limits, ["fps_limit=0"])
+                self.assertIn("no_display=1", p.env["MANGOHUD_CONFIG"])
+                self.assertEqual("no_display" in p.upscale_env["MANGOHUD_CONFIG"], not visible)
+        with patch("shutil.which", side_effect=lambda name: None if name == "upscale" else "/" + name):
+            for enabled in (0, 1):
+                p = self.plan(upscale_enabled=enabled, mangohud_enabled=1, fps_limit=30)
+                self.assertNotIn("no_display", p.env["MANGOHUD_CONFIG"])
+                self.assertFalse(p.upscale_env)
 
     def test_gamescope_and_mangohud_order(self):
         with patch("shutil.which", side_effect=lambda name: "/" + name):

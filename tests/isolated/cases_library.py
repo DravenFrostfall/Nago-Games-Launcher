@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from nago_launcher import config as profile, db, library_page
+from nago_launcher.launch_build import _upscaler_env
 from nago_launcher.settings_page import SettingsPage
 from profile_case import DesktopCase
 
@@ -38,25 +39,42 @@ class LibraryTests(DesktopCase):
         self.assertEqual(self.page.last_count, 3)
         self.assertEqual(self.page._empty_lbl_e.text(), "No matches found")
 
-    def test_upscaler_inherits_game_hud_and_fps_cap(self):
+    def test_upscaler_gets_uncapped_hud_and_game_keeps_hidden_limiter(self):
         controller = self.page.lifecycle
         controller._running_games[1] = (Mock(), "")
         self.addCleanup(controller._running_games.clear)
         self.addCleanup(controller._upscale_procs.clear)
-        for config in ("read_cfg,fps_limit=30", "read_cfg,fps_limit=30,no_display"):
-            env = {"MANGOHUD": "1", "MANGOHUD_CONFIG": config,
-                   "MANGOHUD_CONFIGFILE": "/custom/hud.conf", "DISPLAY": ":1"}
+        for settings, expected, output in (
+            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "read_cfg,fps_limit=30+60+0,gpu_temp"},
+             "read_cfg,fps_limit=30+60+0,gpu_temp,no_display=1", "read_cfg,gpu_temp,fps_limit=0"),
+            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "fps_limit=30,no_display"},
+             "fps_limit=30,no_display", "no_display,fps_limit=0"),
+            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "no_display=0,fps_limit=30"},
+             "no_display=1,fps_limit=30", "no_display=0,fps_limit=0"),
+            ({"MANGOHUD": "1"}, "read_cfg,no_display=1", "read_cfg,fps_limit=0"),
+            ({"MANGOHUD": "0"}, None, None),
+            ({}, None, None),
+        ):
+            env = {**settings, "MANGOHUD_CONFIGFILE": "/custom/hud.conf", "DISPLAY": ":1"}
             plan = SimpleNamespace(game={"id": 1, "name": "Test", "upscale_enabled": 1},
-                                   gtype="proton", upscale_bin="upscale", pfx="", env=env.copy())
-            with self.subTest(config=config), patch("nago_launcher.launch._UpscalerLaunchWorker") as worker, \
+                                   gtype="proton", upscale_bin="", pfx="", env=env.copy())
+            with self.subTest(settings=settings), patch("nago_launcher.launch._UpscalerLaunchWorker") as worker, \
                     patch("nago_launcher.lifecycle.controller.subprocess.Popen") as spawn, \
                     patch("nago_launcher.lifecycle.controller.threading.Thread"):
+                with patch("shutil.which", return_value="upscale"):
+                    _upscaler_env(plan)
+                env.update(PROTON_ENABLE_WAYLAND="0", PROTON_USE_WAYLAND="0")
                 controller._start_upscaler(plan)
                 ready = worker.return_value.ready.connect.call_args.args[0]
                 ready("upscale", "Test", "fast", 1, "")
                 child = spawn.call_args.kwargs["env"]
+                expected_env = env.copy()
+                if expected is not None:
+                    expected_env["MANGOHUD_CONFIG"] = expected
+                if output is not None:
+                    env["MANGOHUD_CONFIG"] = output
                 self.assertEqual(child, env)
-                self.assertEqual(plan.env, env)
+                self.assertEqual(plan.env, expected_env)
 
     def test_last_hdr_game_restores_display_once(self):
         self.page.lifecycle._hdr_games = {1: "restore", 2: ""}
