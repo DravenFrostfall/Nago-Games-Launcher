@@ -64,12 +64,9 @@ def mangohud_uncapped_config(existing_config: str, cycle: list | None) -> str:
 _MH_NO_DISPLAY_RE = re.compile(r"(?:^|,)\s*no_display\b", re.IGNORECASE)
 
 
-def mangohud_add_no_display(cfg: str, *, force: bool = False) -> str:
+def mangohud_add_no_display(cfg: str) -> str:
     """cfg with no_display=1 appended, unless it already says no_display
-    (a value you typed yourself wins unless hiding the HUD in the captured game)."""
-    if force and cfg:
-        cfg = re.sub(r"(^|,)\s*no_display\s*=[^,]*", r"\1no_display=1", cfg,
-                     flags=re.IGNORECASE)
+    (a value you typed yourself wins). read_cfg stays first."""
     if _MH_NO_DISPLAY_RE.search(cfg or ""):
         return cfg
     return f"{cfg},no_display=1" if cfg else "no_display=1"
