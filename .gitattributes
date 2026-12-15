@@ -2,6 +2,7 @@
 /tests           export-ignore
 /benchmarks      export-ignore
 /docs            export-ignore
+/screenshots     export-ignore
 /MASTER_PLAN.md  export-ignore
 /TODO.md         export-ignore
 /AGENTS.md       export-ignore
