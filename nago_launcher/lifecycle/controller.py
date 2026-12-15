@@ -22,6 +22,7 @@ from ..tools import _umu_mark
 from ..processes import _proc_tree_pids
 from ..wine_reg import _restore_tool_dpi
 from ..launch_build import fill_plan, new_plan
+from ..launch_options import mangohud_add_no_display
 from ..runners import LaunchAbort, game_runner, nwjs_path
 from .backups import ExitBackups
 from .graphics import GraphicsDetection
@@ -712,12 +713,12 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             _NAGOLog.launch("  crop           "
                             + "  ".join(f"{s}={px}" for s, px in zip(sides, crop) if px))
         _NAGOLog.launch("  status         looking for the game window (every 0.5s, up to 90s)")
-        # The captured game already includes its HUD. Enabling MangoHud on
-        # the output surface draws it twice and can cap the upscaler too.
+        # Keep the upscaler's frame limiter. The captured image already
+        # contains the game's HUD, so hide only the second overlay.
         env = plan.env.copy()
-        for key in ("MANGOHUD", "MANGOHUD_CONFIG", "MANGOHUD_CONFIGFILE"):
-            env.pop(key, None)
-        env["DISABLE_MANGOHUD"] = "1"
+        if env.get("MANGOHUD") == "1":
+            cfg = env.get("MANGOHUD_CONFIG") or "read_cfg"
+            env["MANGOHUD_CONFIG"] = mangohud_add_no_display(cfg, force=True)
         gname = game["name"]
 
         def _on_ready(_bin: str, _title: str, _model: str, _gid: int, _log_msg: str):

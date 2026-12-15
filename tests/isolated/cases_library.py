@@ -38,27 +38,36 @@ class LibraryTests(DesktopCase):
         self.assertEqual(self.page.last_count, 3)
         self.assertEqual(self.page._empty_lbl_e.text(), "No matches found")
 
-    def test_upscaler_does_not_inherit_game_hud_or_fps_cap(self):
+    def test_upscaler_hides_duplicate_hud_but_preserves_frame_limiter(self):
         controller = self.page.lifecycle
         controller._running_games[1] = (Mock(), "")
         self.addCleanup(controller._running_games.clear)
         self.addCleanup(controller._upscale_procs.clear)
-        for config in ("read_cfg,fps_limit=30", "read_cfg,fps_limit=30,no_display"):
-            env = {"MANGOHUD": "1", "MANGOHUD_CONFIG": config,
-                   "MANGOHUD_CONFIGFILE": "/custom/hud.conf", "DISPLAY": ":1"}
+        for settings, expected in (
+            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "read_cfg,fps_limit=30"},
+             "read_cfg,fps_limit=30,no_display=1"),
+            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "fps_limit=30,no_display"},
+             "fps_limit=30,no_display"),
+            ({"MANGOHUD": "1", "MANGOHUD_CONFIG": "no_display=0,fps_limit=30"},
+             "no_display=1,fps_limit=30"),
+            ({"MANGOHUD": "1"}, "read_cfg,no_display=1"),
+            ({"MANGOHUD": "0"}, None),
+            ({}, None),
+        ):
+            env = {**settings, "MANGOHUD_CONFIGFILE": "/custom/hud.conf", "DISPLAY": ":1"}
             plan = SimpleNamespace(game={"id": 1, "name": "Test", "upscale_enabled": 1},
                                    gtype="proton", upscale_bin="upscale", pfx="", env=env.copy())
-            with self.subTest(config=config), patch("nago_launcher.launch._UpscalerLaunchWorker") as worker, \
+            with self.subTest(settings=settings), patch("nago_launcher.launch._UpscalerLaunchWorker") as worker, \
                     patch("nago_launcher.lifecycle.controller.subprocess.Popen") as spawn, \
                     patch("nago_launcher.lifecycle.controller.threading.Thread"):
                 controller._start_upscaler(plan)
                 ready = worker.return_value.ready.connect.call_args.args[0]
                 ready("upscale", "Test", "fast", 1, "")
                 child = spawn.call_args.kwargs["env"]
-                self.assertEqual(child["DISPLAY"], ":1")
-                self.assertNotIn("MANGOHUD", child)
-                self.assertNotIn("MANGOHUD_CONFIG", child)
-                self.assertNotIn("MANGOHUD_CONFIGFILE", child)
+                expected_env = env.copy()
+                if expected is not None:
+                    expected_env["MANGOHUD_CONFIG"] = expected
+                self.assertEqual(child, expected_env)
                 self.assertEqual(plan.env, env)
 
     def test_last_hdr_game_restores_display_once(self):
