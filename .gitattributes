@@ -1,0 +1,13 @@
+# Keep development tools and project notes out of source archives.
+/tests           export-ignore
+/benchmarks      export-ignore
+/docs            export-ignore
+/MASTER_PLAN.md  export-ignore
+/TODO.md         export-ignore
+/AGENTS.md       export-ignore
+/CLAUDE.md       export-ignore
+
+# Repository configuration
+/.github         export-ignore
+/.gitignore      export-ignore
+/.gitattributes  export-ignore
