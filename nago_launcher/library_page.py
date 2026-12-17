@@ -44,7 +44,7 @@ from .wine_reg import _prefix_run_scale, _restore_tool_dpi
 from .run_in_prefix import _RunInPrefixWorker
 from .library_grid import _LibraryGrid
 from .removal import (
-    _install_delete_target, _move_to_trash, _identity, _prefix_wipe_target, _rmtree_checked,
+    _install_delete_target, _move_to_trash, _identity, _prefix_wipe_target, prefix_wipe_check, _rmtree_checked,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
 from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
@@ -963,10 +963,18 @@ class LibraryPage(QWidget):
         """Only offer Trash for a verified, exclusively owned prefix."""
         gid = game["id"]
         gname = game.get("name", "Game")
-        pfx = _prefix_wipe_target(game)
+        pfx, why = prefix_wipe_check(game)
         if pfx is None:
-            NAGOMessageBox.warning(self, "Prefix kept",
-                                   "This prefix is shared, missing or cannot be safely removed.")
+            # Say which check stopped it: one catch-all sentence for all of
+            # them left no way to tell (or fix) what was wrong.
+            import html
+            try:
+                where = str(resolve_prefix(game, persist=False))
+            except Exception:
+                where = ""
+            NAGOMessageBox.warning(
+                self, "Prefix kept", html.escape(why)
+                + (f"<br><br><code>{html.escape(where)}</code>" if where else ""))
             return
         identity = _identity(pfx)
         pfx_str = str(pfx)

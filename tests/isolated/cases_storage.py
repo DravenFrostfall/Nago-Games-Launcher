@@ -191,6 +191,47 @@ class PrefixTests(ProfileCase):
             self.con.commit()
             self.assertFalse(removal._safe_prefix_folder(new))
 
+    def test_prefix_kept_says_which_check_stopped_it(self):
+        pfx = self.prefixes / "Demo@1"
+        pfx.mkdir()
+        (pfx / "system.reg").write_text("WINE REGISTRY Version 2\n")
+        game = dict(self.game, prefix_path=str(pfx))
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.assertEqual(removal.prefix_wipe_check(game), (pfx, ""))
+            self.assertIn("didn't create", removal.prefix_wipe_check(dict(game, prefix_owned=0))[1])
+            self.con.execute("INSERT INTO history(name,game_type,exe_path,prefix_path,moved_at) "
+                             "VALUES ('Old Demo','proton','a.exe',?,'2026')", (str(pfx),))
+            self.con.commit()
+            self.assertEqual(removal.prefix_wipe_check(game),
+                             (None, "Old Demo (in History) uses this prefix too."))
+            self.con.execute("DELETE FROM history")
+            self.con.execute("INSERT INTO games(name,game_type,exe_path) VALUES "
+                             "('Mod Tool','native',?)", (str(pfx / "drive_c" / "t.exe"),))
+            self.con.commit()
+            self.assertEqual(removal.prefix_wipe_check(game)[1],
+                             "Mod Tool is installed inside this prefix.")
+        missing = dict(game, prefix_path=str(self.prefixes / "gone"))
+        self.assertIn("doesn't exist", removal.prefix_wipe_check(missing)[1])
+
+    def test_legacy_backup_is_this_games_unless_another_entry_shares_its_title(self):
+        from nago_launcher import saves_ui
+        self.con.execute("UPDATE games SET ludusavi_title='Demo: Remastered', backup_key='1'")
+        self.con.commit()
+        game = dict(self.game, backup_key="1")
+        title = "Demo: Remastered"
+        v = [dict(name="b1", root="/old", legacy=True, title=title)]
+        self.assertEqual(saves_ui.legacy_title_users(game, title), [])
+        self.assertEqual(saves_ui._legacy_refusal(game, v), "")
+        # Its own History record doesn't count; someone else's does.
+        self.con.execute("INSERT INTO history(name,ludusavi_title,backup_key,moved_at) "
+                         "VALUES ('Demo','Demo: Remastered','1','2026')")
+        self.con.execute("INSERT INTO games(name,game_type,exe_path) "
+                         "VALUES ('Demo_ Remastered','proton','b.exe')")   # same folder name
+        self.con.commit()
+        self.assertEqual(saves_ui.legacy_title_users(game, title), ["Demo_ Remastered"])
+        self.assertIn("Demo_ Remastered also matches", saves_ui._legacy_refusal(game, v))
+        self.assertEqual(saves_ui._legacy_refusal(game, v, root="/elsewhere"), "")
+
     def test_install_deletion_rejects_other_entries_and_sibling_path_prefixes(self):
         folder = self.root / "Game"
         folder.mkdir()

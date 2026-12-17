@@ -19,7 +19,7 @@ from .common import (
     _fmt_stamp_short, _home_short, _human_size, NAGO_MANUAL_BACKUPS,
 )
 from .logs import _NAGOLog
-from .db import db_get_game
+from .db import db_con, db_get_game
 from .theme import _t
 from .icons import ph_icon
 from .widgets_base import _ResizableDialog, LeftDoubleClickList, NAGOMessageBox
@@ -36,6 +36,59 @@ def _ludusavi_sanitize_title(title: str) -> str:
     invalid = '\\/:*?"<>|\0'
     name = "".join("_" if c in invalid else c for c in title)
     return name.rstrip(" .")   # ludusavi trims trailing spaces/dots
+
+
+def legacy_title_users(game: dict, title: str) -> "list[str] | None":
+    """Other entries (library and History) whose saves match the same
+    Ludusavi title as `title`, so share its folder in the old shared backup
+    roots. [] = only this game's; None = the library couldn't be read.
+
+    The old roots keep one folder per title, so a backup there belongs to
+    every entry matched to that title. Codex's safety pass refused every
+    delete there ("may belong to another game") even when no other entry
+    could; this is the check the code had before, with History added."""
+    want = _ludusavi_sanitize_title(title or "").casefold()
+    if not want:
+        return None
+    gid = game.get("id")
+    key = str(game.get("backup_key") or gid or "")
+    try:
+        con = db_con()
+        try:
+            rows = [r for r in con.execute(
+                "SELECT id, name, ludusavi_title, backup_key FROM games")
+                if r[0] != gid]
+            rows += list(con.execute(
+                "SELECT NULL, name || ' (in History)', ludusavi_title, backup_key FROM history"))
+        finally:
+            con.close()
+    except Exception as e:
+        _NAGOLog.session(f"[warn] legacy_title_users: {e}")
+        return None
+    out = []
+    for _id, name, ltitle, bkey in rows:
+        if key and str(bkey or "") == key:
+            continue        # this game's own History record
+        mine = (ltitle or "").strip() or (name or "").strip()
+        if _ludusavi_sanitize_title(mine).casefold() == want:
+            out.append(name or "another entry")
+    return out
+
+
+def _legacy_refusal(game: dict, versions: list, root: "str | None" = None) -> str:
+    """'' when the legacy (shared-root) backups in `versions` (all roots, or
+    just `root`) are this game's alone; otherwise the message to show."""
+    titles = {v.get("title") for v in versions
+              if v.get("legacy") and (root is None or v["root"] == root)}
+    for t in titles:
+        users = legacy_title_users(game, t or "")
+        if users is None:
+            return "The library couldn't be read to check who else uses this backup."
+        if users:
+            return (f"This backup is in the old shared backup folder under the title "
+                    f"\"{t}\", which {', '.join(users)} also matches. Change one "
+                    f"entry's save match (Edit → Save backups) first.")
+    return ""
 
 
 def _db_load_game(game_id) -> dict:
@@ -278,8 +331,10 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         if not key:
             return
         root, name, vt = key
-        if any(v.get("legacy") and v["root"] == root for v in self._versions):
-            NAGOMessageBox.warning(self, "Shared Backup", "Legacy backups may belong to another game.")
+        why = _legacy_refusal(self._game, [v for v in self._versions
+                                           if (v.get("title") or self._title) == vt], root)
+        if why:
+            NAGOMessageBox.warning(self, "Shared Backup", why)
             return
         plan = backup_delete_plan(root, vt, name)
         if plan.get("error"):
@@ -320,9 +375,9 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         self._list.setCurrentRow(min(row, self._list.count() - 1))
 
     def _on_delete_all(self):
-        if any(v.get("legacy") for v in self._versions):
-            NAGOMessageBox.warning(self, "Shared Backups",
-                                   "This list includes legacy backups. Delete individual game backups instead.")
+        why = _legacy_refusal(self._game, self._versions)
+        if why:
+            NAGOMessageBox.warning(self, "Shared Backups", why)
             return
         pairs = sorted({(v.get("root", ""), v.get("title") or self._title)
                         for v in self._versions})

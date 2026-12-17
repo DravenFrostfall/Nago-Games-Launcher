@@ -61,6 +61,11 @@ Committed with tests.
   the folder itself being a link is not. Ownership checks compare resolved
   paths. A '<slug>@<id>' name marks an entry's prefix only when the entry
   stores no prefix_path (the Two Prefixes "Use Old" case needs that).
+- "Prefix kept" names the check that stopped it (prefix_wipe_check /
+  _prefix_refusal), e.g. which entry, History included, shares it.
+- Old shared backup roots (legacy): deleting there is allowed when no other
+  entry or History record matches the same Ludusavi title (saves_ui
+  legacy_title_users); otherwise the message names who does.
 - A corrupt dpi-pending.json is moved aside as `.bad-<time>` and a new record
   started; an unreadable one (OSError) is left alone for the next try.
 

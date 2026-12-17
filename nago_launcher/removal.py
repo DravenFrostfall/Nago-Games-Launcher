@@ -236,17 +236,33 @@ def _identity(path):
 
 
 def _safe_prefix_folder(path, exclude_id=None):
-    if not _identity(path) or _unsafe_delete_target(str(path)):
-        return False
+    return not _prefix_refusal(path, exclude_id)
+
+
+def _prefix_refusal(path, exclude_id=None) -> str:
+    """'' when the prefix folder may go, otherwise why not, in words for the
+    "Prefix kept" message. One catch-all sentence used to cover all of these,
+    so nobody could tell which check had stopped it."""
+    if not Path(path).exists():
+        return "The prefix folder doesn't exist."
+    if not _identity(path):
+        return "The prefix folder is a link to another folder."
+    why = _unsafe_delete_target(str(path))
+    if why:
+        return f"NAGO doesn't delete this location ({why})."
     p = Path(path)
     if {"steamapps", "compatdata"} & set(p.parts):
-        return False
+        return "It's inside a Steam library; Steam manages it."
     managed = p.parent in (get_prefixes_root(), PREFIXES_PATH) and _prefix_folder_id(p.name)
     if not (managed or is_wine_prefix(p) or is_wine_prefix(p / "pfx")):
-        return False
+        return "The folder doesn't look like a Wine prefix."
     rows = _db_rows(exclude_id)
     if rows is None:
-        return False
+        return "The library couldn't be read to check who else uses it."
+
+    def who(row):
+        name = row.get("name") or "Another entry"
+        return f"{name} (in History)" if str(row["id"]).startswith("history-") else name
     rp = _real(p)       # p may sit under a linked folder; claims are real paths
     for row in rows:
         stored = (row.get("prefix_path") or "").strip()
@@ -259,30 +275,31 @@ def _safe_prefix_folder(path, exclude_id=None):
         # repoints the entry at the old prefix before trashing its @<id> one.
         if ((not stored and _prefix_folder_id(p.name) == str(row["id"])) or
                 (other and (_is_within(other, rp) or _is_within(rp, other)))):
-            return False
+            return f"{who(row)} uses this prefix too."
         for key in ("exe_path", "install_dir"):
             value = row.get(key)
             if value and _is_within(_real(value), rp):
-                return False
-    return True
+                return f"{who(row)} is installed inside this prefix."
+    return ""
 
 
 def _prefix_wipe_target(game: dict) -> "Path | None":
-    """This entry's own Wine prefix, when NAGO may delete it: Proton/GOG only
-    (Steam's live in Steam's library and are Steam's), owned by this entry
-    rather than borrowed, used by no other game or tool, and recognisably a
-    prefix or inside NAGO's prefixes folder."""
+    return prefix_wipe_check(game)[0]
+
+
+def prefix_wipe_check(game: dict) -> "tuple[Path | None, str]":
+    """(the prefix, '') when NAGO may delete it, else (None, why not)."""
     if (game.get("game_type") or "") not in ("proton", "gog"):
-        return None
+        return None, "Only Proton and GOG entries have a prefix NAGO manages."
     if game.get("prefix_owned") not in (1, "1"):
-        return None
+        return None, ("This entry uses a prefix it didn't create (picked from "
+                      "another entry's), so it isn't this entry's to delete.")
     try:
         pfx = resolve_prefix(game, persist=False)
-    except Exception:
-        return None
-    if not _safe_prefix_folder(pfx, game.get("id")):
-        return None
-    return Path(pfx)
+    except Exception as e:
+        return None, f"The prefix couldn't be found ({e})."
+    why = _prefix_refusal(pfx, game.get("id"))
+    return (None, why) if why else (Path(pfx), "")
 
 
 def _install_inside(game: dict, folder) -> bool:
