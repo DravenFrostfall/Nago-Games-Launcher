@@ -635,7 +635,13 @@ class EditGameLayout:
                 self._fps_limit_combo.setFixedHeight(self._fps_mode.sizeHint().height())
                 _fh.addWidget(self._v2_field("Frame limit", self._fps_limit_combo), 0, _top)
                 v.addWidget(_fps_row)
-            v.addWidget(section_divider())
+            # Steam only: there the line splits Gamescope from Upscaling. On
+            # the other entries Overlay and OptiScaler read as one block of
+            # selectors stacked to line up, and a line between them broke it.
+            if is_steam:
+                v.addWidget(section_divider())
+            else:
+                v.addSpacing(6)     # title sits nearer its own row than the one above
             _uh = QHBoxLayout()
             _uh.setContentsMargins(0, 0, 0, 0)
             _uh.addWidget(section_title("OptiScaler" if is_pg else "Upscaling"))

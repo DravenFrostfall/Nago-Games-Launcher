@@ -119,7 +119,9 @@ class GameDialog(
         # The Display tab's worst case (two-line warning + rt-upscaler open)
         # fits with room to spare. 840 since OptiScaler's switch became the
         # taller Off|NAGO|Proton selector: at 820 that worst case was 6 px
-        # short (Display content 430 px vs 424 px of pane); 840 leaves 14 px.
+        # short (Display content 430 px vs 424 px of pane). Dropping the line
+        # above OptiScaler took it to 423: 1 px under 820, so 840 stays and
+        # leaves 21 px.
         # NAGO ships its own font
         # (Inter), so the measurement holds on every system. A fixed number
         # on purpose — the dialog must not resize itself.
