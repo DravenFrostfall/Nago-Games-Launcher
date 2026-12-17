@@ -11,10 +11,9 @@ Nothing half-done. The last feature (Off / MangoHud / Proton FPS limiter,
 editable DXVK_HUD, da763cc) is committed and covered by tests.
 
 ## Unverified (tests pass, not tried in a real game)
-- OptiPatcher fix (17 Dec): NAGO now writes `[Plugins] Path` so OptiScaler
-  0.9.5 actually loads OptiPatcher.asi. Before, it never loaded (RDR2 log had
-  no `Loaded: ...OptiPatcher.asi` line). Confirm in RDR2: that log line, then
-  `Game patching is successful`, then DLSS selectable in the game's settings.
+- RDR2 + OptiScaler: works since the OptiPatcher fix (88c0075, confirmed by
+  the owner's log: patching successful, DLSS replaced by FSR 4). Open: the
+  Insert menu doesn't appear in game. Suspect Wine Wayland input; untested.
 - MangoHud with the rt-upscaler: one visible HUD on the upscaled output, FPS
   cap applied to both the game and the upscaler. Took nine commits on
   15 Dec to settle, so confirm it in a real game before changing it again.
