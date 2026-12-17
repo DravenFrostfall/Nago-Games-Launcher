@@ -620,7 +620,19 @@ class EditGameLayout:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
                 v.addWidget(section_divider())
-                v.addWidget(self._v2_row(self._fps_mode, self._fps_limit_combo))
+                # Captions: "Off" means no overlay, not no cap. A 90 FPS cap
+                # with Off still runs MangoHud hidden to enforce it.
+                _fps_row = QWidget()
+                _fh = QHBoxLayout(_fps_row)
+                _fh.setContentsMargins(0, 0, 0, 0)
+                _fh.setSpacing(12)
+                _top = Qt.AlignmentFlag.AlignTop
+                _fh.addWidget(self._v2_field("Overlay", self._fps_mode), 1, _top)
+                # Same height as the selector, so captions and bottoms line up.
+                self._fps_limit_combo.setFixedWidth(self._V2_COMBO_W)
+                self._fps_limit_combo.setFixedHeight(self._fps_mode.sizeHint().height())
+                _fh.addWidget(self._v2_field("Frame limit", self._fps_limit_combo), 0, _top)
+                v.addWidget(_fps_row)
             v.addWidget(section_divider())
             _uh = QHBoxLayout()
             _uh.setContentsMargins(0, 0, 0, 0)
