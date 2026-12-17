@@ -455,6 +455,8 @@ class SessionMonitor:
                 _NAGOLog.launch(f"Session time   {mins} min")
             threading.Thread(target=self._log_resolved_proton, args=(gid,),
                              name="nago-exit-proton", daemon=True).start()
+            threading.Thread(target=self._report_crash_hint, args=(gid,),
+                             name="nago-exit-crash-hint", daemon=True).start()
 
         def tool_dpi():
             # Waits for the prefix to go idle, so threaded.
@@ -494,6 +496,26 @@ class SessionMonitor:
         except Exception as e:
             self.status_message.emit(f"Post-exit command failed: {e}")
             _NAGOLog.launch(f"[error] Post-exit command failed: {type(e).__name__}")
+
+    def _report_crash_hint(self, gid: int) -> None:
+        """Thread: a crash line with a known fix in the game's log (see
+        crash_hints) goes to the status bar. Off the UI thread: reads the log."""
+        from ..crash_hints import crash_hint
+        try:
+            with closing(db_con()) as con:
+                cur = con.execute("SELECT * FROM games WHERE id=?", (gid,))
+                row = cur.fetchone()
+                game = dict(zip((c[0] for c in cur.description), row)) if row else None
+            if not game:
+                return
+            text = crash_hint(NAGO_HOME / "logs" / f"{slugify(game['name'])}_{gid}.log", game)
+            if text:
+                _NAGOLog.session(f"[crash-hint] {game['name']}: {text}")
+                self.status_warning.emit(f"{game['name']}: {text}")
+        except RuntimeError:
+            pass        # page gone (app quitting)
+        except Exception as e:
+            _NAGOLog.session(f"[warn] crash hint for game {gid}: {e}")
 
     def _log_resolved_proton(self, gid: int) -> None:
         """Thread: log the Proton build umu actually ran, read back from the

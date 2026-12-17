@@ -218,6 +218,23 @@ class ErrorTests(DesktopCase):
         self.assertEqual(self.page._entry_row(1)["name"], "Changed")
         self.assertEqual(self.page._entry_row(1)["playtime_minutes"], 17)
 
+    def test_exit_with_known_crash_line_warns_in_status_bar(self):
+        from nago_launcher.common import NAGO_HOME
+        self.con.execute("UPDATE games SET game_type='proton'")
+        self.con.commit()
+        log = NAGO_HOME / "logs" / "Demo_1.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("wine: Call from 0000 to unimplemented function "
+                       "winedmo.dll.winedmo_create_video_decoder, aborting\n")
+        seen = []
+        self.sessions.status_warning.connect(seen.append)
+        self.sessions._report_crash_hint(1)
+        self.assertEqual(seen, ["Demo: Video playback crash. Try Edit → Proton → Force GStreamer."])
+        self.con.execute("UPDATE games SET video_decode_mode='winegstreamer'")
+        self.con.commit()
+        self.sessions._report_crash_hint(1)
+        self.assertEqual(len(seen), 1)
+
     def test_corrupt_dpi_notes_survive_new_run(self):
         # The unreadable record is kept beside it for a look by hand, and the
         # new run is recorded again (it used to block every later record).

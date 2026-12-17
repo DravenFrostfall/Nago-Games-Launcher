@@ -69,6 +69,11 @@ Committed with tests.
 - Old shared backup roots (legacy): deleting there is allowed when no other
   entry or History record matches the same Ludusavi title (saves_ui
   legacy_title_users); otherwise the message names who does.
+- crash_hints.py: known crash lines in a game's log, checked on exit, each
+  with the setting that fixes it (status bar, amber). First: winedmo
+  "unimplemented function" on Proton-CachyOS → Force GStreamer (fixed RDR2
+  after a switch from GE-Proton, confirmed by the owner). Add a hint only for
+  a line with one cause and one fix.
 - A corrupt dpi-pending.json is moved aside as `.bad-<time>` and a new record
   started; an unreadable one (OSError) is left alone for the next try.
 
