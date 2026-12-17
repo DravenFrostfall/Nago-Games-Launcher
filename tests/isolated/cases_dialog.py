@@ -88,8 +88,12 @@ class DialogTests(DialogCase):
                     plan = self.plan()
                     env = plan.env
                     if mode == FpsMode.PROTON:
-                        self.assertEqual(env["DXVK_FRAME_RATE"], str(fps))
-                        self.assertEqual(env["VKD3D_FRAME_RATE"], str(fps))
+                        if fps:
+                            self.assertEqual(env["DXVK_FRAME_RATE"], str(fps))
+                            self.assertEqual(env["VKD3D_FRAME_RATE"], str(fps))
+                        else:       # Unlimited: nothing set
+                            self.assertNotIn("DXVK_FRAME_RATE", env)
+                            self.assertNotIn("VKD3D_FRAME_RATE", env)
                         self.assertIn("DXVK_HUD", env)
                         self.assertNotIn("MANGOHUD", env)
                         self.assertFalse(plan.mh_on)

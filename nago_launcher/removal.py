@@ -220,12 +220,16 @@ def _db_rows(exclude_id=None, *, include_history=True) -> list | None:
 
 
 def _identity(path):
-    """Capture a directory before asking for consent. Reject link traversal."""
+    """Capture a directory before asking for consent. The folder itself must
+    not be a link (that would delete or trash the link's target under the
+    link's name). Links ABOVE it are fine: ~/Games pointing at another drive,
+    or /home → /var/home on Fedora Atomic, used to make every removal keep
+    everything. Callers compare ownership on the resolved path (_real)."""
     try:
         p = Path(path)
-        if not p.is_absolute() or p.resolve(strict=True) != p or not p.is_dir():
+        if not p.is_absolute() or ".." in p.parts or p.is_symlink() or not p.is_dir():
             return None
-        st = p.lstat()
+        st = p.stat()
         return (st.st_dev, st.st_ino, st.st_ctime_ns)
     except (OSError, RuntimeError):
         return None
@@ -243,17 +247,22 @@ def _safe_prefix_folder(path, exclude_id=None):
     rows = _db_rows(exclude_id)
     if rows is None:
         return False
+    rp = _real(p)       # p may sit under a linked folder; claims are real paths
     for row in rows:
-        other = (row.get("prefix_path") or "").strip()
+        stored = (row.get("prefix_path") or "").strip()
+        other = stored
         if not other and isinstance(row["id"], int) and row.get("game_type") in ("proton", "gog"):
             other = resolve_prefix(row, persist=False)
         other = _norm_prefix_path(other) if other else ""
-        if (_prefix_folder_id(p.name) == str(row["id"]) or
-                (other and (_is_within(other, str(p)) or _is_within(str(p), other)))):
+        # '<slug>@<id>' only names a row's prefix when the row stores none:
+        # a stored path replaces the derived one. The Two Prefixes "Use Old"
+        # repoints the entry at the old prefix before trashing its @<id> one.
+        if ((not stored and _prefix_folder_id(p.name) == str(row["id"])) or
+                (other and (_is_within(other, rp) or _is_within(rp, other)))):
             return False
         for key in ("exe_path", "install_dir"):
             value = row.get(key)
-            if value and _is_within(_real(value), str(p)):
+            if value and _is_within(_real(value), rp):
                 return False
     return True
 
@@ -490,7 +499,9 @@ def _rmtree_checked(path, also_ok=None) -> bool:
     """Permanent delete after a last safety re-check. also_ok: extra
     predicate the real path must pass (ownership test of the caller)."""
     rp = _real(path)
-    if rp != str(path):
+    # The target itself must not be a link (links above it are fine, see
+    # _identity); the deletion runs on the resolved path.
+    if os.path.islink(str(path).rstrip("/")):
         return False
     if not os.path.lexists(rp):
         return True

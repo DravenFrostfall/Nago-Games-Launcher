@@ -219,9 +219,14 @@ class ErrorTests(DesktopCase):
         self.assertEqual(self.page._entry_row(1)["playtime_minutes"], 17)
 
     def test_corrupt_dpi_notes_survive_new_run(self):
+        # The unreadable record is kept beside it for a look by hand, and the
+        # new run is recorded again (it used to block every later record).
         path = self.root / "pending.json"
         path.write_text("{")
         self.replace(wine_reg, "_PENDING_PATH", path)
         wine_reg._pending_add(str(self.root), 120, "", {})
+        bad = list(self.root.glob("pending.json.bad-*"))
+        self.assertEqual([b.read_text() for b in bad], ["{"])
+        self.assertIn(wine_reg._norm_prefix_path(str(self.root)), wine_reg._pending_load())
         wine_reg._pending_drop(str(self.root))
-        self.assertEqual(path.read_text(), "{")
+        self.assertEqual(wine_reg._pending_load(), {})

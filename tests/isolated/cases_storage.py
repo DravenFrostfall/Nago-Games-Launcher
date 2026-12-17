@@ -146,6 +146,51 @@ class PrefixTests(ProfileCase):
             self.con.commit()
             self.assertIsNone(removal._prefix_wipe_target(game))
 
+    def test_prefix_under_a_linked_folder_can_be_deleted(self):
+        # ~/Games -> another drive: links ABOVE the prefix used to make every
+        # removal keep everything. The prefix itself being a link still can't.
+        drive = self.root / "drive"
+        drive.mkdir()
+        games = self.root / "Games"
+        games.symlink_to(drive)
+        pfx = games / "Demo@1"
+        pfx.mkdir()
+        (pfx / "drive_c").mkdir()
+        (pfx / "system.reg").write_text("WINE REGISTRY Version 2\n")
+        game = dict(self.game, prefix_path=str(pfx))
+        self.con.execute("UPDATE games SET prefix_path=? WHERE id=1", (str(pfx),))
+        self.con.commit()
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.assertIsNotNone(removal._identity(pfx))
+            self.assertTrue(removal._safe_prefix_folder(pfx, exclude_id=1))
+            # Another entry claiming it by its real path still blocks it.
+            self.con.execute("INSERT INTO games(name,game_type,exe_path,prefix_path) "
+                             "VALUES ('Other','proton','b.exe',?)", (str(drive / "Demo@1"),))
+            self.con.commit()
+            self.assertFalse(removal._safe_prefix_folder(pfx, exclude_id=1))
+            self.con.execute("DELETE FROM games WHERE name='Other'")
+            self.con.commit()
+            self.assertTrue(removal._rmtree_checked(pfx))
+        self.assertFalse((drive / "Demo@1").exists())
+        self.assertTrue(drive.is_dir())
+
+    def test_use_old_can_trash_the_entrys_new_id_prefix(self):
+        # Two Prefixes → Use Old: the entry now stores the old prefix, so its
+        # '<slug>@<id>' folder is no longer its own and may go to the trash.
+        new = self.prefixes / "Demo@1"
+        old = self.prefixes / "Demo_old"
+        for d in (new, old):
+            d.mkdir()
+        self.con.execute("UPDATE games SET prefix_path=? WHERE id=1", (str(old),))
+        self.con.commit()
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.assertTrue(removal._safe_prefix_folder(new))
+            self.assertFalse(removal._safe_prefix_folder(old))
+            # Without a stored path the @<id> name still marks it as the entry's.
+            self.con.execute("UPDATE games SET prefix_path='' WHERE id=1")
+            self.con.commit()
+            self.assertFalse(removal._safe_prefix_folder(new))
+
     def test_install_deletion_rejects_other_entries_and_sibling_path_prefixes(self):
         folder = self.root / "Game"
         folder.mkdir()

@@ -54,6 +54,16 @@ Committed with tests.
 - OptiPatcher lives in `<game>\OptiScaler\plugins` with `[Plugins] Path`
   pointed at it (v10 reads the same keys).
 
+- Proton FPS limiter: a DXVK_FRAME_RATE / VKD3D_FRAME_RATE you typed (entry
+  or global env) beats the Frame limit dropdown, like MANGOHUD=0 does.
+  Unlimited sets neither: =0 would lift DXVK's own per-game caps.
+- Removal safety: links ABOVE a folder are fine (~/Games on another drive),
+  the folder itself being a link is not. Ownership checks compare resolved
+  paths. A '<slug>@<id>' name marks an entry's prefix only when the entry
+  stores no prefix_path (the Two Prefixes "Use Old" case needs that).
+- A corrupt dpi-pending.json is moved aside as `.bad-<time>` and a new record
+  started; an unreadable one (OSError) is left alone for the next try.
+
 ## Known debt
 - Very large files: `main_window.py` (~2,600 lines), `art_dialogs.py`
   (~2,000), `cards.py`, `library_page.py`, `combos.py` (~1,500 each).

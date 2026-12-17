@@ -199,8 +199,9 @@ class LaunchTests(unittest.TestCase):
                     p = self.plan(game_type=kind, proton_fps=1, fps_limit=fps, mangohud_enabled=1,
                                   env_vars="DXVK_FRAME_RATE=45 VKD3D_FRAME_RATE=50 "
                                            "MANGOHUD_CONFIG=read_cfg,gpu_temp,fps_limit=30+90")
-                    self.assertEqual(p.env["DXVK_FRAME_RATE"], str(fps))
-                    self.assertEqual(p.env["VKD3D_FRAME_RATE"], str(fps))
+                    # What you typed wins over the dropdown (as MANGOHUD=0 does).
+                    self.assertEqual(p.env["DXVK_FRAME_RATE"], "45")
+                    self.assertEqual(p.env["VKD3D_FRAME_RATE"], "50")
                     self.assertFalse(p.mh_on)
                     self.assertNotIn("MANGOHUD", p.env)
                     self.assertEqual(p.env["DXVK_HUD"], "fps,frametimes,scale=1.2,opacity=0.8")
@@ -212,6 +213,16 @@ class LaunchTests(unittest.TestCase):
         p = self.plan(proton_fps=1, fps_limit=60, env_vars="MANGOHUD=1")
         self.assertIn("DXVK_HUD", p.env)
         self.assertEqual(p.env["MANGOHUD"], "0")
+
+    def test_proton_limiter_sets_only_a_cap(self):
+        # Unlimited sets nothing: DXVK_FRAME_RATE=0 would also lift the caps
+        # DXVK's own game profiles keep on physics-sensitive games.
+        p = self.plan(proton_fps=1, fps_limit=0)
+        self.assertNotIn("DXVK_FRAME_RATE", p.env)
+        self.assertNotIn("VKD3D_FRAME_RATE", p.env)
+        p = self.plan(proton_fps=1, fps_limit=60, env_vars="VKD3D_FRAME_RATE=40")
+        self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
+        self.assertEqual(p.env["VKD3D_FRAME_RATE"], "40")
 
     def test_wined3d_keeps_mangohud_limiter(self):
         p = self.plan(use_wined3d=1, proton_fps=1, fps_limit=30)

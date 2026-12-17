@@ -461,7 +461,16 @@ def _apply_proton_limiter(plan: LaunchPlan, fps: int) -> bool:
             or env.get("PROTON_USE_WINED3D") == "1"):
         return False
 
-    env["DXVK_FRAME_RATE"] = env["VKD3D_FRAME_RATE"] = str(fps)
+    # A value you typed (entry or global env) wins, like MANGOHUD=0 does for
+    # MangoHud. Unlimited sets nothing: DXVK_FRAME_RATE=0 would also lift the
+    # caps DXVK's own per-game profiles keep on games whose physics need them.
+    typed = [k for k in ("DXVK_FRAME_RATE", "VKD3D_FRAME_RATE")
+             if k in plan.typed_env or k in plan.global_env]
+    if typed:
+        _NAGOLog.launch(f"Proton FPS     kept your {', '.join(typed)}")
+    for k in ("DXVK_FRAME_RATE", "VKD3D_FRAME_RATE"):
+        if fps and k not in typed:
+            env[k] = str(fps)
     _NAGOLog.launch(f"Proton FPS     DXVK / VKD3D-Proton: {fps or 'unlimited'}")
     # In Proton mode even an inherited MANGOHUD=1 would draw a second HUD.
     if env.get("MANGOHUD") == "1":

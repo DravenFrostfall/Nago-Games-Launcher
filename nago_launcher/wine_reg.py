@@ -712,7 +712,22 @@ def _pending_load() -> dict | None:
         return d
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
+        # Unreadable for good (a half-written file after a power cut). Keep it
+        # for a look by hand, then start a fresh record: returning None here
+        # forever meant no later DPI change was ever recorded again.
+        bad = _PENDING_PATH.with_name(f"{_PENDING_PATH.name}.bad-{int(time.time())}")
+        try:
+            os.replace(_PENDING_PATH, bad)
+        except OSError as mv:
+            _NAGOLog.session(f"[warn] Cannot read DPI recovery record ({exc}) "
+                             f"or move it aside ({mv})")
+            return None
+        _NAGOLog.session(f"[warn] DPI recovery record was unreadable ({exc}); "
+                         f"kept as {bad.name}, starting a new one")
+        return {}
+    except OSError as exc:
+        # Possibly passing (permissions, a busy disk): leave the file alone.
         _NAGOLog.session(f"[warn] Cannot read DPI recovery record: {exc}")
         return None
 
