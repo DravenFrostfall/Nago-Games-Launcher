@@ -321,8 +321,9 @@ class SettingsLayout:
         # Turned on per game (Edit → Display). NAGO puts it next to the game's
         # exe while it runs, so store launchers never load it.
         _opti_row = _tool_row("o", "OptiScaler", "Swap DLSS, FSR, XeSS",
-                              self._opti_ver_pill, self._opti_mgr_combo,
+                              self._opti_ver_pill, self._opti_mgr_bar,
                               self._opti_install_btn)
+        self._v2_restylers.append(self._opti_mgr_bar.restyle)
         _opti_row.setToolTip(tips.OPTI_TOOL)
         v.addWidget(_opti_row)
         # Its own row: a rolling build that game updates can break, so it is

@@ -800,9 +800,9 @@ NWJS_RUNTIME = ("Select the `nw` executable from the Linux version of NW.js at n
 NWJS_PICK = "Select the file called “nw” (no extension) inside the extracted NW.js folder."
 NWJS_UNSET = "Not set: RPG Maker games run through Proton."
 OPTI_MANAGER = ("Choose how to install OptiScaler.\n\n"
-                "By NAGO places a copy beside the game while it runs. This supports ASI "
+                "NAGO places a copy beside the game while it runs. This supports ASI "
                 "loading, OptiPatcher and separate settings for each game.\n\n"
-                "By Proton installs a copy in the prefix, so launchers can load it too. "
+                "Proton installs a copy in the prefix, so launchers can load it too. "
                 "Requires GE-Proton 11 or newer or Proton-CachyOS. Supported names include "
                 "`dxgi`, `d3d12`, `dbghelp` and `winmm`.\n\n"
                 "If NAGO’s copy is missing, NAGO falls back to Proton’s version.")
@@ -812,7 +812,7 @@ ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
             "(Edit → Display → OptiScaler → Load as). NAGO puts it next to the "
             "game's exe under the name you pick, while the game runs.")
 PATCHER_TOOL = ("Turn it on per game in Edit → Display.\n\n"
-                "Needs OptiScaler set to By NAGO.")
+                "Needs OptiScaler set to NAGO (Settings → Tools).")
 WT_FETCH = "Fetch NAGO's own Winetricks (a system one was found)"
 
 

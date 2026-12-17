@@ -42,11 +42,11 @@ class PersistenceTests(DesktopCase):
                                     "tray_on_game_run": False, "tray_show_on_exit": True})
         page = settings_page.SettingsPage(cfg)
         dialog = pages.SettingsDialog(page, None)
-        page._opti_mgr_combo.setCurrentIndex(0)
+        page._opti_mgr_bar.button(0).click()
         page._tray_on_game_run.setChecked(True)
         page._tray_show_on_exit.setChecked(False)
         dialog.reject()
-        self.assertEqual(page._opti_mgr_combo.currentData(), "proton")
+        self.assertEqual(page._opti_manager_value(), "proton")
         self.assertFalse(page._tray_show_on_exit.isEnabled())
         self.assertTrue(page._tray_show_on_exit.isChecked())
         page._smooth_scroll_chk.setChecked(False)
@@ -102,7 +102,7 @@ class PersistenceTests(DesktopCase):
 
     def test_settings_in_fresh_interpreter(self):
         page = settings_page.SettingsPage(profile.load_config())
-        page._opti_mgr_combo.setCurrentIndex(1)
+        page._opti_mgr_bar.button(1).click()
         page._scale_combo.setCurrentIndex(page._scale_combo.findData("144"))
         page._theme_light.click()
         page._add_env_row("NAGO_FLAG", "value=1")
@@ -116,7 +116,7 @@ from nago_launcher import config as profile, settings_page, wine_reg, optiscaler
 profile.CFG_PATH = Path(sys.argv[1])
 app = QApplication([])
 page = settings_page.SettingsPage(profile.load_config())
-assert page._opti_mgr_combo.currentData() == optiscaler.optiscaler_manager() == 'proton'
+assert page._opti_manager_value() == optiscaler.optiscaler_manager() == 'proton'
 assert page._scale_combo.currentData() == '144'
 assert wine_reg._scale_dpi() == 144
 assert page._theme_light.isChecked()

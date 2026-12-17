@@ -13,8 +13,8 @@ from .logs import _NAGOLog
 from .theme import _apply_stylesheet
 from .icons import ph_icon
 from .widgets_base import NAGOCheckBox, NAGOMessageBox
-from .combos import NAGOComboBox
-from .widgets import _v2_segbar, _v2_segbar_restyle, seg_radios_restyle, add_section, section_pane
+from .widgets import (_v2_segbar, _v2_segbar_restyle, seg_radios_restyle, add_section, section_pane,
+                      NAGOChoiceBar)
 from . import tooltips as tips
 from .settings.layout import SettingsLayout
 from .settings.general import GeneralSettings
@@ -69,13 +69,12 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._lud_install_btn.setToolTip(tips.install("Ludusavi"))
         self._comet_install_btn.setToolTip(tips.install("comet"))
         self._opti_install_btn.setToolTip(tips.install("OptiScaler"))
-        self._opti_mgr_combo = NAGOComboBox()
-        self._opti_mgr_combo.setObjectName("dlgCombo")
-        self._opti_mgr_combo.addItem("By NAGO", userData="nago")
-        self._opti_mgr_combo.addItem("By Proton", userData="proton")
+        # Two sources, both always visible: one click, no popup. 190 px fits
+        # "Proton" at 1x and 2x (150 px clipped it).
+        self._opti_mgr_bar = NAGOChoiceBar(("NAGO", "Proton"))
         self._set_opti_manager(self.config)
-        self._opti_mgr_combo.setFixedWidth(130)
-        self._opti_mgr_combo.setToolTip(
+        self._opti_mgr_bar.setFixedWidth(190)
+        self._opti_mgr_bar.setToolTip(
             tips.OPTI_MANAGER)
         self._refresh_opti_status()
         self._xt_refresh("patcher")
@@ -268,7 +267,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             "prefix_scale":     self._scale_combo.currentData() or DEFAULTS["prefix_scale"],
             "comet_username":   self.comet_username_input.text().strip(),
             "nwjs_path":        self._nwjs_path_for_save(),
-            "optiscaler_manager": self._opti_mgr_combo.currentData() or DEFAULTS["optiscaler_manager"],
+            "optiscaler_manager": self._opti_manager_value(),
         }
 
     def _save(self):

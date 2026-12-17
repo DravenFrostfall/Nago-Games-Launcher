@@ -20,8 +20,14 @@ from .. import tooltips as tips
 
 
 class ExtensionTools:
+    # Index order of _opti_mgr_bar's segments.
+    _OPTI_MANAGERS = ("nago", "proton")
+
     def _set_opti_manager(self, cfg):
-        self._opti_mgr_combo.setCurrentIndex(1 if get_setting("optiscaler_manager", cfg) == "proton" else 0)
+        self._opti_mgr_bar.setCurrent(1 if get_setting("optiscaler_manager", cfg) == "proton" else 0)
+
+    def _opti_manager_value(self) -> str:
+        return self._OPTI_MANAGERS[self._opti_mgr_bar.current()]
 
     def _nwjs_path_for_save(self) -> str:
         """Recheck the executable bit in case the runtime has been replaced."""
