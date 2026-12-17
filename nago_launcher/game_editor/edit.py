@@ -679,6 +679,10 @@ class EditGameLayout:
                     _omid = Qt.AlignmentFlag.AlignVCenter
                     _oh.addWidget(self._opti_mode, 1, _omid)
                     NAGOChoiceBar.match(self._fps_mode, self._opti_mode)
+                    # The Proton tab's build decides whether Proton's
+                    # OptiScaler can load: recheck the warning on a change.
+                    self.proton_selector.combo.currentIndexChanged.connect(
+                        lambda _i: self._refresh_opti_dll_states())
                     self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
                     self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
                     _oh.addWidget(self._opti_dll_combo, 0, _omid)

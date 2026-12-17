@@ -33,7 +33,8 @@ from .install_detect import _win_path_for_wine
 from .logs import _NAGOLog
 from .optiscaler import (
     optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_route,
-    parse_opti_setting, PROTON_OPTISCALER_NAMES,
+    parse_opti_setting, PROTON_OPTISCALER_ENV, PROTON_OPTISCALER_NAMES,
+    proton_supports_optiscaler,
 )
 from .common import OPTISCALER_HOME
 from .prefix import (
@@ -395,15 +396,20 @@ def _optiscaler_proton(plan: LaunchPlan, dll: str, why: str) -> None:
     po = parse_opti_setting(dll)
     name = (po["dll"] if po["method"] == "dll" and po["dll"] in PROTON_OPTISCALER_NAMES
             else "dxgi.dll")
-    env.setdefault("PROTON_USE_OPTISCALER", "1")
+    env.setdefault(PROTON_OPTISCALER_ENV, "1")
     env.setdefault("PROTON_OPTISCALER_NAME", name)
     _NAGOLog.launch(
         ("[warn] optiscaler    " + why + " — using Proton's instead "
          "(Settings → Tools to install NAGO's). " if why else
          "optiscaler     Proton's copy (Edit → Display). ")
-        + f"PROTON_USE_OPTISCALER=1 as {env['PROTON_OPTISCALER_NAME']}; "
+        + f"{PROTON_OPTISCALER_ENV}=1 as {env['PROTON_OPTISCALER_NAME']}; "
         "needs GE-Proton 11+ or Proton-CachyOS, and loads prefix-wide "
         "(launchers too).")
+    build = env.get("PROTONPATH", "")
+    if proton_supports_optiscaler(build) is False:
+        _NAGOLog.launch(f"[warn] optiscaler    {Path(build).name} doesn't read "
+                        f"{PROTON_OPTISCALER_ENV} — OptiScaler won't load. Use GE-Proton 11+ "
+                        "or Proton-CachyOS, or set the game to NAGO's copy (Edit → Display).")
     skipped = [n for n, on in (
         ("loading through an ASI loader", po["method"] == "asi"),
         (f"{po['dll']} (not in Proton's package)",

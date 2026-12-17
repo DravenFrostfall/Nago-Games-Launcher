@@ -139,6 +139,21 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._opti_patcher_cb.setChecked(True)
         self.assertEqual(self.edit(back_to_nago)["optiscaler_dll"], "asi:auto+optipatcher")
 
+    def test_warning_only_when_the_proton_build_cant_load_it(self):
+        from nago_launcher.game_editor import graphics
+        for support, warned in ((True, False), (None, False), (False, True)):
+            with self.subTest(support=support):
+                def check(d):
+                    self.show_display(d)
+                    with patch.object(graphics, "proton_supports_optiscaler", return_value=support):
+                        d._opti_mode.button(d._OPTI_PROTON).click()
+                        self.app.processEvents()
+                        self.assertEqual(d._opti_warn_lbl.isVisible(), warned)
+                        if warned:
+                            self.assertIn("pick NAGO", d._opti_warn_lbl.text())
+                        d._opti_mode.button(d._OPTI_OFF).click()
+                self.edit(check)
+
     def test_off_saves_nothing(self):
         self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
         self.con.commit()
@@ -165,3 +180,27 @@ class SettingsRowTests(cases_dialog.DesktopCase):
         plain = page._lud_install_btn.parentWidget().minimumSizeHint().width()
         gap = bar.parentWidget().layout().spacing()
         self.assertLessEqual(opti - plain, bar.minimumWidth() + gap)   # fixed width
+
+
+class ProtonSupportTests(ProfileCase):
+    def build(self, name, script):
+        d = self.root / name
+        d.mkdir()
+        if script is not None:
+            (d / "proton").write_text(script)
+        return str(d)
+
+    def test_the_build_says_whether_it_reads_the_variable(self):
+        ge = self.build("GE-Proton11-6", 'g.check_environment("PROTON_USE_OPTISCALER", "optiscaler")\n')
+        valve = self.build("Proton 10.0", "def main():\n    pass\n")
+        odd = self.build("empty", None)
+        self.assertIs(optiscaler.proton_supports_optiscaler(ge), True)
+        self.assertIs(optiscaler.proton_supports_optiscaler(valve), False)
+        self.assertIsNone(optiscaler.proton_supports_optiscaler(odd))
+        self.assertIsNone(optiscaler.proton_supports_optiscaler("GE-Proton"))
+        self.assertIsNone(optiscaler.proton_supports_optiscaler(""))
+        # A rename upstream: what NAGO sends is no longer read, so "no".
+        with patch.object(optiscaler, "PROTON_OPTISCALER_ENV", "PROTON_OPTISCALER_V2"):
+            optiscaler._PROTON_SUPPORT.clear()
+            self.assertIs(optiscaler.proton_supports_optiscaler(ge), False)
+        optiscaler._PROTON_SUPPORT.clear()

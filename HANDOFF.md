@@ -35,6 +35,10 @@ Committed with tests.
   existed); nightly is in `tools/optiscaler/nightly/`. One copy each. A game
   set to NAGO uses the chosen channel, else the other one if only that is
   downloaded (launch log warns).
+- Proton's OptiScaler support is read from the build's own `proton` script
+  (does it mention `PROTON_OPTISCALER_ENV`?), not a list of build names.
+  The launch sets that same constant, so a rename upstream shows up as
+  "not supported" instead of OptiScaler silently not loading.
 - `NAGOChoiceBar.match()` links the Overlay and OptiScaler selectors segment
   for segment. Not equal thirds: in the 644 px dialog those clip "MangoHud".
   `cases_opti_source` checks the pixels at both test scales.

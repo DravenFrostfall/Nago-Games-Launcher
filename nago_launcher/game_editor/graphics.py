@@ -14,15 +14,17 @@ from PyQt6.QtWidgets import (
 
 from ..common import _human_size
 from ..logs import _NAGOLog
-from ..gog import _parse_upscale_crop, SYSTEM_WINE_SENTINEL
+from ..config import get_setting
+from ..gog import _parse_upscale_crop, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from ..theme import _t
 from ..icons import ph_icon
 from ..widgets_base import NAGOCheckBox, NAGOMessageBox
-from ..tools import _game_shader_cache_dir, _HDRScanWorker
+from ..tools import _game_shader_cache_dir, _HDRScanWorker, _newest_local_auto_proton
 from ..upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
 from ..optiscaler import (
     ASI_MENU_NAMES, asi_loader_file, make_opti_setting, optipatcher_file, optiscaler_game_ini,
     optiscaler_plan, optiscaler_reset_ini, optiscaler_route, PROTON_OPTISCALER_NAMES,
+    proton_supports_optiscaler,
     parse_opti_setting,
 )
 from ..proton import _resolve_game_folder
@@ -151,6 +153,19 @@ class GameGraphics:
                 combo.setCurrentIndex(max(0, combo.findData(self._opti_nago_pick)))
             self._opti_nago_pick = None
         self._refresh_opti_dll_states()
+
+    def _opti_proton_build(self) -> str:
+        """Folder of the Proton build this game would run, for the support
+        check. umu's auto choices map to the newest one umu has installed;
+        '' when it can't tell (nothing installed yet, System Wine)."""
+        sel = getattr(self, "proton_selector", None)
+        v = (sel.selected_path() if sel is not None else "") or \
+            (get_setting("default_proton") or "")
+        if v in (UMU_DEFAULT_SENTINEL, "umu", "UMU-Proton"):
+            return _newest_local_auto_proton("UMU-Proton")
+        if v == "GE-Proton":
+            return _newest_local_auto_proton("GE-Proton")
+        return v
 
     def _build_optiscaler_controls(self):
         # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
@@ -710,9 +725,14 @@ class GameGraphics:
             b.setEnabled(on and not proton and has_id)
         msg = ""
         route, why = optiscaler_route(self._opti_setting_from_ui())
-        if proton:
-            msg = ("Proton's OptiScaler loads prefix-wide, so launchers load it too. "
-                   "Needs GE-Proton 11+ or Proton-CachyOS.")
+        if on and route == "proton" and proton_supports_optiscaler(self._opti_proton_build()) is False:
+            # The game's Proton build doesn't read what NAGO sets: Proton's
+            # OptiScaler would silently not load. Picked or as the fallback.
+            msg = ("This Proton build doesn't support Proton's OptiScaler, so it won't load. "
+                   "Use GE-Proton 11+ or Proton-CachyOS (Proton tab)"
+                   + (", or pick NAGO." if proton else ", or download NAGO's in Settings → Tools."))
+        elif proton:
+            msg = ""        # picked on purpose; the tooltip says what it means
         elif on and route == "proton":
             # NAGO picked but nothing downloaded: Proton's is the fallback.
             # The controls stay usable — they apply once NAGO's is in.

@@ -204,6 +204,31 @@ def get_optipatcher_version() -> str:
 # in its package. NAGO also falls back to Proton's when a game is set to NAGO's
 # but NAGO's copy isn't installed — nothing is downloaded behind your back.
 PROTON_OPTISCALER_NAMES = ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll")
+# What NAGO sets to switch Proton's copy on. The launch and the support check
+# below both use this, so a build counts as supporting it exactly when it
+# reads what NAGO sends — a rename upstream shows as "not supported" instead
+# of OptiScaler silently not loading.
+PROTON_OPTISCALER_ENV = "PROTON_USE_OPTISCALER"
+_PROTON_SUPPORT: dict = {}      # (proton script, mtime) -> bool
+
+
+def proton_supports_optiscaler(proton: str) -> "bool | None":
+    """Whether a Proton build reads PROTON_OPTISCALER_ENV, by looking in its
+    own `proton` script (GE-Proton 11+ and Proton-CachyOS do, Valve's does
+    not). No list of build names to keep up to date. None when it can't
+    tell: a codename umu fetches itself ('GE-Proton'), System Wine, or an
+    unreadable folder — no warning then."""
+    script = Path(proton or "") / "proton"
+    try:
+        key = (str(script), script.stat().st_mtime_ns)
+    except (OSError, ValueError):
+        return None
+    if key not in _PROTON_SUPPORT:
+        try:
+            _PROTON_SUPPORT[key] = PROTON_OPTISCALER_ENV.encode() in script.read_bytes()
+        except OSError:
+            return None
+    return _PROTON_SUPPORT[key]
 
 
 def optiscaler_route(setting: str = "") -> "tuple[str, str]":
