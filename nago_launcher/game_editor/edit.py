@@ -665,23 +665,23 @@ class EditGameLayout:
                 if is_pg:
                     # OptiScaler section: Off / NAGO / Proton + its load
                     # method on one row, OptiPatcher + the ini buttons on the
-                    # next. Built exactly like the FPS row above (captioned
-                    # selector stretching, dropdown in the right-hand
-                    # column), so the two three-way selectors line up segment
-                    # for segment. With OptiScaler off its rows grey out
-                    # instead of hiding, so the page doesn't jump.
+                    # next. Built like the FPS row above (selector stretching,
+                    # dropdown in the right-hand column), so the two three-way
+                    # selectors line up segment for segment. No captions: the
+                    # section title says what it is. With OptiScaler off its
+                    # rows grey out instead of hiding, so the page doesn't jump.
                     self._opti_patcher_cb.setSwitch("OptiScaler plugin: DLSS inputs "
                                                     "without spoofing", label="OptiPatcher")
                     _orow = QWidget()
                     _oh = QHBoxLayout(_orow)
                     _oh.setContentsMargins(0, 0, 0, 0)
                     _oh.setSpacing(12)
-                    _otop = Qt.AlignmentFlag.AlignTop
-                    _oh.addWidget(self._v2_field("Source", self._opti_mode), 1, _otop)
+                    _omid = Qt.AlignmentFlag.AlignVCenter
+                    _oh.addWidget(self._opti_mode, 1, _omid)
                     NAGOChoiceBar.match(self._fps_mode, self._opti_mode)
                     self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
                     self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
-                    _oh.addWidget(self._v2_field("Load as", self._opti_dll_combo), 0, _otop)
+                    _oh.addWidget(self._opti_dll_combo, 0, _omid)
                     v.addWidget(_orow)
                     # The 12 px page gap reads cramped between two rows of
                     # 34 px boxes stacked in one column; 6 more gives air.
