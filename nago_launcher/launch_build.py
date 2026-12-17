@@ -380,7 +380,7 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
     dll = (game.get("optiscaler_dll") or "").strip()
     windows = plan.gtype in ("proton", "gog") and plan.runner.kind != "nwjs"
     if dll and windows:
-        route, why = optiscaler_route()
+        route, why = optiscaler_route(dll)
         if route == "proton":
             _optiscaler_proton(plan, dll, why)
         elif env.get("WINEPREFIX"):
@@ -400,7 +400,7 @@ def _optiscaler_proton(plan: LaunchPlan, dll: str, why: str) -> None:
     _NAGOLog.launch(
         ("[warn] optiscaler    " + why + " — using Proton's instead "
          "(Settings → Tools to install NAGO's). " if why else
-         "optiscaler     managed by Proton. ")
+         "optiscaler     Proton's copy (Edit → Display). ")
         + f"PROTON_USE_OPTISCALER=1 as {env['PROTON_OPTISCALER_NAME']}; "
         "needs GE-Proton 11+ or Proton-CachyOS, and loads prefix-wide "
         "(launchers too).")

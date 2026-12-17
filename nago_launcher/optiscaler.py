@@ -9,7 +9,8 @@ the game's exe folder, so only the game loads it. NAGO does exactly that, with
 links instead of copies, and takes them out again once the game has closed.
 
 Layout:
-  OPTISCALER_HOME/versions/<tag>/   one extracted release (shared by all games)
+  OPTISCALER_HOME/versions/<tag>/   the stable release (shared by all games)
+  OPTISCALER_HOME/nightly/<build>/  the nightly build, when that channel is on
   OPTISCALER_HOME/asi-loader/<tag>/ Ultimate ASI Loader (dinput8.dll), for the
                                     OptiScaler.asi load method
   OPTISCALER_HOME/optipatcher/<id>/ OptiPatcher.asi (an OptiScaler plugin)
@@ -38,10 +39,22 @@ from .upscalers import OPTISCALER_DLL_NAMES
 
 
 _OPTISCALER_RELEASES_API = "https://api.github.com/repos/optiscaler/OptiScaler/releases"
+# Nightlies moved to their own repo: one pre-release a day (nightly-YYYYMMDD),
+# one .7z each, e.g. OptiScaler_v10.0.0-pre1_20261217_ce7aba6e.7z.
+_NIGHTLY_RELEASES_API = "https://api.github.com/repos/optiscaler/OptiScaler-nightly/releases"
 # Stable releases ship one archive, e.g. Optiscaler_0.9.5-final.20261116.7z
 _OPTISCALER_ASSET_RE = re.compile(r"^optiscaler_.+\.7z$", re.IGNORECASE)
 
+# Settings → Tools picks the channel; each keeps one copy in its own folder.
+# "versions" is the stable folder's name from before nightlies existed, kept
+# so existing installs stay where they are.
 _VERSIONS = OPTISCALER_HOME / "versions"
+_CHANNELS = {
+    "stable":  {"home": _VERSIONS, "key": "optiscaler_version",
+                "api": _OPTISCALER_RELEASES_API, "pre": False},
+    "nightly": {"home": OPTISCALER_HOME / "nightly", "key": "optiscaler_nightly_version",
+                "api": _NIGHTLY_RELEASES_API, "pre": True},
+}
 _STATE = OPTISCALER_HOME / "deployed.json"
 _STATE_LOCK = threading.RLock()
 
@@ -92,36 +105,64 @@ def parse_opti_setting(value: str) -> dict:
     """The game's saved OptiScaler choice (the optiscaler_dll column):
     'winmm.dll'                    — OptiScaler under that name
     'asi:auto' / 'asi:dinput8.dll' — OptiScaler.asi + an ASI loader
-    either one + '+optipatcher'    — with OptiPatcher."""
-    v = (value or "").strip()
-    patcher = v.endswith("+optipatcher")
-    if patcher:
-        v = v[:-len("+optipatcher")]
-    if v.startswith("asi:"):
-        return {"method": "asi", "dll": "", "loader": v[4:] or "auto", "patcher": patcher}
-    return {"method": "dll" if v else "", "dll": v, "loader": "", "patcher": patcher}
+    either one + '+optipatcher'    — with OptiPatcher
+    either one + '+proton'         — Proton's copy, not NAGO's.
+    Flags are read in any order. Kept in this one column, not new ones, so
+    the database (and the playtime archive's copy of it) needs no change."""
+    base, *flags = (value or "").strip().split("+")
+    patcher, proton = "optipatcher" in flags, "proton" in flags
+    if base.startswith("asi:"):
+        return {"method": "asi", "dll": "", "loader": base[4:] or "auto",
+                "patcher": patcher, "proton": proton}
+    return {"method": "dll" if base else "", "dll": base, "loader": "",
+            "patcher": patcher, "proton": proton}
 
 
 def make_opti_setting(method: str, dll: str = "", loader: str = "auto",
-                      patcher: bool = False) -> str:
+                      patcher: bool = False, proton: bool = False) -> str:
     v = f"asi:{loader or 'auto'}" if method == "asi" else (dll or "")
-    return (v + "+optipatcher") if (v and patcher) else v
+    if not v:
+        return ""
+    return v + ("+optipatcher" if patcher else "") + ("+proton" if proton else "")
 
 
 # ── Installed version ─────────────────────────────────────────────────────────
-def optiscaler_installed_dir() -> "Path | None":
-    """Folder of the installed release, or None when OptiScaler isn't installed."""
-    tag = (read_config("optiscaler_version") or "").strip()
+def optiscaler_channel() -> str:
+    return "nightly" if get_setting("optiscaler_channel") == "nightly" else "stable"
+
+
+def _channel_dir(channel: str) -> "Path | None":
+    ch = _CHANNELS[channel]
+    tag = (read_config(ch["key"]) or "").strip()
     if not tag:
         return None
-    d = _VERSIONS / tag
+    d = ch["home"] / tag
     return d if (d / "OptiScaler.dll").is_file() else None
 
 
-def get_optiscaler_version() -> str:
-    """Installed release tag (e.g. 'v0.9.5'), or '' when not installed."""
-    d = optiscaler_installed_dir()
+def optiscaler_installed_dir(channel: "str | None" = None) -> "Path | None":
+    """Folder of the copy games use, or None when OptiScaler isn't installed.
+    With no channel given: the chosen channel's copy, else the other one's —
+    so switching to nightly keeps games on stable until nightly is in."""
+    if channel is not None:
+        return _channel_dir(channel)
+    want = optiscaler_channel()
+    other = "stable" if want == "nightly" else "nightly"
+    return _channel_dir(want) or _channel_dir(other)
+
+
+def get_optiscaler_version(channel: "str | None" = None) -> str:
+    """Installed build id of a channel (stable 'v0.9.5', nightly
+    'v10.0.0-pre1_20261217_ce7aba6e'), or '' when it isn't installed."""
+    d = _channel_dir(channel or optiscaler_channel())
     return d.name if d else ""
+
+
+def optiscaler_version_label(version: str) -> str:
+    """Short form for the Settings pill: a nightly's
+    'v10.0.0-pre1_20261217_ce7aba6e' reads 'v10.0.0-pre1 · 2026-12-17'."""
+    m = re.match(r"^(.+?)_(\d{4})(\d{2})(\d{2})(?:_[0-9a-f]+)?$", version or "")
+    return f"{m[1]} · {m[2]}-{m[3]}-{m[4]}" if m else (version or "")
 
 
 def asi_loader_file() -> "Path | None":
@@ -141,7 +182,7 @@ def optiscaler_update_text(current: str, latest: str) -> str:
     (The ASI loader and OptiPatcher are separate projects with their own
     Settings rows and update checks.)"""
     if latest and current.lstrip("v") != latest.lstrip("v"):
-        return f"{current or '—'} → {latest}"
+        return f"{optiscaler_version_label(current) or '—'} → {optiscaler_version_label(latest)}"
     return ""
 
 
@@ -155,24 +196,20 @@ def get_optipatcher_version() -> str:
     return (read_config("optiscaler_optipatcher") or "") if optipatcher_file() else ""
 
 
-# ── Who runs OptiScaler: NAGO or Proton ───────────────────────────────────────
-# Settings → Tools. 'nago' (default): NAGO's copy beside the game's exe, game
-# only. 'proton': PROTON_USE_OPTISCALER — the Proton build (GE-Proton 11+,
-# Proton-CachyOS) fetches and installs its own copy prefix-wide, so store
-# launchers load it too, and only these names exist in its package. NAGO also
-# falls back to Proton's when it is set to manage OptiScaler but NAGO's copy
-# isn't installed — nothing is downloaded behind your back.
+# ── Whose OptiScaler a game uses: NAGO's or Proton's ──────────────────────────
+# Per game (Edit → Display, the '+proton' flag). NAGO's (default): its copy
+# beside the game's exe, game only. Proton's: PROTON_USE_OPTISCALER — the
+# Proton build (GE-Proton 11+, Proton-CachyOS) fetches and installs its own
+# copy prefix-wide, so store launchers load it too, and only these names exist
+# in its package. NAGO also falls back to Proton's when a game is set to NAGO's
+# but NAGO's copy isn't installed — nothing is downloaded behind your back.
 PROTON_OPTISCALER_NAMES = ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll")
 
 
-def optiscaler_manager() -> str:
-    return "proton" if get_setting("optiscaler_manager") == "proton" else "nago"
-
-
-def optiscaler_route() -> "tuple[str, str]":
-    """('nago' | 'proton', why) for the next launch. why is '' for the
-    configured route, else the reason for the fallback."""
-    if optiscaler_manager() == "proton":
+def optiscaler_route(setting: str = "") -> "tuple[str, str]":
+    """('nago' | 'proton', why) for this game's next launch. why is '' for
+    the game's own choice, else the reason for the fallback."""
+    if parse_opti_setting(setting)["proton"]:
         return "proton", ""
     if optiscaler_installed_dir() is None:
         return "proton", "NAGO's OptiScaler isn't installed"
@@ -272,19 +309,26 @@ def _write_ini(p: Path, text: str) -> None:
 
 
 # ── Download / update ─────────────────────────────────────────────────────────
-def _latest_release() -> "tuple[str, str, str]":
-    """(tag, download url, digest) of the newest stable release with a .7z."""
-    r = _requests().get(_OPTISCALER_RELEASES_API,
-                        headers={"Accept": "application/vnd.github+json"},
+def _latest_release(channel: str = "stable") -> "tuple[str, str, str]":
+    """(build id, download url, digest) of the channel's newest build with a
+    .7z. Stable: the release tag ('v0.9.5'), pre-releases skipped. Nightly:
+    every release is a pre-release, and one tag a day says too little, so the
+    id is the archive's name ('v10.0.0-pre1_20261217_ce7aba6e'). Newest by
+    publish date, not by name or list order."""
+    ch = _CHANNELS[channel]
+    r = _requests().get(ch["api"], headers={"Accept": "application/vnd.github+json"},
                         params={"per_page": 15}, timeout=15)
     r.raise_for_status()
-    for rel in (r.json() or []):
-        if rel.get("draft") or rel.get("prerelease"):
-            continue
+    rels = [rel for rel in (r.json() or [])
+            if not rel.get("draft") and (ch["pre"] or not rel.get("prerelease"))]
+    rels.sort(key=lambda rel: rel.get("published_at") or "", reverse=True)
+    for rel in rels:
         for a in rel.get("assets", []):
-            if _OPTISCALER_ASSET_RE.match(a.get("name", "")):
-                return (rel.get("tag_name", "") or "unknown",
-                        a.get("browser_download_url", ""), a.get("digest", "") or "")
+            name = a.get("name", "")
+            if _OPTISCALER_ASSET_RE.match(name):
+                tag = (re.sub(r"(?i)^optiscaler_|\.7z$", "", name) if channel == "nightly"
+                       else rel.get("tag_name", "")) or "unknown"
+                return tag, a.get("browser_download_url", ""), a.get("digest", "") or ""
     return "", "", ""
 
 
@@ -412,14 +456,16 @@ def _verify_digest(path: Path, digest: str) -> None:
                            f"Actual:   {h.hexdigest()[:32]}…")
 
 
-def _prune_old_versions(keep: str) -> None:
-    """Delete releases no game is linked to any more."""
+def _prune_old_versions(keep: str, home: Path = _VERSIONS) -> None:
+    """Delete a channel's older builds, except one a running game still links
+    to (it goes after a later update, once that game has closed)."""
     in_use = {keep}
     with _STATE_LOCK:
         for rec in _load_state().values():
-            in_use.add(rec.get("version", ""))
+            if isinstance(rec, dict):
+                in_use.add(rec.get("version", ""))
     try:
-        for d in _VERSIONS.iterdir():
+        for d in home.iterdir():
             if d.is_dir() and d.name not in in_use:
                 shutil.rmtree(d, ignore_errors=True)
     except OSError:
@@ -427,26 +473,34 @@ def _prune_old_versions(keep: str) -> None:
 
 
 class OptiScalerInstallWorker(_NAGOThread):
-    """Downloads the newest stable OptiScaler release into OPTISCALER_HOME."""
+    """Downloads a channel's newest OptiScaler build into that channel's own
+    folder, replacing the one there."""
     progress    = pyqtSignal(str)
     finished_ok = pyqtSignal(str)
     failed      = pyqtSignal(str)
 
+    def __init__(self, channel: str = "stable", parent=None):
+        super().__init__(parent)
+        self.channel = channel if channel in _CHANNELS else "stable"
+
     def run(self):
-        tmp = OPTISCALER_HOME / "download.7z.tmp"
+        ch = _CHANNELS[self.channel]
+        home = ch["home"]
+        tmp = OPTISCALER_HOME / f"download-{self.channel}.7z.tmp"
         work = None
         try:
             self.progress.emit("Querying releases…")
-            tag, url, digest = _latest_release()
+            tag, url, digest = _latest_release(self.channel)
             if not url:
-                self.failed.emit("No OptiScaler release with a .7z archive was found.\n\n"
-                                 "The upstream asset naming may have changed.")
+                self.failed.emit(f"No OptiScaler {self.channel} build with a .7z archive "
+                                 "was found.\n\nThe upstream asset naming may have changed.")
                 return
-            if get_optiscaler_version() == tag:
+            if get_optiscaler_version(self.channel) == tag:
                 self.finished_ok.emit(tag)
                 return
             OPTISCALER_HOME.mkdir(parents=True, exist_ok=True)
-            self.progress.emit(f"Downloading ({tag})…")
+            shown = optiscaler_version_label(tag)
+            self.progress.emit(f"Downloading ({shown})…")
             with _requests().get(url, stream=True, timeout=300) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length", 0))
@@ -458,11 +512,12 @@ class OptiScalerInstallWorker(_NAGOThread):
                         f.write(chunk)
                         done += len(chunk)
                         if total:
-                            self.progress.emit(f"Downloading ({tag})… {(done * 100) // total}%")
+                            self.progress.emit(f"Downloading ({shown})… {(done * 100) // total}%")
             self.progress.emit("Verifying…")
             _verify_digest(tmp, digest)
             self.progress.emit("Unpacking…")
-            work = _VERSIONS / f".unpack-{tag}"
+            work = home / f".unpack-{tag}"
+            home.mkdir(parents=True, exist_ok=True)
             shutil.rmtree(work, ignore_errors=True)
             _extract_7z(tmp, work)
             root = work
@@ -474,14 +529,14 @@ class OptiScalerInstallWorker(_NAGOThread):
                     raise RuntimeError("The archive has no OptiScaler.dll — "
                                        "the release layout may have changed.")
                 root = hit[0]
-            final = _VERSIONS / tag
+            final = home / tag
             shutil.rmtree(final, ignore_errors=True)
             root.rename(final)
             shutil.rmtree(work, ignore_errors=True)
             work = None
             tmp.unlink(missing_ok=True)
-            merge_save_config({"optiscaler_version": tag})
-            _prune_old_versions(tag)
+            merge_save_config({ch["key"]: tag})
+            _prune_old_versions(tag, home)
             self.finished_ok.emit(tag)
         except Exception as e:
             self.failed.emit(str(e))
@@ -495,13 +550,17 @@ class OptiScalerInstallWorker(_NAGOThread):
 
 
 class OptiScalerLatestVersionWorker(_NAGOThread):
-    """Latest OptiScaler release tag — button-triggered only, never on
-    Settings open. '' when the check failed."""
+    """A channel's newest OptiScaler build id — button-triggered only, never
+    on Settings open. '' when the check failed."""
     got_version = pyqtSignal(str)
+
+    def __init__(self, channel: str = "stable", parent=None):
+        super().__init__(parent)
+        self.channel = channel if channel in _CHANNELS else "stable"
 
     def run(self):
         try:
-            self.got_version.emit(_latest_release()[0] or "")
+            self.got_version.emit(_latest_release(self.channel)[0] or "")
         except Exception:
             self.got_version.emit("")
 
@@ -799,7 +858,11 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
             return None
     how = (f"as OptiScaler.asi via {'the game’s own' if plan['own_loader'] else 'NAGO’s'} "
            f"ASI loader ({plan['loader']})" if opt["method"] == "asi" else f"as {plan['dll']}")
-    _NAGOLog.launch(f"optiscaler     {src.name} {how}"
+    used = "nightly" if src.parent == _CHANNELS["nightly"]["home"] else "stable"
+    if used != optiscaler_channel():
+        _NAGOLog.launch(f"[warn] optiscaler    {optiscaler_channel()} isn't downloaded yet — "
+                        f"using {used} (Settings → Tools → OptiScaler)")
+    _NAGOLog.launch(f"optiscaler     {src.name} ({used}) {how}"
                     + (" + OptiPatcher" if patcher_src is not None and
                        str(_PATCHER_SUBDIR / _PATCHER_ASSET) in rec["created"] else "")
                     + f" in {target}"

@@ -7,48 +7,52 @@ the history; this holds what they don't.
 _Last updated: 17 Dec 2026_
 
 ## In progress
-Nothing half-done. The last feature (Off / MangoHud / Proton FPS limiter,
-editable DXVK_HUD, da763cc) is committed and covered by tests.
+Nothing half-done. Last feature: OptiScaler per game (Edit → Display:
+Off / NAGO / Proton) and a Stable / Nightly channel in Settings → Tools.
+Committed with tests.
 
-## Unverified (tests pass, not tried in a real game)
-- RDR2 + OptiScaler: works since the OptiPatcher fix (88c0075, confirmed by
-  the owner's log: patching successful, DLSS replaced by FSR 4). Open: the
-  Insert menu never appears. Not NAGO, not Wayland, not input: OptiScaler
-  0.9.5 skips its DX12 menu on Wine and draws it through vulkan-1.dll hooks,
-  but VKD3D-Proton loads winevulkan.dll directly, so the hook never fires
-  (debug log: no "_device captured"). Upstream calls 0.9 abandoned
-  (optiscaler/OptiScaler#1372); the v10 nightly draws the menu on the DX12
-  path. Fix for the owner: v10 nightly, or set options in the ini.
-- MangoHud with the rt-upscaler: one visible HUD on the upscaled output, FPS
-  cap applied to both the game and the upscaler. Took nine commits on
-  15 Dec to settle, so confirm it in a real game before changing it again.
-- Proton FPS limiter and DXVK frame-time overlay (caf0212, da763cc).
-- Everything under "Needs testing on real hardware" in [TODO.md](TODO.md)
-  and the open Phase 1 item in [MASTER_PLAN.md](MASTER_PLAN.md).
+## Unverified (tests pass, not tried for real)
+- **Nightly download.** This session couldn't reach GitHub's API for
+  `optiscaler/OptiScaler-nightly`, so `_latest_release("nightly")` is tested
+  against a mocked listing shaped like GitHub's (pre-releases, one `.7z` each,
+  e.g. `OptiScaler_v10.0.0-pre1_20261217_ce7aba6e.7z`, sha256 digest). First
+  real Check/Install on Nightly is the real test.
+- RDR2 + OptiScaler: FSR 4 works since 88c0075. The Insert menu never
+  appears on 0.9.5: on Wine it draws the DX12 menu through vulkan-1.dll hooks,
+  which VKD3D-Proton bypasses (loads winevulkan.dll). v10 nightly draws it on
+  the DX12 path (optiscaler/OptiScaler#1372, #1373: works with FG off). The
+  owner wants to try it via the new Nightly channel.
+- MangoHud with the rt-upscaler (nine commits on 15 Dec to settle), the
+  Proton FPS limiter (caf0212, da763cc), and everything under "Needs testing
+  on real hardware" in [TODO.md](TODO.md) / Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md).
 
 ## Deliberate, don't "fix"
-- `launch_build._upscaler_env`: the game's own MangoHud is hidden
-  (`no_display`) while the upscaler draws the HUD. Both processes keep their
-  FPS limits, even when the MangoHud switch is off. This is on purpose.
-- Upscaling forces `PROTON_ENABLE_WAYLAND=0` and `PROTON_USE_WAYLAND=0`.
-  Native SDL games get `SDL_VIDEODRIVER=x11` unless the user's environment
-  already sets one. The upscaler can capture only X11/XWayland windows.
-- `_prefix_busy` exists in both `wine_reg.py` and `optiscaler.py` and they
-  differ: `wine_reg` assumes "busy" when unsure (safe fallback), `optiscaler`
-  returns a process count. Merge them only if both callers still behave.
-
-- OptiPatcher lives in `<game>\OptiScaler\plugins`, not `<game>\plugins`:
-  the ASI loader scans `plugins` itself and 0.9.5 has no guard against loading
-  an .asi twice. NAGO points OptiScaler's `[Plugins] Path` at it instead.
+- OptiScaler per game lives in the existing `optiscaler_dll` column as a
+  `+proton` flag (like `+optipatcher`), not a new column: no schema change in
+  `games` or `playtime_archive`. `db.init_db` moved games over once from the
+  retired global `optiscaler_manager` setting.
+- Stable stays in `tools/optiscaler/versions/` (its folder before nightlies
+  existed); nightly is in `tools/optiscaler/nightly/`. One copy each. A game
+  set to NAGO uses the chosen channel, else the other one if only that is
+  downloaded (launch log warns).
+- `NAGOChoiceBar.match()` links the Overlay and OptiScaler selectors segment
+  for segment. Not equal thirds: in the 644 px dialog those clip "MangoHud".
+  `cases_opti_source` checks the pixels at both test scales.
+- `launch_build._upscaler_env` hides the game's own MangoHud while the
+  upscaler draws the HUD; both keep the FPS cap.
+- Upscaling forces `PROTON_ENABLE_WAYLAND=0`/`PROTON_USE_WAYLAND=0` and
+  `SDL_VIDEODRIVER=x11`: the upscaler captures only X11/XWayland windows.
+- `_prefix_busy` in `wine_reg.py` and `optiscaler.py` differ on purpose
+  (safe "busy" fallback vs a process count).
+- OptiPatcher lives in `<game>\OptiScaler\plugins` with `[Plugins] Path`
+  pointed at it (v10 reads the same keys).
 
 ## Known debt
 - Very large files: `main_window.py` (~2,600 lines), `art_dialogs.py`
   (~2,000), `cards.py`, `library_page.py`, `combos.py` (~1,500 each).
-  Candidates for splitting, the way Phase 3 split GameDialog.
 
 ## Next up
-- Phase 4: compare a virtualized grid prototype with the optimized library
-  ([MASTER_PLAN.md](MASTER_PLAN.md)).
-- Steam launch options generator has no Off/MangoHud/Proton selector (only
-  MangoHud). Add only if capped Steam games need it.
-- Feature ideas waiting in [TODO.md](TODO.md): Companions, X11 no-compositor fallback.
+- Phase 4: virtualized grid prototype ([MASTER_PLAN.md](MASTER_PLAN.md)).
+- Steam launch options: no Off/MangoHud/Proton FPS selector, and no
+  OptiScaler source choice. Add only if needed.
+- Ideas in [TODO.md](TODO.md): Companions, X11 no-compositor fallback.

@@ -473,6 +473,19 @@ class NAGOChoiceBar(QWidget):
         self.setCurrent(current)
         seg_radios(self._btns)          # radio dot in front of each option
 
+    @staticmethod
+    def match(*bars: "NAGOChoiceBar") -> None:
+        """Make bars of the same width line up segment for segment. Each
+        segment is sized partly by its label ("MangoHud" wider than "Off"),
+        so stacked bars with different labels drifted apart. Giving segment
+        i of every bar the widest segment i's width as its minimum makes the
+        layouts see identical buttons, hence identical geometry. Not plain
+        equal widths: three equal thirds clip "MangoHud" in the Edit dialog."""
+        for i in range(min(len(b._btns) for b in bars)):
+            w = max(b._btns[i].sizeHint().width() for b in bars)
+            for b in bars:
+                b._btns[i].setMinimumWidth(w)
+
     def _pick(self, k: int):
         changed = k != self._cur
         self.setCurrent(k)                  # a click on the chosen one keeps it chosen

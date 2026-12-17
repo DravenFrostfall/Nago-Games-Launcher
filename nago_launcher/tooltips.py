@@ -576,9 +576,13 @@ FSR4 = ("Use the latest FSR 4 version your Proton build provides in games that s
         "variable such as `PROTON_FSR4_UPGRADE=4.0.0`.")
 OPTISCALER = ("Use OptiScaler to replace the game’s built-in upscaler. Press Insert while "
               "playing to open its menu.\n\n"
-              "Choose how to manage OptiScaler in Settings → Tools. When NAGO manages it, "
-              "NAGO places the files beside the game while it runs and saves your choices "
-              "for that game.\n\n"
+              "NAGO: NAGO's copy goes beside the game while it runs, with this game's own "
+              "settings. Supports ASI loading and OptiPatcher. Stable or nightly is picked "
+              "in Settings → Tools.\n\n"
+              "Proton: Proton's own copy, installed in the prefix, so launchers load it too. "
+              "Needs GE-Proton 11 or newer or Proton-CachyOS, and only offers `dxgi`, "
+              "`d3d12`, `dbghelp` and `winmm`.\n\n"
+              "If NAGO's copy isn't downloaded, Proton's is used.\n\n"
               "Enable FSR4 Upgrade to use FSR 4 through OptiScaler.")
 OPTI_METHOD = ("Choose how the game loads OptiScaler.\n\n"
                "In DLL mode, NAGO gives OptiScaler the DLL name you choose. In ASI mode, a "
@@ -799,20 +803,19 @@ NWJS_RUNTIME = ("Select the `nw` executable from the Linux version of NW.js at n
                 "capitalization, switch it back to Proton.")
 NWJS_PICK = "Select the file called “nw” (no extension) inside the extracted NW.js folder."
 NWJS_UNSET = "Not set: RPG Maker games run through Proton."
-OPTI_MANAGER = ("Choose how to install OptiScaler.\n\n"
-                "NAGO places a copy beside the game while it runs. This supports ASI "
-                "loading, OptiPatcher and separate settings for each game.\n\n"
-                "Proton installs a copy in the prefix, so launchers can load it too. "
-                "Requires GE-Proton 11 or newer or Proton-CachyOS. Supported names include "
-                "`dxgi`, `d3d12`, `dbghelp` and `winmm`.\n\n"
-                "If NAGO’s copy is missing, NAGO falls back to Proton’s version.")
+OPTI_CHANNEL = ("Which OptiScaler NAGO downloads for games set to NAGO.\n\n"
+                "Stable: the latest release.\n\n"
+                "Nightly: the newest daily build. It gets fixes first and can break things.\n\n"
+                "Each keeps one copy, so switching back needs no download. Saving with a "
+                "channel that isn't downloaded yet downloads it; games use the other one "
+                "until then.")
 OPTI_TOOL = "Turn it on per game in Edit → Display."
 ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
             "Only needed for games set to load OptiScaler through an ASI loader "
             "(Edit → Display → OptiScaler → Load as). NAGO puts it next to the "
             "game's exe under the name you pick, while the game runs.")
 PATCHER_TOOL = ("Turn it on per game in Edit → Display.\n\n"
-                "Needs OptiScaler set to NAGO (Settings → Tools).")
+                "Needs the game's OptiScaler set to NAGO (Edit → Display).")
 WT_FETCH = "Fetch NAGO's own Winetricks (a system one was found)"
 
 

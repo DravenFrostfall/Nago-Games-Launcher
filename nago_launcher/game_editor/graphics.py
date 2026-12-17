@@ -126,6 +126,32 @@ class GameGraphics:
         self._sync_mangohud_state()
         self._v2_refresh_status()
 
+    # _opti_mode's segments.
+    _OPTI_OFF, _OPTI_NAGO, _OPTI_PROTON = 0, 1, 2
+
+    def _opti_on(self) -> bool:
+        m = getattr(self, "_opti_mode", None)
+        return m is not None and m.isEnabled() and m.current() != self._OPTI_OFF
+
+    def _opti_proton(self) -> bool:
+        return self._opti_on() and self._opti_mode.current() == self._OPTI_PROTON
+
+    def _on_opti_mode(self, _i: int = 0) -> None:
+        """Proton's package only has a few names and no ASI loader: moving to
+        Proton swaps an unsupported pick for dxgi.dll, and moving back to NAGO
+        puts the earlier pick back."""
+        combo = self._opti_dll_combo
+        cur = combo.currentData() or ""
+        if self._opti_mode.current() == self._OPTI_PROTON:
+            if cur not in PROTON_OPTISCALER_NAMES:
+                self._opti_nago_pick = cur
+                combo.setCurrentIndex(max(0, combo.findData("dxgi.dll")))
+        elif self._opti_nago_pick is not None:
+            if self._opti_mode.current() == self._OPTI_NAGO:
+                combo.setCurrentIndex(max(0, combo.findData(self._opti_nago_pick)))
+            self._opti_nago_pick = None
+        self._refresh_opti_dll_states()
+
     def _build_optiscaler_controls(self):
         # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────
         # Detected upscaler line (filled by the off-thread FSR scan).
@@ -144,14 +170,15 @@ class GameGraphics:
         # environment value takes precedence. Some CachyOS builds reject pinned versions.
 
         _saved_opti = (self.game.get("optiscaler_dll", "") if self.game else "") or ""
-        self._opti_cb = NAGOCheckBox("OptiScaler")
-        self._opti_cb.setChecked(bool(_saved_opti))
-        # Proton-managed OptiScaler affects the entire prefix, including launchers.
-        # Support depends on the build. CachyOS and GE-Proton 11-6 parse
-        # PROTON_USE_OPTISCALER, while GE-Proton 10-14 and UMU-Proton lack it.
-        self._opti_cb.setToolTip(
-            tips.OPTISCALER
-        )
+        _opti_opt = parse_opti_setting(_saved_opti)
+        # Off / NAGO's copy / Proton's copy, per game. Proton's affects the
+        # entire prefix, including launchers. Support depends on the build:
+        # CachyOS and GE-Proton 11-6 parse PROTON_USE_OPTISCALER, while
+        # GE-Proton 10-14 and UMU-Proton lack it.
+        self._opti_mode = NAGOChoiceBar(
+            ("Off", "NAGO", "Proton"),
+            0 if not _saved_opti else (self._OPTI_PROTON if _opti_opt["proton"] else self._OPTI_NAGO))
+        self._opti_mode.setToolTip(tips.OPTISCALER)
 
         # How OptiScaler gets loaded: one dropdown with the same two-pane
         # popup as Proton's — DLL names on one side, ASI loader names on the
@@ -159,7 +186,6 @@ class GameGraphics:
         # an ASI loader, Ultimate ASI Loader goes in under it and loads
         # OptiScaler.asi. Item data is the stored setting minus OptiPatcher:
         # "winmm.dll", "asi:auto", "asi:dinput8.dll".
-        _opti_opt = parse_opti_setting(_saved_opti)
         self._opti_dll_combo = OptiPanesCombo()
         self._opti_dll_combo.setObjectName("dlgCombo")
         for _dll in OPTISCALER_DLL_NAMES:
@@ -207,7 +233,7 @@ class GameGraphics:
         self._opti_warn_lbl.setWordWrap(True)
         self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
         self._opti_warn_lbl.setVisible(False)
-        for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
+        for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_mode,
                    self._opti_dll_combo,
                    self._opti_patcher_cb, self._opti_ini_edit_btn,
                    self._opti_ini_reset_btn, self._opti_warn_lbl):
@@ -216,7 +242,8 @@ class GameGraphics:
         # Upscaler line: scanned once on open, off the UI thread.
         if self.game and self.game.get("id"):
             QTimer.singleShot(0, self._run_fsr_scan)
-        self._opti_cb.toggled.connect(self._refresh_opti_dll_states)
+        self._opti_nago_pick = None     # NAGO's load method while Proton is picked
+        self._opti_mode.changed.connect(self._on_opti_mode)
         self._opti_dll_combo.currentIndexChanged.connect(
             lambda _i: self._refresh_opti_dll_states())
         self._opti_patcher_cb.toggled.connect(
@@ -624,13 +651,17 @@ class GameGraphics:
 
     def _opti_setting_from_ui(self) -> str:
         """The optiscaler_dll value the controls stand for ('' when off)."""
-        if not (getattr(self, "_opti_cb", None) and self._opti_cb.isChecked()):
+        m = getattr(self, "_opti_mode", None)
+        if m is None or m.current() == self._OPTI_OFF:
             return ""
+        proton = m.current() == self._OPTI_PROTON
         sel = self._opti_dll_combo.currentData() or "dxgi.dll"
+        # Proton's copy can't load OptiPatcher: not saved with it, so its
+        # launches don't warn about it every time.
+        patcher = self._opti_patcher_cb.isChecked() and not proton
         if sel.startswith("asi:"):
-            return make_opti_setting("asi", "", sel[4:] or "auto",
-                                     self._opti_patcher_cb.isChecked())
-        return make_opti_setting("dll", sel, "auto", self._opti_patcher_cb.isChecked())
+            return make_opti_setting("asi", "", sel[4:] or "auto", patcher, proton)
+        return make_opti_setting("dll", sel, "auto", patcher, proton)
 
     def _opti_plan_from_ui(self) -> "dict | None":
         if not self.game:
@@ -663,22 +694,28 @@ class GameGraphics:
         replaces a game's own file, so OptiScaler would be skipped)."""
         combo = getattr(self, "_opti_dll_combo", None)
         lbl = getattr(self, "_opti_warn_lbl", None)
-        cb = getattr(self, "_opti_cb", None)
-        if combo is None or lbl is None or cb is None:
+        mode = getattr(self, "_opti_mode", None)
+        if combo is None or lbl is None or mode is None:
             return
-        on = cb.isChecked()
+        on = mode.current() != self._OPTI_OFF
+        proton = mode.current() == self._OPTI_PROTON
         asi = (combo.currentData() or "").startswith("asi:")
+        # Proton's copy: only its own names in the picker, and none of the
+        # NAGO-only parts (OptiPatcher, this game's saved ini).
+        combo.proton_names = PROTON_OPTISCALER_NAMES if proton else None
         combo.setEnabled(on)
-        self._opti_patcher_cb.setEnabled(on)
+        self._opti_patcher_cb.setEnabled(on and not proton)
         has_id = bool(self.game and self.game.get("id"))
         for b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
-            b.setEnabled(on and has_id)
+            b.setEnabled(on and not proton and has_id)
         msg = ""
-        route, why = optiscaler_route()
-        if on and route == "proton":
-            # Proton's OptiScaler: set in Settings, or the fallback while
-            # NAGO's isn't installed. The controls stay usable — they apply
-            # again once NAGO manages it — but say what Proton will do.
+        route, why = optiscaler_route(self._opti_setting_from_ui())
+        if proton:
+            msg = ("Proton's OptiScaler loads prefix-wide, so launchers load it too. "
+                   "Needs GE-Proton 11+ or Proton-CachyOS.")
+        elif on and route == "proton":
+            # NAGO picked but nothing downloaded: Proton's is the fallback.
+            # The controls stay usable — they apply once NAGO's is in.
             lost = []
             if asi:
                 lost.append("ASI (dxgi.dll used)")
@@ -686,9 +723,8 @@ class GameGraphics:
                 lost.append(f"{combo.currentData()} (dxgi.dll used)")
             if self._opti_patcher_cb.isChecked():
                 lost.append("OptiPatcher")
-            msg = (("NAGO's OptiScaler isn't installed, so Proton's is used "
-                    "(prefix-wide, launchers too)." if why else
-                    "Managed by Proton (Settings → Tools): prefix-wide, launchers too.")
+            msg = ("NAGO's OptiScaler isn't downloaded (Settings → Tools), so Proton's "
+                   "is used: prefix-wide, launchers too."
                    + (f" Skipped: {', '.join(lost)}." if lost else ""))
         elif on:
             plan = self._opti_plan_from_ui()

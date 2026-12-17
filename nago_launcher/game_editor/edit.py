@@ -27,7 +27,7 @@ from ..cards import StarRating
 from ..combos import _AdaptiveStack, NAGOComboBox
 from ..widgets import (
     add_section, section_divider, section_page, section_pane, section_title, _HeroBanner,
-    _tight_btn, _v2_segbar, CategoryPillStrip,
+    _tight_btn, _v2_segbar, CategoryPillStrip, NAGOChoiceBar,
 )
 from .. import tooltips as tips
 from .environment import dll_hint
@@ -341,7 +341,7 @@ class EditGameLayout:
 
         # ── Live status lines in the nav ────────────────────────────────────
         _watch_toggles = [getattr(self, n, None) for n in (
-            "_hdr_cb", "_gamescope_cb", "_use_wined3d_cb", "_fsr4_cb", "_opti_cb",
+            "_hdr_cb", "_gamescope_cb", "_use_wined3d_cb", "_fsr4_cb",
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
             "_st_legacy_dx", "_legacy_dx_cb", "_st_opti_sw",
@@ -349,6 +349,8 @@ class EditGameLayout:
         for _w in _watch_toggles:
             if _w is not None:
                 _w.toggled.connect(lambda _c=False: self._v2_refresh_status())
+        if getattr(self, "_opti_mode", None) is not None:
+            self._opti_mode.changed.connect(lambda _i=0: self._v2_refresh_status())
         for _c in (self.proton_selector.combo, self._fps_limit_combo,
                    getattr(self, "_st_fsr4_combo", None), getattr(self, "_st_opti_combo", None),
                    getattr(self, "_st_ntsync_combo", None), getattr(self, "_st_fps_combo", None)):
@@ -661,15 +663,26 @@ class EditGameLayout:
                 v.addWidget(_uo)
             else:
                 if is_pg:
-                    # OptiScaler section: OptiScaler + its load method on one
-                    # row, OptiPatcher + the ini buttons on the next. The
-                    # dropdown and buttons share one right-hand column. With
-                    # OptiScaler off its rows grey out instead of hiding, so
-                    # the page doesn't jump.
-                    self._opti_cb.setSwitch()
+                    # OptiScaler section: Off / NAGO / Proton + its load
+                    # method on one row, OptiPatcher + the ini buttons on the
+                    # next. Built exactly like the FPS row above (captioned
+                    # selector stretching, dropdown in the right-hand
+                    # column), so the two three-way selectors line up segment
+                    # for segment. With OptiScaler off its rows grey out
+                    # instead of hiding, so the page doesn't jump.
                     self._opti_patcher_cb.setSwitch("OptiScaler plugin: DLSS inputs "
                                                     "without spoofing", label="OptiPatcher")
-                    v.addWidget(self._v2_row(self._opti_cb, self._opti_dll_combo))
+                    _orow = QWidget()
+                    _oh = QHBoxLayout(_orow)
+                    _oh.setContentsMargins(0, 0, 0, 0)
+                    _oh.setSpacing(12)
+                    _otop = Qt.AlignmentFlag.AlignTop
+                    _oh.addWidget(self._v2_field("Source", self._opti_mode), 1, _otop)
+                    NAGOChoiceBar.match(self._fps_mode, self._opti_mode)
+                    self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
+                    self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
+                    _oh.addWidget(self._v2_field("Load as", self._opti_dll_combo), 0, _otop)
+                    v.addWidget(_orow)
                     # The 12 px page gap reads cramped between two rows of
                     # 34 px boxes stacked in one column; 6 more gives air.
                     v.addSpacing(6)
@@ -885,9 +898,9 @@ class EditGameLayout:
                              if getattr(self, "_install_dir_input", None) is not None else "")
                     return game_bin_folders(_root or _ed, _ed)
                 def _opti():
-                    if not (self._opti_cb.isChecked() and self._opti_cb.isEnabled()):
+                    if not self._opti_on():
                         return ""
-                    if optiscaler_route()[0] == "proton":
+                    if optiscaler_route(self._opti_setting_from_ui())[0] == "proton":
                         return ""       # Proton's own OptiScaler, not NAGO's files
                     _pl = self._opti_plan_from_ui() or {}
                     return (self._opti_override_name(), bool(_pl.get("blocker")))
@@ -899,7 +912,7 @@ class EditGameLayout:
                     self._gog_dll_rescan = _dh._rescan
                 if getattr(self, "_install_dir_input", None) is not None:
                     self._install_dir_input.textChanged.connect(_dh._rescan)
-                self._opti_cb.toggled.connect(_dh._sync)
+                self._opti_mode.changed.connect(lambda _i=0: _dh._sync())
                 self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
                 # A different exe is a different game folder: re-check what
                 # OptiScaler would find there (blocker, the game's own ASI
@@ -1040,8 +1053,9 @@ class EditGameLayout:
                     parts.append(f"{_fps} FPS")
                 if on("_fsr4_cb") and kind in ("proton", "gog"):
                     parts.append("FSR4")
-                if on("_opti_cb") and kind in ("proton", "gog"):
-                    parts.append("OptiScaler")
+                if getattr(self, "_opti_mode", None) is not None and self._opti_on() \
+                        and kind in ("proton", "gog"):
+                    parts.append("OptiScaler (Proton)" if self._opti_proton() else "OptiScaler")
                 if on("_upscale_cb"):
                     parts.append("rt-upscaler")
             nav["display"].setStatus(" · ".join(parts) if parts else "Defaults")

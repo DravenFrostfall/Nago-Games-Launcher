@@ -14,7 +14,9 @@ from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
 
 
-class DialogTests(DesktopCase):
+class DialogCase(DesktopCase):
+    """Library page + one Proton game, and helpers to edit and launch it.
+    No tests of its own, so other files can build on it."""
     def setUp(self):
         super().setUp()
         self.binaries = {"gamescope", "upscale", "mangohud", "umu-run", "steam"}
@@ -62,6 +64,8 @@ class DialogTests(DesktopCase):
         launch_build.fill_plan(self.page.lifecycle, plan)
         return plan
 
+
+class DialogTests(DialogCase):
     def test_fps_modes_round_trip_independently_of_limit(self):
         previous = FpsMode.OFF
         for fps in (60, 0):

@@ -37,21 +37,21 @@ class PersistenceTests(DesktopCase):
         for key, switch in controls.items():
             self.assertEqual(switch.isChecked(), saved[key])
 
-    def test_cancel_restores_manager_and_disabled_tray_choice(self):
-        cfg = profile.merge_save_config({"optiscaler_manager": "proton",
+    def test_cancel_restores_channel_and_disabled_tray_choice(self):
+        cfg = profile.merge_save_config({"optiscaler_channel": "nightly",
                                     "tray_on_game_run": False, "tray_show_on_exit": True})
         page = settings_page.SettingsPage(cfg)
         dialog = pages.SettingsDialog(page, None)
-        page._opti_mgr_bar.button(0).click()
+        page._opti_channel_bar.button(0).click()
         page._tray_on_game_run.setChecked(True)
         page._tray_show_on_exit.setChecked(False)
         dialog.reject()
-        self.assertEqual(page._opti_manager_value(), "proton")
+        self.assertEqual(page._opti_channel_value(), "nightly")
         self.assertFalse(page._tray_show_on_exit.isEnabled())
         self.assertTrue(page._tray_show_on_exit.isChecked())
         page._smooth_scroll_chk.setChecked(False)
         page._save()
-        self.assertEqual(profile.load_config()["optiscaler_manager"], "proton")
+        self.assertEqual(profile.load_config()["optiscaler_channel"], "nightly")
         self.assertTrue(profile.load_config()["tray_show_on_exit"])
 
     def test_browse_does_not_restore_stale_snapshot(self):
@@ -102,11 +102,14 @@ class PersistenceTests(DesktopCase):
 
     def test_settings_in_fresh_interpreter(self):
         page = settings_page.SettingsPage(profile.load_config())
-        page._opti_mgr_bar.button(1).click()
+        page._opti_channel_bar.button(1).click()
         page._scale_combo.setCurrentIndex(page._scale_combo.findData("144"))
         page._theme_light.click()
         page._add_env_row("NAGO_FLAG", "value=1")
-        page._save()
+        # Saving a channel that isn't downloaded starts its download.
+        with patch.object(page, "_install_opti") as install:
+            page._save()
+        install.assert_called_once_with()
         self.assertTrue(page._last_save_ok)
         code = """
 import sys
@@ -116,7 +119,7 @@ from nago_launcher import config as profile, settings_page, wine_reg, optiscaler
 profile.CFG_PATH = Path(sys.argv[1])
 app = QApplication([])
 page = settings_page.SettingsPage(profile.load_config())
-assert page._opti_manager_value() == optiscaler.optiscaler_manager() == 'proton'
+assert page._opti_channel_value() == optiscaler.optiscaler_channel() == 'nightly'
 assert page._scale_combo.currentData() == '144'
 assert wine_reg._scale_dpi() == 144
 assert page._theme_light.isChecked()

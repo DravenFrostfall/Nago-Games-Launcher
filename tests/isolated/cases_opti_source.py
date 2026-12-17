@@ -1,0 +1,149 @@
+"""OptiScaler per game (Off / NAGO / Proton) and its stable / nightly channel."""
+from unittest.mock import patch
+
+from nago_launcher import config as profile, db, optiscaler
+import cases_dialog
+from profile_case import ProfileCase
+
+
+def _install(channel: str, tag: str):
+    """A fake installed build of a channel."""
+    d = optiscaler._CHANNELS[channel]["home"] / tag
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "OptiScaler.dll").write_bytes(b"dll")
+    (d / "OptiScaler.ini").write_text("[Log]\nLogToFile=auto\n")
+    profile.merge_save_config({optiscaler._CHANNELS[channel]["key"]: tag})
+    return d
+
+
+class ChannelTests(ProfileCase):
+    def setUp(self):
+        super().setUp()
+        for ch in optiscaler._CHANNELS.values():
+            self.addCleanup(lambda h=ch["home"]: __import__("shutil").rmtree(h, True))
+
+    def test_chosen_channel_else_the_other_one(self):
+        self.assertIsNone(optiscaler.optiscaler_installed_dir())
+        stable = _install("stable", "v0.9.5")
+        profile.merge_save_config({"optiscaler_channel": "nightly"})
+        # Nightly picked but not downloaded yet: games stay on stable.
+        self.assertEqual(optiscaler.optiscaler_installed_dir(), stable)
+        self.assertEqual(optiscaler.get_optiscaler_version(), "")
+        nightly = _install("nightly", "v10.0.0-pre1_20261217_ce7aba6e")
+        self.assertEqual(optiscaler.optiscaler_installed_dir(), nightly)
+        self.assertEqual(optiscaler.get_optiscaler_version("stable"), "v0.9.5")
+
+    def test_newest_nightly_by_date_named_after_its_archive(self):
+        def rel(day, pre=True, draft=False):
+            return {"tag_name": f"nightly-202612{day}", "prerelease": pre, "draft": draft,
+                    "published_at": f"2026-12-{day}T04:05:36Z",
+                    "assets": [{"name": f"OptiScaler_v10.0.0-pre1_202612{day}_abc123.7z",
+                                "browser_download_url": f"https://x/{day}.7z",
+                                "digest": "sha256:00"}]}
+        listing = [rel("15"), rel("17"), rel("18", draft=True), rel("16")]
+        resp = patch.object(optiscaler, "_requests").start()
+        self.addCleanup(patch.stopall)
+        resp.return_value.get.return_value.json.return_value = listing
+        tag, url, _ = optiscaler._latest_release("nightly")
+        self.assertEqual((tag, url), ("v10.0.0-pre1_20261217_abc123", "https://x/17.7z"))
+        # Stable never takes a pre-release.
+        self.assertEqual(optiscaler._latest_release("stable"), ("", "", ""))
+        self.assertEqual(optiscaler.optiscaler_version_label(tag), "v10.0.0-pre1 · 2026-12-17")
+
+    def test_old_builds_go_but_one_a_running_game_uses_stays(self):
+        home = optiscaler._CHANNELS["nightly"]["home"]
+        for t in ("old", "running", "new"):
+            _install("nightly", t)
+        with patch.object(optiscaler, "_load_state", return_value={"7": {"version": "running"}}):
+            optiscaler._prune_old_versions("new", home)
+        self.assertEqual(sorted(p.name for p in home.iterdir()), ["new", "running"])
+
+
+class RouteTests(ProfileCase):
+    def test_each_game_picks_its_own_copy(self):
+        with patch.object(optiscaler, "optiscaler_installed_dir", return_value=None):
+            self.assertEqual(optiscaler.optiscaler_route("winmm.dll"),
+                             ("proton", "NAGO's OptiScaler isn't installed"))
+        with patch.object(optiscaler, "optiscaler_installed_dir", return_value="x"):
+            self.assertEqual(optiscaler.optiscaler_route("winmm.dll")[0], "nago")
+            self.assertEqual(optiscaler.optiscaler_route("dxgi.dll+proton"), ("proton", ""))
+
+    def test_global_proton_choice_moves_onto_each_game_once(self):
+        db.init_db()
+        con = self.connect()
+        con.executemany("INSERT INTO games(name,exe_path,game_type,optiscaler_dll) VALUES (?,?,?,?)",
+                        [("A", "/a.exe", "proton", "winmm.dll+optipatcher"),
+                         ("B", "/b.exe", "proton", ""),
+                         ("C", "/c.exe", "proton", "dxgi.dll+proton")])
+        con.commit()
+        profile.merge_save_config({"optiscaler_manager": "proton"})
+        db.init_db()
+        db.init_db()
+        rows = dict(con.execute("SELECT name, optiscaler_dll FROM games").fetchall())
+        self.assertEqual(rows, {"A": "winmm.dll+optipatcher+proton", "B": "",
+                                "C": "dxgi.dll+proton"})
+        self.assertEqual(profile.read_config("optiscaler_manager"), "nago")
+
+
+class EditDialogTests(cases_dialog.DialogCase):
+    def show_display(self, d):
+        d.resize(900, 760)
+        d._v2_go("display")
+        d.show()
+        self.app.processEvents()
+
+    def test_selector_lines_up_with_the_fps_selector(self):
+        def check(d):
+            self.show_display(d)
+            fps, opti = d._fps_mode, d._opti_mode
+            for i in range(3):
+                a, b = fps.button(i), opti.button(i)
+                pa, pb = a.mapTo(d, a.rect().topLeft()), b.mapTo(d, b.rect().topLeft())
+                self.assertEqual((pa.x(), a.width(), a.height()), (pb.x(), b.width(), b.height()),
+                                 f"segment {i}")
+            for x, y in ((d._fps_limit_combo, d._opti_dll_combo),):
+                self.assertEqual((x.mapTo(d, x.rect().topLeft()).x(), x.width(), x.height()),
+                                 (y.mapTo(d, y.rect().topLeft()).x(), y.width(), y.height()))
+        self.edit(check)
+
+    def test_proton_limits_the_pick_and_nago_gets_it_back(self):
+        def to_proton(d):
+            self.show_display(d)
+            self.assertEqual(d._opti_mode.current(), d._OPTI_OFF)
+            self.assertFalse(d._opti_dll_combo.isEnabled())
+            d._opti_mode.button(d._OPTI_NAGO).click()
+            combo = d._opti_dll_combo
+            combo.setCurrentIndex(combo.findData("asi:auto"))
+            d._opti_patcher_cb.setChecked(True)
+            d._opti_mode.button(d._OPTI_PROTON).click()
+            self.assertEqual(combo.currentData(), "dxgi.dll")
+            self.assertEqual(combo.proton_names, optiscaler.PROTON_OPTISCALER_NAMES)
+            self.assertFalse(d._opti_patcher_cb.isEnabled())
+            self.assertFalse(d._opti_ini_edit_btn.isEnabled())
+        row = self.edit(to_proton)
+        self.assertEqual(row["optiscaler_dll"], "dxgi.dll+proton")
+        with patch.object(optiscaler, "optiscaler_installed_dir", return_value="x"):
+            env = self.plan().env
+        self.assertEqual((env.get("PROTON_USE_OPTISCALER"), env.get("PROTON_OPTISCALER_NAME")),
+                         ("1", "dxgi.dll"))
+
+        def back_to_nago(d):
+            self.show_display(d)
+            self.assertEqual(d._opti_mode.current(), d._OPTI_PROTON)
+            combo = d._opti_dll_combo
+            combo.setCurrentIndex(combo.findData("asi:auto"))   # held while on Proton
+            d._opti_mode.button(d._OPTI_PROTON).click()
+            d._opti_mode.button(d._OPTI_NAGO).click()
+            self.assertIsNone(combo.proton_names)
+            self.assertTrue(d._opti_patcher_cb.isEnabled())
+            d._opti_patcher_cb.setChecked(True)
+        self.assertEqual(self.edit(back_to_nago)["optiscaler_dll"], "asi:auto+optipatcher")
+
+    def test_off_saves_nothing(self):
+        self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
+        self.con.commit()
+
+        def off(d):
+            self.assertEqual(d._opti_mode.current(), d._OPTI_PROTON)
+            d._opti_mode.button(d._OPTI_OFF).click()
+        self.assertEqual(self.edit(off)["optiscaler_dll"], "")

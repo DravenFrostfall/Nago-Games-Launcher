@@ -69,13 +69,14 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._lud_install_btn.setToolTip(tips.install("Ludusavi"))
         self._comet_install_btn.setToolTip(tips.install("comet"))
         self._opti_install_btn.setToolTip(tips.install("OptiScaler"))
-        # Two sources, both always visible: one click, no popup. 190 px fits
-        # "Proton" at 1x and 2x (150 px clipped it).
-        self._opti_mgr_bar = NAGOChoiceBar(("NAGO", "Proton"))
-        self._set_opti_manager(self.config)
-        self._opti_mgr_bar.setFixedWidth(190)
-        self._opti_mgr_bar.setToolTip(
-            tips.OPTI_MANAGER)
+        # Which OptiScaler NAGO downloads and games use. Each channel keeps
+        # its own copy, so switching back costs no download. 190 px: the
+        # width that fits both labels at 1x and 2x.
+        self._opti_channel_bar = NAGOChoiceBar(("Stable", "Nightly"))
+        self._set_opti_channel(self.config)
+        self._opti_channel_bar.setFixedWidth(190)
+        self._opti_channel_bar.setToolTip(tips.OPTI_CHANNEL)
+        self._opti_channel_bar.changed.connect(lambda _i: self._refresh_opti_status())
         self._refresh_opti_status()
         self._xt_refresh("patcher")
         self._xt_refresh("asi")
@@ -250,7 +251,8 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         for key, switch in self._switches.items():
             switch.setChecked(bool(get_setting(key, cfg)))
         self._set_scale_combo(cfg)
-        self._set_opti_manager(cfg)
+        self._set_opti_channel(cfg)
+        self._refresh_opti_status()
         self._set_theme(cfg)
 
     def _settings_values(self, prefix_path: str) -> dict:
@@ -267,7 +269,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             "prefix_scale":     self._scale_combo.currentData() or DEFAULTS["prefix_scale"],
             "comet_username":   self.comet_username_input.text().strip(),
             "nwjs_path":        self._nwjs_path_for_save(),
-            "optiscaler_manager": self._opti_manager_value(),
+            "optiscaler_channel": self._opti_channel_value(),
         }
 
     def _save(self):
@@ -288,6 +290,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         # never survives a Save, even if the two-minute window has not expired.
         self._disarm_gog_clipboard()
         owned = self._settings_values(prefix_path)
+        _channel_was = get_setting("optiscaler_channel", self.config)
         try:
             self.config = merge_save_config(owned)
         except (OSError, ValueError, TypeError) as exc:
@@ -297,3 +300,5 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             return
         self._last_save_ok = True
         self.config_saved.emit(self.config)
+        if owned["optiscaler_channel"] != _channel_was:
+            self._opti_fetch_channel_if_missing()

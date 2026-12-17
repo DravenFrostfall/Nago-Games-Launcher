@@ -12,6 +12,7 @@ from ..icons import ph_icon
 from ..widgets_base import NAGOMessageBox
 from ..optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, OptiScalerLatestVersionWorker,
+    optiscaler_version_label,
     optiscaler_update_text, get_asi_loader_version, ASILoaderInstallWorker,
     ASILoaderLatestVersionWorker, get_optipatcher_version, OptiPatcherInstallWorker,
     OptiPatcherLatestVersionWorker,
@@ -20,14 +21,14 @@ from .. import tooltips as tips
 
 
 class ExtensionTools:
-    # Index order of _opti_mgr_bar's segments.
-    _OPTI_MANAGERS = ("nago", "proton")
+    # Index order of _opti_channel_bar's segments.
+    _OPTI_CHANNELS = ("stable", "nightly")
 
-    def _set_opti_manager(self, cfg):
-        self._opti_mgr_bar.setCurrent(1 if get_setting("optiscaler_manager", cfg) == "proton" else 0)
+    def _set_opti_channel(self, cfg):
+        self._opti_channel_bar.setCurrent(1 if get_setting("optiscaler_channel", cfg) == "nightly" else 0)
 
-    def _opti_manager_value(self) -> str:
-        return self._OPTI_MANAGERS[self._opti_mgr_bar.current()]
+    def _opti_channel_value(self) -> str:
+        return self._OPTI_CHANNELS[self._opti_channel_bar.current()]
 
     def _nwjs_path_for_save(self) -> str:
         """Recheck the executable bit in case the runtime has been replaced."""
@@ -138,11 +139,14 @@ class ExtensionTools:
 
     # ── OptiScaler ────────────────────────────────────────────────────────────
     def _refresh_opti_status(self):
-        """Pill + button role from the installed copy. No network on open."""
-        ver = get_optiscaler_version()
+        """Pill + button role from the selected channel's copy. No network
+        on open. A download still running keeps its progress on the pill."""
+        if getattr(self, "_opti_worker", None) is not None:
+            return
+        ver = get_optiscaler_version(self._opti_channel_value())
         self._opti_stage = "idle"
         if ver:
-            self._set_pill(self._opti_ver_pill, ver, "ok")
+            self._set_pill(self._opti_ver_pill, optiscaler_version_label(ver), "ok")
             self._set_opti_btn_role("check")
         else:
             self._set_pill(self._opti_ver_pill, "Not installed", "warn")
@@ -160,7 +164,7 @@ class ExtensionTools:
 
     def _on_opti_btn(self):
         if getattr(self, "_opti_btn_role", "install") == "check":
-            self._check_opti_latest(get_optiscaler_version())
+            self._check_opti_latest(get_optiscaler_version(self._opti_channel_value()))
         else:
             self._install_opti()
 
@@ -174,7 +178,8 @@ class ExtensionTools:
         self._opti_install_btn.setEnabled(False)
         self._set_pill(self._opti_ver_pill, "checking…", "pending")
         self._opti_check_current = version
-        self._opti_check_worker = OptiScalerLatestVersionWorker()
+        self._opti_check_channel = self._opti_channel_value()
+        self._opti_check_worker = OptiScalerLatestVersionWorker(self._opti_check_channel)
         self._opti_check_worker.got_version.connect(self._on_opti_version_check)
         self._opti_check_worker.finished.connect(self._opti_check_worker.deleteLater)
         _w = self._opti_check_worker
@@ -187,7 +192,10 @@ class ExtensionTools:
         try:
             current = getattr(self, "_opti_check_current", "")
             self._opti_install_btn.setEnabled(True)
-            shown = current
+            if getattr(self, "_opti_check_channel", "") != self._opti_channel_value():
+                self._refresh_opti_status()     # switched channel meanwhile
+                return
+            shown = optiscaler_version_label(current)
 
             def _back():
                 try:
@@ -210,9 +218,17 @@ class ExtensionTools:
         except RuntimeError:
             return
 
+    def _opti_fetch_channel_if_missing(self):
+        """Saved with a new channel: download it if it isn't here yet. Until
+        it is, games keep using the other channel's copy."""
+        if (get_optiscaler_version(self._opti_channel_value())
+                or getattr(self, "_opti_worker", None) is not None):
+            return
+        self._install_opti()
+
     def _install_opti(self):
         self._opti_install_btn.setEnabled(False)
-        self._opti_worker = OptiScalerInstallWorker()
+        self._opti_worker = OptiScalerInstallWorker(self._opti_channel_value())
         self._opti_worker.progress.connect(
             lambda t: self._set_pill(self._opti_ver_pill, t, "pending"))
         self._opti_worker.finished_ok.connect(self._on_opti_installed)
@@ -226,6 +242,7 @@ class ExtensionTools:
 
     def _on_opti_installed(self, tag: str):
         ensure_tool_licenses()          # its license into licenses/
+        self._opti_worker = None        # done: the pill shows the result again
         try:
             self._opti_install_btn.setEnabled(True)
             self._refresh_opti_status()
@@ -233,6 +250,7 @@ class ExtensionTools:
             return
 
     def _on_opti_install_failed(self, msg: str):
+        self._opti_worker = None
         try:
             self._opti_install_btn.setEnabled(True)
             self._set_pill(self._opti_ver_pill, "Failed", "error")
