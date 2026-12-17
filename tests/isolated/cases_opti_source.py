@@ -173,6 +173,42 @@ class EditDialogTests(cases_dialog.DialogCase):
                 d._opti_mode.button(d._OPTI_OFF).click()
         self.edit(check)
 
+    def test_display_worst_case_needs_no_scrollbar(self):
+        # The dialog's fixed height (EDIT_H) is sized for Display at its
+        # tallest: two-line OptiScaler warning, rt-upscaler open, scan line.
+        # Checked by the scrollbar itself: the content's minimumSizeHint
+        # leaves out word-wrapped lines and once passed at 13 px too short.
+        from PyQt6.QtWidgets import QScrollArea
+        from nago_launcher import theme
+        # NAGO's own stylesheet: its fonts and padding are what the user sees.
+        # Unstyled, the page came out short enough to pass at 820.
+        palette = self.app.palette()
+        theme._apply_stylesheet(self.app, profile.load_config())
+        self.addCleanup(self.app.setPalette, palette)
+        self.addCleanup(self.app.setStyleSheet, "")
+        self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
+        self.con.commit()
+
+        def check(d):
+            d._target_screen = lambda: None     # no clamp to the test screen
+            d._lock_height()
+            d._v2_go("display")
+            d.show()
+            d._upscale_cb.setChecked(True)
+            d._fsr_detect_lbl.setText("Game supports:  FSR 2 | DLSS 2 (2.2.10)")
+            d._fsr_detect_lbl.setVisible(True)
+            d._refresh_opti_dll_states()
+            for _ in range(3):
+                self.app.processEvents()
+            self.assertGreater(d._opti_warn_lbl.height(), 22)   # two lines (one is ~14)
+            pane = d._opti_mode.parentWidget()
+            while not isinstance(pane, QScrollArea):
+                pane = pane.parentWidget()
+            self.assertEqual(pane.verticalScrollBar().maximum(), 0)
+        from nago_launcher.game_editor import graphics
+        with patch.object(graphics, "proton_supports_optiscaler", return_value=False):
+            self.edit(check)
+
     def test_off_saves_nothing(self):
         self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
         self.con.commit()
