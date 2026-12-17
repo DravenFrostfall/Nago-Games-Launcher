@@ -11,6 +11,10 @@ Nothing half-done. The last feature (Off / MangoHud / Proton FPS limiter,
 editable DXVK_HUD, da763cc) is committed and covered by tests.
 
 ## Unverified (tests pass, not tried in a real game)
+- OptiPatcher fix (17 Dec): NAGO now writes `[Plugins] Path` so OptiScaler
+  0.9.5 actually loads OptiPatcher.asi. Before, it never loaded (RDR2 log had
+  no `Loaded: ...OptiPatcher.asi` line). Confirm in RDR2: that log line, then
+  `Game patching is successful`, then DLSS selectable in the game's settings.
 - MangoHud with the rt-upscaler: one visible HUD on the upscaled output, FPS
   cap applied to both the game and the upscaler. Took nine commits on
   15 Dec to settle, so confirm it in a real game before changing it again.
@@ -29,6 +33,10 @@ editable DXVK_HUD, da763cc) is committed and covered by tests.
   differ: `wine_reg` assumes "busy" when unsure (safe fallback), `optiscaler`
   returns a process count. Merge them only if both callers still behave.
 
+- OptiPatcher lives in `<game>\OptiScaler\plugins`, not `<game>\plugins`:
+  the ASI loader scans `plugins` itself and 0.9.5 has no guard against loading
+  an .asi twice. NAGO points OptiScaler's `[Plugins] Path` at it instead.
+
 ## Known debt
 - Very large files: `main_window.py` (~2,600 lines), `art_dialogs.py`
   (~2,000), `cards.py`, `library_page.py`, `combos.py` (~1,500 each).
@@ -37,4 +45,6 @@ editable DXVK_HUD, da763cc) is committed and covered by tests.
 ## Next up
 - Phase 4: compare a virtualized grid prototype with the optimized library
   ([MASTER_PLAN.md](MASTER_PLAN.md)).
+- Steam launch options generator has no Off/MangoHud/Proton selector (only
+  MangoHud). Add only if capped Steam games need it.
 - Feature ideas waiting in [TODO.md](TODO.md): Companions, X11 no-compositor fallback.

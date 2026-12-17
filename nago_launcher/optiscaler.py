@@ -79,8 +79,12 @@ _PATCHER_API = "https://api.github.com/repos/optiscaler/OptiPatcher/releases/tag
 _PATCHER_ASSET = "OptiPatcher.asi"
 _ASI_HOME = OPTISCALER_HOME / "asi-loader"
 _PATCHER_HOME = OPTISCALER_HOME / "optipatcher"
-# OptiScaler 0.9.5's [Plugins] Path default; LoadAsiPlugins=true makes it load
-# the *.asi there. Not a folder an ASI loader scans, so it never loads twice.
+# Not a folder an ASI loader scans, so OptiPatcher never loads twice: 0.9.5
+# has no guard against an .asi the loader already ran. NOT OptiScaler's own
+# default either, whatever its ini comment says (".\OptiScaler\plugins\"):
+# 0.9.5 scans <OptiScaler's folder>\plugins, so _run_tweaks points [Plugins]
+# Path here. Without that, OptiPatcher never loaded (RDR2, log had no
+# "Loaded: ...OptiPatcher.asi" line).
 _PATCHER_SUBDIR = Path("OptiScaler") / "plugins"
 
 
@@ -224,18 +228,20 @@ def _ini_set(text: str, section: str, key: str, value: str) -> str:
     return "".join(out)
 
 
-def _run_tweaks(gid, patcher: bool) -> list:
+def _run_tweaks(gid, patcher_dir: "Path | None") -> list:
     """Ini values NAGO sets for one run, each only where the game's ini leaves
     it on auto: [section, key, value].
     - A log file (Info level — the default, Trace, is heavy) written straight
       into NAGO's per-game folder, whatever folder the game runs from. That
       log is how NAGO tells whether OptiScaler actually loaded.
-    - With OptiPatcher: let OptiScaler load the *.asi in its plugins folder."""
+    - With OptiPatcher: let OptiScaler load the *.asi in patcher_dir, given
+      as an absolute path (its default is a different folder)."""
     log = _game_data_dir(gid) / "OptiScaler.log"
     out = [["Log", "LogToFile", "true"], ["Log", "LogLevel", "2"],
            ["Log", "LogFileName", "Z:" + str(log).replace("/", "\\")]]
-    if patcher:
+    if patcher_dir is not None:
         out.append(["Plugins", "LoadAsiPlugins", "true"])
+        out.append(["Plugins", "Path", "Z:" + str(patcher_dir).replace("/", "\\")])
     return out
 
 
@@ -774,7 +780,8 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
                 ini.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src / "OptiScaler.ini", ini)
             text, rec["tweaks"] = _apply_tweaks(
-                _read_ini(ini), _run_tweaks(gid, patcher_src is not None))
+                _read_ini(ini), _run_tweaks(
+                    gid, target / _PATCHER_SUBDIR if patcher_src is not None else None))
             _write_ini(target / "OptiScaler.ini", text)
             rec["ini"] = True
         except OSError as e:
