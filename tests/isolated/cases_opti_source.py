@@ -147,3 +147,19 @@ class EditDialogTests(cases_dialog.DialogCase):
             self.assertEqual(d._opti_mode.current(), d._OPTI_PROTON)
             d._opti_mode.button(d._OPTI_OFF).click()
         self.assertEqual(self.edit(off)["optiscaler_dll"], "")
+
+
+class SettingsRowTests(cases_dialog.DesktopCase):
+    def test_channel_row_needs_little_more_room_than_a_plain_tool_row(self):
+        # The selector beside the status and button made the row need 255 px
+        # more than a plain row (572 vs 317 at 1x); narrow windows then drew
+        # the button over the selector. With the status under the name it
+        # needs ~110 px more.
+        from nago_launcher import settings_page
+        page = settings_page.SettingsPage(profile.load_config())
+        page._v2_go("tools")
+        page.show()
+        self.app.processEvents()
+        opti = page._opti_channel_bar.parentWidget().minimumSizeHint().width()
+        plain = page._lud_install_btn.parentWidget().minimumSizeHint().width()
+        self.assertLess(opti - plain, 180)

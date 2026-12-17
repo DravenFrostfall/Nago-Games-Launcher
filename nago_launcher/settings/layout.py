@@ -260,7 +260,10 @@ class SettingsLayout:
                       "nw": "hexagon", "c": "shooting-star", "o": "sparkle",
                       "p": "flask", "a": "stack"}   # atom = Proton (Rescan)
 
-        def _tool_row(letter, name, desc, pill, *btns):
+        def _tool_row(letter, name, desc, pill, *btns, status_below=False):
+            """status_below: the status takes the description's line under
+            the name, for a row whose extra control (OptiScaler's channel
+            selector) leaves no room for it beside the buttons."""
             box = QWidget()
             h = QHBoxLayout(box)
             h.setContentsMargins(0, 2, 0, 2)
@@ -285,24 +288,31 @@ class SettingsLayout:
                                 f" color: {_t('#f4f4f5', '#18181b')}; background: transparent;")
             _st_name()
             self._v2_restylers.append(_st_name)
-            d = QLabel(desc)
+            d = QLabel("" if status_below else desc)
             d.setObjectName("fieldHint")
             col.addWidget(n)
-            col.addWidget(d)
+            if status_below:
+                # Aligned: the status's 260 px cap would otherwise cap the
+                # whole column, and with it the row's width.
+                col.addWidget(pill, 0, Qt.AlignmentFlag.AlignLeft)
+            else:
+                col.addWidget(d)
             d.setVisible(bool(d.text()))
             h.addLayout(col, 1)
             pill.setMinimumWidth(0)
             pill.setMaximumWidth(260)
             pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             pill.setObjectName("toolStatus")
-            pill.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            pill.setAlignment((Qt.AlignmentFlag.AlignLeft if status_below else Qt.AlignmentFlag.AlignRight)
+                              | Qt.AlignmentFlag.AlignVCenter)
 
             def _st_status(p_=pill):
                 p_.setStyleSheet(f"color: {_t('#8a8a93', '#71717a')}; background: transparent;"
                                  " font-size: 13px; padding: 0;")
             _st_status()
             self._v2_restylers.append(_st_status)
-            h.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+            if not status_below:
+                h.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
             for b in btns:
                 h.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
             return box
@@ -322,7 +332,7 @@ class SettingsLayout:
         # exe while it runs, so store launchers never load it.
         _opti_row = _tool_row("o", "OptiScaler", "Swap DLSS, FSR, XeSS",
                               self._opti_ver_pill, self._opti_channel_bar,
-                              self._opti_install_btn)
+                              self._opti_install_btn, status_below=True)
         self._v2_restylers.append(self._opti_channel_bar.restyle)
         _opti_row.setToolTip(tips.OPTI_TOOL)
         v.addWidget(_opti_row)
