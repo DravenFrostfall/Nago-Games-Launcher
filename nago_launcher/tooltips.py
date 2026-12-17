@@ -809,7 +809,7 @@ OPTI_CHANNEL = ("Which OptiScaler NAGO downloads for games set to NAGO.\n\n"
                 "Each keeps one copy, so switching back needs no download. Saving with a "
                 "channel that isn't downloaded yet downloads it; games use the other one "
                 "until then.")
-OPTI_TOOL = "Swaps DLSS, FSR and XeSS. Turn it on per game in Edit → Display."
+OPTI_TOOL = "Turn it on per game in Edit → Display."
 ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
             "Only needed for games set to load OptiScaler through an ASI loader "
             "(Edit → Display → OptiScaler → Load as). NAGO puts it next to the "
