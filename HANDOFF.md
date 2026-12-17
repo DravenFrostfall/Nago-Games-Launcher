@@ -38,7 +38,10 @@ Committed with tests.
 - Proton's OptiScaler support is read from the build's own `proton` script
   (does it mention `PROTON_OPTISCALER_ENV`?), not a list of build names.
   The launch sets that same constant, so a rename upstream shows up as
-  "not supported" instead of OptiScaler silently not loading.
+  "not supported" instead of OptiScaler silently not loading. It takes the
+  build folder or the `proton` script itself: the Proton picker stores the
+  script's path, and the first version only took folders, so the warning
+  never showed.
 - `NAGOChoiceBar.match()` links the Overlay and OptiScaler selectors segment
   for segment. Not equal thirds: in the 644 px dialog those clip "MangoHud".
   `cases_opti_source` checks the pixels at both test scales.

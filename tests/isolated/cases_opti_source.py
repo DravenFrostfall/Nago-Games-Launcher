@@ -1,5 +1,6 @@
 """OptiScaler per game (Off / NAGO / Proton) and its stable / nightly channel."""
 from unittest.mock import patch
+from pathlib import Path
 
 from nago_launcher import config as profile, db, optiscaler
 import cases_dialog
@@ -154,6 +155,24 @@ class EditDialogTests(cases_dialog.DialogCase):
                         d._opti_mode.button(d._OPTI_OFF).click()
                 self.edit(check)
 
+    def test_warning_for_a_picked_build_without_support(self):
+        # No mock on the check: a Valve-like build picked in the Proton tab,
+        # whose selector gives the `proton` script's path, not the folder.
+        import tempfile
+        build = Path(tempfile.mkdtemp()) / "Proton 9.0 (Beta)"
+        build.mkdir()
+        (build / "proton").write_text("def main():\n    pass\n")
+
+        def check(d):
+            self.show_display(d)
+            with patch.object(d.proton_selector, "selected_path",
+                              return_value=str(build / "proton")):
+                d._opti_mode.button(d._OPTI_PROTON).click()
+                self.app.processEvents()
+                self.assertTrue(d._opti_warn_lbl.isVisible())
+                d._opti_mode.button(d._OPTI_OFF).click()
+        self.edit(check)
+
     def test_off_saves_nothing(self):
         self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
         self.con.commit()
@@ -199,6 +218,9 @@ class ProtonSupportTests(ProfileCase):
         self.assertIsNone(optiscaler.proton_supports_optiscaler(odd))
         self.assertIsNone(optiscaler.proton_supports_optiscaler("GE-Proton"))
         self.assertIsNone(optiscaler.proton_supports_optiscaler(""))
+        # The Proton picker hands over the script itself, not its folder.
+        self.assertIs(optiscaler.proton_supports_optiscaler(valve + "/proton"), False)
+        self.assertIs(optiscaler.proton_supports_optiscaler(ge + "/proton"), True)
         # A rename upstream: what NAGO sends is no longer read, so "no".
         with patch.object(optiscaler, "PROTON_OPTISCALER_ENV", "PROTON_OPTISCALER_V2"):
             optiscaler._PROTON_SUPPORT.clear()

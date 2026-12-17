@@ -218,7 +218,11 @@ def proton_supports_optiscaler(proton: str) -> "bool | None":
     not). No list of build names to keep up to date. None when it can't
     tell: a codename umu fetches itself ('GE-Proton'), System Wine, or an
     unreadable folder — no warning then."""
-    script = Path(proton or "") / "proton"
+    # The Proton picker stores the `proton` script itself ('.../GE-Proton10-15/
+    # proton'), a hand-typed PROTONPATH is usually the folder. Take either.
+    script = Path(proton or "")
+    if script.name != "proton" or script.is_dir():
+        script = script / "proton"
     try:
         key = (str(script), script.stat().st_mtime_ns)
     except (OSError, ValueError):
