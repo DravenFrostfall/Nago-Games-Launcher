@@ -953,11 +953,12 @@ def is_wine_prefix(path) -> bool:
         return False
 
 
-def _trash_or_delete_path(path, *, exclude_id=None) -> str:
+def _trash_or_delete_path(path, *, exclude_id=None, allow_shared=False) -> str:
     """Trash a prefix only if still safe. Never fall back to permanent deletion."""
     from .removal import _safe_prefix_folder
     from .processes import _count_wineprefix_processes
-    if not _safe_prefix_folder(path, exclude_id) or _count_wineprefix_processes(str(path)):
+    if (not _safe_prefix_folder(path, exclude_id, allow_shared=allow_shared)
+            or _count_wineprefix_processes(str(path))):
         return "failed"
     p = str(path)
     gio_bin = shutil.which("gio")

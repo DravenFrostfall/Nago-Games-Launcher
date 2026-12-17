@@ -36,6 +36,27 @@ class RemovalSafety(DesktopCase):
         with patch.object(removal, "_unsafe_delete_target", return_value=""):
             self.assertIsNone(removal._prefix_wipe_target(dict(self.game, prefix_path=str(docs))))
 
+    def test_delete_prefix_shared_with_a_borrower_asks_then_trashes(self):
+        self.con.execute("UPDATE games SET prefix_owned=1")
+        self.con.execute("INSERT INTO games(name,game_type,exe_path,is_tool,prefix_path,prefix_owned) "
+                         "VALUES ('Rockstar Launcher','proton',?,1,?,0)",
+                         (str(self.pfx / "drive_c" / "Launcher.exe"), str(self.pfx)))
+        self.con.commit()
+        game = self.page._entry_row(1)
+        self.box.return_value.result_label.return_value = "Delete"
+        trash = self.replace(library_page, "_trash_or_delete_path", return_value="gio")
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.page._delete_prefix(game)
+        asked = self.box.call_args_list[-1].args[2]
+        self.assertIn("Rockstar Launcher", asked)
+        trash.assert_called_once_with(self.pfx, exclude_id=1, allow_shared=True)
+        # Cancelled: nothing goes.
+        trash.reset_mock()
+        self.box.return_value.result_label.return_value = "Cancel"
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.page._delete_prefix(game)
+        trash.assert_not_called()
+
     def test_no_trash_never_means_hard_delete(self):
         with patch.object(removal, "_unsafe_delete_target", return_value=""), \
              patch.object(prefix.shutil, "which", return_value=None):

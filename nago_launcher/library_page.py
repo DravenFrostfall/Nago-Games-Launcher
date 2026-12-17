@@ -44,7 +44,7 @@ from .wine_reg import _prefix_run_scale, _restore_tool_dpi
 from .run_in_prefix import _RunInPrefixWorker
 from .library_grid import _LibraryGrid
 from .removal import (
-    _install_delete_target, _move_to_trash, _identity, _prefix_wipe_target, prefix_wipe_check, _rmtree_checked,
+    _install_delete_target, _move_to_trash, _identity, _prefix_wipe_target, prefix_delete_plan, _rmtree_checked,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
 from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
@@ -960,14 +960,16 @@ class LibraryPage(QWidget):
         self.status_message.emit(f"Killing leftover processes in {gname}'s prefix…")
 
     def _delete_prefix(self, game: dict):
-        """Only offer Trash for a verified, exclusively owned prefix."""
+        """Trash this entry's prefix after the safety checks. Entries that
+        share it don't block it, but are named in the confirmation."""
+        import html
         gid = game["id"]
         gname = game.get("name", "Game")
-        pfx, why = prefix_wipe_check(game)
+        plan = prefix_delete_plan(game)
+        pfx, why, sharers = plan["pfx"], plan["why"], plan["sharers"]
         if pfx is None:
             # Say which check stopped it: one catch-all sentence for all of
             # them left no way to tell (or fix) what was wrong.
-            import html
             try:
                 where = str(resolve_prefix(game, persist=False))
             except Exception:
@@ -1003,10 +1005,17 @@ class LibraryPage(QWidget):
                 parent=self).exec()
             return
 
-        import html
+        shared_html = ""
+        if sharers:
+            _names = ", ".join(f"<b>{html.escape(n)}</b>" for n in sharers)
+            shared_html = (
+                f"<br><br>{_names} {'uses' if len(sharers) == 1 else 'use'} this prefix too "
+                f"and {'loses' if len(sharers) == 1 else 'lose'} what's in it as well. "
+                f"Anything installed inside it (a launcher, say) has to be installed again.")
         warn_html = (
             f"Move the Wine prefix for <b>{html.escape(gname)}</b> to the Trash?"
             "<br><br>This includes any installed games and saves inside it."
+            f"{shared_html}"
             f"<br><br><code>{html.escape(pfx_str)}</code>"
             "<br><br>NAGO will keep it if Trash is unavailable.")
         box = NAGOMessageBox(
@@ -1019,10 +1028,14 @@ class LibraryPage(QWidget):
 
         try:
             current = self._entry_row(gid)
-            if (not identity or not current or _prefix_wipe_target(current) != pfx
+            again = prefix_delete_plan(current) if current else {}
+            # Same folder, same sharers as confirmed: a new one since the
+            # question was asked has to be asked about.
+            if (not identity or not current or again.get("pfx") != pfx
+                    or set(again.get("sharers") or []) != set(sharers)
                     or _identity(pfx) != identity or self._refuse_if_running(gid, "delete")):
                 return
-            _how = _trash_or_delete_path(pfx, exclude_id=gid)
+            _how = _trash_or_delete_path(pfx, exclude_id=gid, allow_shared=bool(sharers))
             if _how == "failed":
                 raise RuntimeError("Could not move the prefix to the Trash. The folder was kept.")
             self.status_message.emit(f"Prefix deleted: {gname}")

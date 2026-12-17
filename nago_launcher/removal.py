@@ -235,14 +235,19 @@ def _identity(path):
         return None
 
 
-def _safe_prefix_folder(path, exclude_id=None):
-    return not _prefix_refusal(path, exclude_id)
+def _safe_prefix_folder(path, exclude_id=None, *, allow_shared=False):
+    """allow_shared: other entries using it don't block (the user confirmed
+    deleting it from under them); every other check still does."""
+    return not _prefix_refusal(path, exclude_id, [] if allow_shared else None)
 
 
-def _prefix_refusal(path, exclude_id=None) -> str:
+def _prefix_refusal(path, exclude_id=None, sharers: "list | None" = None) -> str:
     """'' when the prefix folder may go, otherwise why not, in words for the
     "Prefix kept" message. One catch-all sentence used to cover all of these,
-    so nobody could tell which check had stopped it."""
+    so nobody could tell which check had stopped it.
+
+    sharers: a list to collect the entries that use the prefix too, instead
+    of refusing for them (the caller asks the user first)."""
     if not Path(path).exists():
         return "The prefix folder doesn't exist."
     if not _identity(path):
@@ -275,12 +280,65 @@ def _prefix_refusal(path, exclude_id=None) -> str:
         # repoints the entry at the old prefix before trashing its @<id> one.
         if ((not stored and _prefix_folder_id(p.name) == str(row["id"])) or
                 (other and (_is_within(other, rp) or _is_within(rp, other)))):
-            return f"{who(row)} uses this prefix too."
+            if sharers is None:
+                return f"{who(row)} uses this prefix too."
+            sharers.append(who(row))
+            continue
         for key in ("exe_path", "install_dir"):
             value = row.get(key)
             if value and _is_within(_real(value), rp):
-                return f"{who(row)} is installed inside this prefix."
+                if sharers is None:
+                    return f"{who(row)} is installed inside this prefix."
+                sharers.append(who(row))
+                break
     return ""
+
+
+def _prefix_owner(game: dict, pfx) -> str:
+    """Name of the entry that created `pfx` (prefix_owned=1, same folder),
+    other than `game`; '' when there is none any more."""
+    rows = _db_rows(game.get("id"), include_history=False) or []
+    want = _norm_prefix_path(str(pfx))
+    for row in rows:
+        if row.get("prefix_owned") not in (1, "1") or row.get("game_type") not in ("proton", "gog"):
+            continue
+        try:
+            if _norm_prefix_path(str(resolve_prefix(row, persist=False))) == want:
+                return row.get("name") or "another entry"
+        except Exception:
+            continue
+    return ""
+
+
+def prefix_delete_plan(game: dict) -> dict:
+    """What deleting this entry's prefix involves, for the card's Delete
+    Prefix: {pfx, why, sharers, owner}. pfx is set when it may go once the
+    user accepts that `sharers` lose it too. The entry that created a prefix
+    can delete it even when others borrow it; a borrower is pointed at that
+    entry (`owner`), or may delete it itself once the owner is gone. Without
+    that, owner and borrower each blocked the other and nobody could."""
+    out = {"pfx": None, "why": "", "sharers": [], "owner": ""}
+    if (game.get("game_type") or "") not in ("proton", "gog"):
+        out["why"] = "Only Proton and GOG entries have a prefix NAGO manages."
+        return out
+    try:
+        pfx = resolve_prefix(game, persist=False)
+    except Exception as e:
+        out["why"] = f"The prefix couldn't be found ({e})."
+        return out
+    if game.get("prefix_owned") not in (1, "1"):
+        out["owner"] = _prefix_owner(game, pfx)
+        if out["owner"]:
+            out["why"] = (f"This prefix was created by {out['owner']}. "
+                          f"Delete it from there (right-click {out['owner']} → Delete Prefix).")
+            return out
+    sharers: list = []
+    why = _prefix_refusal(pfx, game.get("id"), sharers)
+    if why:
+        out["why"] = why
+        return out
+    out["pfx"], out["sharers"] = Path(pfx), list(dict.fromkeys(sharers))
+    return out
 
 
 def _prefix_wipe_target(game: dict) -> "Path | None":

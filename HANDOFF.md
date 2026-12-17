@@ -61,8 +61,11 @@ Committed with tests.
   the folder itself being a link is not. Ownership checks compare resolved
   paths. A '<slug>@<id>' name marks an entry's prefix only when the entry
   stores no prefix_path (the Two Prefixes "Use Old" case needs that).
-- "Prefix kept" names the check that stopped it (prefix_wipe_check /
-  _prefix_refusal), e.g. which entry, History included, shares it.
+- Delete Prefix (prefix_delete_plan): the entry that created a prefix can
+  delete it even when others borrow it; the confirmation names them. A
+  borrower is told which entry owns it, or may delete it once that owner is
+  gone. Owner and borrower used to block each other. Refusals name the check
+  that stopped them (_prefix_refusal).
 - Old shared backup roots (legacy): deleting there is allowed when no other
   entry or History record matches the same Ludusavi title (saves_ui
   legacy_title_users); otherwise the message names who does.

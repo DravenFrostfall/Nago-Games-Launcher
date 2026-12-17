@@ -213,6 +213,39 @@ class PrefixTests(ProfileCase):
         missing = dict(game, prefix_path=str(self.prefixes / "gone"))
         self.assertIn("doesn't exist", removal.prefix_wipe_check(missing)[1])
 
+    def test_owner_can_delete_a_borrowed_prefix_and_the_borrower_is_pointed_at_it(self):
+        # RDR2 created the prefix, Rockstar Launcher borrowed it and is
+        # installed inside. Each used to block the other: nobody could delete.
+        pfx = self.prefixes / "Demo@1"
+        (pfx / "drive_c").mkdir(parents=True)
+        (pfx / "system.reg").write_text("WINE REGISTRY Version 2\n")
+        self.con.execute("UPDATE games SET prefix_path=?, prefix_owned=1 WHERE id=1", (str(pfx),))
+        self.con.execute("INSERT INTO games(name,game_type,exe_path,is_tool,prefix_path,prefix_owned) "
+                         "VALUES ('Rockstar Launcher','proton',?,1,?,0)",
+                         (str(pfx / "drive_c" / "Launcher.exe"), str(pfx)))
+        self.con.commit()
+        owner = dict(self.game, prefix_path=str(pfx))
+        tool = dict(id=2, name="Rockstar Launcher", game_type="proton", prefix_owned=0,
+                    prefix_path=str(pfx))
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            plan = removal.prefix_delete_plan(owner)
+            self.assertEqual((plan["pfx"], plan["sharers"]), (pfx, ["Rockstar Launcher"]))
+            self.assertFalse(removal._safe_prefix_folder(pfx, 1))
+            self.assertTrue(removal._safe_prefix_folder(pfx, 1, allow_shared=True))
+            plan = removal.prefix_delete_plan(tool)
+            self.assertIsNone(plan["pfx"])
+            self.assertEqual(plan["owner"], "Demo")
+            self.assertIn("right-click Demo", plan["why"])
+            # Owner gone: the borrower may delete it itself.
+            self.con.execute("DELETE FROM games WHERE id=1")
+            self.con.commit()
+            plan = removal.prefix_delete_plan(tool)
+            self.assertEqual((plan["pfx"], plan["sharers"]), (pfx, []))
+            # Other checks still hold with sharers allowed: a link is refused.
+            link = self.root / "link"
+            link.symlink_to(pfx)
+            self.assertFalse(removal._safe_prefix_folder(link, 2, allow_shared=True))
+
     def test_legacy_backup_is_this_games_unless_another_entry_shares_its_title(self):
         from nago_launcher import saves_ui
         self.con.execute("UPDATE games SET ludusavi_title='Demo: Remastered', backup_key='1'")
