@@ -117,10 +117,13 @@ class GameDialog(
         # line both showing, it needed a scrollbar. +36 = room for each of
         # those two lines to wrap one 18 px line further than measured.
         # The Display tab's worst case (two-line warning + rt-upscaler open)
-        # fits with room to spare; NAGO ships its own font
+        # fits with room to spare. 840 since OptiScaler's switch became the
+        # taller Off|NAGO|Proton selector: at 820 that worst case was 6 px
+        # short (Display content 430 px vs 424 px of pane); 840 leaves 14 px.
+        # NAGO ships its own font
         # (Inter), so the measurement holds on every system. A fixed number
         # on purpose — the dialog must not resize itself.
-        EDIT_H = 820
+        EDIT_H = 840
         h = EDIT_H
 
         # setFixedHeight pins min == max, which silently overrides
