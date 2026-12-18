@@ -93,11 +93,6 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._gog_code_input.setObjectName("dlgInput")
         self._gog_code_input.setEchoMode(QLineEdit.EchoMode.Password)
         self._gog_code_input.returnPressed.connect(self._on_gog_submit_code)
-        self._gog_open_btn = QPushButton("")
-        self._gog_open_btn.setObjectName("secondary")
-        self._gog_open_btn.setToolTip(
-            tips.GOG_OPEN)
-        self._gog_open_btn.clicked.connect(self._on_gog_open_login)
         self._gog_submit_btn = QPushButton("")
         self._gog_submit_btn.setObjectName("secondary")
         self._gog_submit_btn.setToolTip(tips.GOG_SUBMIT)

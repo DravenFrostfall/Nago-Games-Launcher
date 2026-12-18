@@ -224,11 +224,40 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
             self.assertEqual(page._umu_ver_pill.toolTip(), status)
         self.assertLess(page._opti_channel_bar.geometry().right(), page._opti_install_btn.x())
 
+    def test_gog_link_opens_browser_and_arms_clipboard_only_when_installed(self):
+        from PyQt6.QtCore import Qt, QUrl
+        from PyQt6.QtTest import QTest
+
+        self.replace(gog, "get_comet_version", return_value="")
+        self.replace(gog, "gog_is_logged_in", return_value=False)
+        browser = self.replace(gog.QDesktopServices, "openUrl", return_value=True)
+        page = settings_page.SettingsPage(profile.load_config())
+        self.addCleanup(page.close)
+        page._v2_go("tools")
+        page.resize(580, 700)
+        page.show()
+        self.app.processEvents()
+        link = page._gog_login_link
+        self.assertFalse(link.isEnabled())
+        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+        browser.assert_not_called()
+        page._sync_gog_block(True)
+        self.app.processEvents()
+        field = page._gog_code_input
+        self.assertLess(link.mapTo(page, link.rect().bottomLeft()).y(),
+                        field.mapTo(page, field.rect().topLeft()).y())
+        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+        browser.assert_called_once_with(QUrl(gog.GOG_LOGIN_URL))
+        self.assertTrue(page._gog_clip_armed)
+        page._v2_go("gen")
+        self.assertFalse(page._gog_clip_armed)
+
     def test_tools_status_and_gog_signin_visibility(self):
         self.replace(gog, "get_comet_version", return_value="1.0")
         login = self.replace(gog, "gog_is_logged_in", return_value=True)
         page = settings_page.SettingsPage(profile.load_config())
         self.assertTrue(page._gog_signin_row.isHidden())
+        self.assertTrue(page._gog_login_link.isHidden())
         self.assertFalse(page._gog_logout_btn.isHidden())
         self.assertTrue(page.comet_username_input.isEnabled())
         self.assertEqual(page._comet_install_btn.text().strip(), "Check")

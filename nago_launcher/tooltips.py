@@ -793,7 +793,7 @@ ENV_MANAGED = ("NAGO sets this variable automatically and ignores values entered
 COMET_TOOL = ("Stands in for GOG Galaxy's background service.\n\n"
               "GOG games need it for online lobbies, achievements and friends. Without "
               "it, multiplayer is LAN only.")
-COMET_USER = ("Choose the name comet shows to games. It can be different from your GOG "
+COMET_USER = ("Comet needs a player name to start. Games see this name, which can differ from your GOG "
               "account name.")
 GOG_SIGNIN = ("You sign in on gog.com in your browser, so NAGO never sees your "
               "password. Only the login token is saved.")

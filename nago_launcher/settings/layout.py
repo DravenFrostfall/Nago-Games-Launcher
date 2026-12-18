@@ -246,7 +246,7 @@ class SettingsLayout:
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(12)
+        grid.setVerticalSpacing(10)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         v.addLayout(grid)
@@ -313,14 +313,20 @@ class SettingsLayout:
         self._gog_block = QWidget()
         _gbv = QVBoxLayout(self._gog_block)
         _gbv.setContentsMargins(0, 0, 0, 0)
-        _gbv.setSpacing(8)
-        self._gog_open_btn.setText("  Sign in on gog.com")
-        self._gog_open_btn.setIcon(ph_icon("globe", 18))
+        _gbv.setSpacing(6)
+        # Route activation through the existing OAuth and clipboard flow.
+        self._gog_login_link = QLabel()
+        self._gog_login_link.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse |
+            Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self._gog_login_link.setToolTip(tips.GOG_OPEN)
+        self._gog_login_link.linkActivated.connect(self._on_gog_open_login)
+        _gbv.addWidget(self._gog_login_link, 0, Qt.AlignmentFlag.AlignLeft)
         self._gog_submit_btn.setText("Sign in")
         self._gog_submit_btn.setIcon(QIcon())
         self._gog_logout_btn.setText("  Sign out")
         self._gog_logout_btn.setIcon(ph_icon("sign-out", 18))
-        for _b in (self._gog_open_btn, self._gog_submit_btn, self._gog_logout_btn):
+        for _b in (self._gog_submit_btn, self._gog_logout_btn):
             _b.setMinimumWidth(0)
             _b.setMaximumWidth(16777215)
             _tight_btn(_b, 32)
@@ -328,15 +334,11 @@ class SettingsLayout:
         self._gog_code_input.setSizePolicy(QSizePolicy.Policy.Expanding,
                                            QSizePolicy.Policy.Fixed)
         self._gog_code_input.setPlaceholderText("Paste the redirect URL here")
-        # The sign-in row (button, code field, Sign in) shows only while
-        # signed out; Sign out sits at the end of the Player name row, so a
-        # signed-in account costs no extra line (_refresh_gog_login_state).
-        self._gog_signin_row = self._row(None, self._gog_open_btn, self._gog_code_input,
-                                    self._gog_submit_btn)
+        self._gog_signin_row = self._row(None, self._gog_code_input, self._gog_submit_btn)
         _gbv.addWidget(self._gog_signin_row)
         self._gog_logout_btn.setSizePolicy(QSizePolicy.Policy.Maximum,
                                            QSizePolicy.Policy.Fixed)
-        self.comet_username_input.setPlaceholderText("Your name in multiplayer")
+        self.comet_username_input.setPlaceholderText("Display name required for comet")
         _gbv.addWidget(self._row("Player name", self.comet_username_input, self._gog_logout_btn))
         self._gog_note = QLabel("")
         self._gog_note.setObjectName("fieldHint")

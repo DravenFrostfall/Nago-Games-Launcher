@@ -35,9 +35,12 @@ class GogTools:
         """The GOG sign-in and player name only matter to comet: greyed out
         until it's installed. Sign out stays usable, so a leftover sign-in can
         always be removed."""
-        for w in (self._gog_open_btn, self._gog_code_input, self._gog_submit_btn,
+        for w in (self._gog_login_link, self._gog_code_input, self._gog_submit_btn,
                   self.comet_username_input):
             w.setEnabled(installed)
+        # Rich-text links keep their active colour even on a disabled QLabel.
+        self._gog_login_link.setText(
+            '<a href="login">Sign in on gog.com</a>' if installed else "Sign in on gog.com")
         self._comet_ready = installed
         self._gog_note.setText(
             "Sign-in changes take effect immediately." if installed
@@ -57,7 +60,7 @@ class GogTools:
         stays free to run on every Settings open."""
         logged_in = gog_is_logged_in()
         for w in (self._gog_code_input,
-                  self._gog_open_btn, self._gog_submit_btn):
+                  self._gog_login_link, self._gog_submit_btn):
             w.setVisible(not logged_in)
         self._gog_logout_btn.setVisible(logged_in)
         # The whole sign-in row folds away once signed in (not just its
@@ -178,16 +181,14 @@ class GogTools:
         self._arm_gog_clipboard()
         self._gog_status(
             "Watching clipboard…",
-            "Log in, then copy the whole address bar — NAGO picks it up "
-            "automatically. Already signed in? The page may flash past; copy "
-            "it anyway. Watching the clipboard for 2 minutes."
+            "Copy the full address after signing in. NAGO watches for it for 2 minutes."
         )
         self._gog_code_input.setFocus()
 
     def _arm_gog_clipboard(self):
         """Listen for a GOG redirect URL on the clipboard.
 
-        Deliberately narrow: armed only by the Get code button, disarmed on
+        Deliberately narrow: armed only by the sign-in link, disarmed on
         success, on failure, on leaving the tab, and after two minutes (roughly
         an authorization code's own lifetime). Only GOG_REDIRECT_RE matches are
         acted on; anything else is discarded without being stored or logged.
@@ -222,9 +223,7 @@ class GogTools:
             if not gog_is_logged_in():
                 self._gog_status(
                     "Stopped watching.",
-                    "Stopped watching the clipboard. Paste the URL in the "
-                    "field, or press the globe button again to reopen the "
-                    "login page and restart the 2-minute watch.")
+                    "Clipboard check ended. Paste the URL or use the sign-in link again.")
         except RuntimeError:
             pass
 
