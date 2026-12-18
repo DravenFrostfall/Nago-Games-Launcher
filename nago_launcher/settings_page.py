@@ -12,11 +12,11 @@ from .config import (
 from .logs import _NAGOLog
 from .theme import _apply_stylesheet
 from .icons import ph_icon
-from .widgets_base import NAGOCheckBox, NAGOMessageBox
+from .widgets_base import NAGOCheckBox, NAGOMessageBox, _ElideLabel
 from .widgets import (_v2_segbar, _v2_segbar_restyle, add_section, section_pane,
                       NAGOChoiceBar)
 from . import tooltips as tips
-from .settings.layout import SettingsLayout
+from .settings.layout import SettingsLayout, ToolActionButton
 from .settings.general import GeneralSettings
 from .settings.wine import WineSettings
 from .settings.runners import RunnerTools
@@ -48,11 +48,10 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         return switch
 
     def _build_tool_controls(self):
-        def tool(slot):
-            status = QLabel()
+        def tool(slot, *, build_tip=False):
+            status = _ElideLabel(tooltip=not build_tip)
             status.setFixedHeight(20)
-            button = QPushButton()
-            button.setIcon(ph_icon("upload-simple", 20))
+            button = ToolActionButton()
             button.clicked.connect(slot)
             return status, button
 
@@ -61,8 +60,8 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._lud_ver_pill, self._lud_install_btn = tool(self._on_lud_btn)
         self._comet_ver_pill, self._comet_install_btn = tool(self._on_comet_btn)
         self._opti_ver_pill, self._opti_install_btn = tool(self._on_opti_btn)
-        self._patcher_ver_pill, self._patcher_install_btn = tool(lambda: self._xt_btn("patcher"))
-        self._asi_ver_pill, self._asi_install_btn = tool(lambda: self._xt_btn("asi"))
+        self._patcher_ver_pill, self._patcher_install_btn = tool(lambda: self._xt_btn("patcher"), build_tip=True)
+        self._asi_ver_pill, self._asi_install_btn = tool(lambda: self._xt_btn("asi"), build_tip=True)
 
         self._umu_install_btn.setToolTip(tips.update("umu-launcher"))
         self._wt_install_btn.setToolTip(tips.update("Winetricks"))
@@ -200,6 +199,8 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         Centralizes the setText/setProperty/unpolish/polish/setFixedHeight
         incantation that was duplicated across every status refresher."""
         pill.setText(text)
+        if pill in (self._patcher_ver_pill, self._asi_ver_pill):
+            pill.setToolTip(text)
         pill.setProperty("pillState", state)
         pill.style().unpolish(pill)
         pill.style().polish(pill)

@@ -6,7 +6,6 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from ..licenses import ensure_tool_licenses
 from ..gog import gog_extract_code, gog_is_logged_in, GOG_LOGIN_URL, gog_logout, GOG_REDIRECT_RE
-from ..icons import ph_icon
 from ..widgets_base import NAGOMessageBox
 from ..tools import (
     _invalidate_comet_version_cache, CometInstallWorker, CometLatestVersionWorker,
@@ -41,16 +40,14 @@ class GogTools:
             w.setEnabled(installed)
         self._comet_ready = installed
         self._gog_note.setText(
-            "Sign-in applies right away, not on Save" if installed
+            "Sign-in changes take effect immediately." if installed
             else "Install comet to sign in to GOG")
 
     def _set_comet_btn_role(self, role: str):
         self._comet_btn_role = role
         if role == "check":
-            self._comet_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
             self._comet_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
-            self._comet_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._comet_install_btn.setToolTip(
                 tips.INSTALL_UPDATE if getattr(self, "_comet_stage", "idle") == "update" else tips.install("comet"))
 

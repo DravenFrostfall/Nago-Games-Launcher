@@ -438,6 +438,11 @@ QComboBox#dlgCombo QAbstractItemView::separator {
 }
 
 /* ── Settings ── */
+QFrame#toolTile {
+    background: __T_CARD_BG__;
+    border: 1px solid __T_BORDER__;
+    border-radius: 9px;
+}
 QFrame#settingsSection {
     background: __T_SECTION_BG__;
     border: 1px solid __T_BORDER__;

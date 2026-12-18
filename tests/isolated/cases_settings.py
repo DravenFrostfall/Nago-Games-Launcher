@@ -183,6 +183,47 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.assertEqual(saves[0]["theme"], "light")
         self.assertEqual(saves[0]["nwjs_path"], str(nw))
 
+    def test_tools_grid_keeps_actions_in_place(self):
+        from PyQt6.QtWidgets import QFrame, QLabel
+        from nago_launcher import theme, tooltips
+
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        cfg = profile.load_config()
+        theme._apply_stylesheet(self.app, cfg)
+        page = settings_page.SettingsPage(cfg)
+        page._v2_go("tools")
+        dialog = pages.SettingsDialog(page)
+        self.addCleanup(dialog.hide)
+        dialog.show()
+        pane = page._v2_pages["tools"]
+        for _ in range(4):
+            self.app.processEvents()
+        tiles = pane.findChildren(QFrame, "toolTile")
+        self.assertEqual(len(tiles), 8)
+        labels = {w.text() for w in pane.findChildren(QLabel)}
+        self.assertIn("GOG comet", labels)
+        self.assertFalse(labels.intersection({"GRAPHICS", "GOG"}))
+        left = page._umu_install_btn.parentWidget()
+        right = page._wt_install_btn.parentWidget()
+        self.assertLess(left.geometry().right(), right.x())
+        self.assertEqual(left.y(), right.y())
+        for wide in (page._opti_install_btn.parentWidget(), page._comet_install_btn.parentWidget()):
+            self.assertEqual(wide.x(), left.x())
+            self.assertEqual(wide.geometry().right(), right.geometry().right())
+        button = page._umu_install_btn
+        before = button.mapTo(pane, button.rect().topLeft())
+        status = "Downloading a new version of umu-launcher, 42% complete"
+        page._umu_ver_pill.setText(status)
+        for tip, role in [(tooltips.INSTALL_UPDATE, "primary"), (tooltips.CHECK_UPDATES, "secondary")]:
+            button.setToolTip(tip)
+            self.app.processEvents()
+            self.assertEqual(button.objectName(), role)
+            self.assertEqual(button.mapTo(pane, button.rect().topLeft()), before)
+            self.assertLess(page._umu_ver_pill.geometry().right(), button.x())
+            self.assertEqual(page._umu_ver_pill.toolTip(), status)
+        self.assertLess(page._opti_channel_bar.geometry().right(), page._opti_install_btn.x())
+
     def test_tools_status_and_gog_signin_visibility(self):
         self.replace(gog, "get_comet_version", return_value="1.0")
         login = self.replace(gog, "gog_is_logged_in", return_value=True)

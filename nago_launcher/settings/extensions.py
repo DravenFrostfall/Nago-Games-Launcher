@@ -8,7 +8,6 @@ from PyQt6.QtWidgets import QFileDialog
 
 from ..config import browse_dir, get_setting, remember_browse_dir
 from ..licenses import ensure_tool_licenses
-from ..icons import ph_icon
 from ..widgets_base import NAGOMessageBox
 from ..optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, OptiScalerLatestVersionWorker,
@@ -155,10 +154,8 @@ class ExtensionTools:
     def _set_opti_btn_role(self, role: str):
         self._opti_btn_role = role
         if role == "check":
-            self._opti_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
             self._opti_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
-            self._opti_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._opti_install_btn.setToolTip(
                 tips.INSTALL_UPDATE if getattr(self, "_opti_stage", "idle") == "update" else tips.install("OptiScaler"))
 
@@ -287,10 +284,8 @@ class ExtensionTools:
         x = self._xt(kind)
         setattr(self, f"_{kind}_btn_role", role)
         if role == "check":
-            x["btn"].setIcon(ph_icon("arrows-clockwise", 20))
             x["btn"].setToolTip(tips.CHECK_UPDATES)
         else:
-            x["btn"].setIcon(ph_icon("upload-simple", 20))
             x["btn"].setToolTip(
                 tips.INSTALL_UPDATE if getattr(self, f"_{kind}_stage", "idle") == "update"
                 else tips.install(x["name"]))

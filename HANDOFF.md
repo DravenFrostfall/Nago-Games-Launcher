@@ -7,6 +7,10 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
+Settings → Tools uses two columns with full-width OptiScaler and GOG comet
+tiles and no section headers. Keep action widths fixed. Update uses the
+active accent. Long status messages are available on hover.
+
 Option C is shared by all NAGOChoiceBar selectors, including Settings theme.
 Only the selected choice shows an accent check and tint. Reserve its width
 to prevent layout shifts. Navigation tabs keep their own icons.

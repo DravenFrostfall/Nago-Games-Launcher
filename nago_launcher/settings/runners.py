@@ -5,7 +5,6 @@ from PyQt6.QtCore import QTimer
 from ..config import load_config
 from ..licenses import ensure_tool_licenses
 from ..logs import _NAGOLog
-from ..icons import ph_icon
 from ..widgets_base import NAGOMessageBox
 from ..prefix import (
     _invalidate_umu_version_cache, find_umu_run, get_umu_version, umu_install_kind,
@@ -54,10 +53,8 @@ class RunnerTools:
         found — the actual download press)."""
         self._umu_btn_role = role
         if role == "check":
-            self._umu_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
             self._umu_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
-            self._umu_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._umu_install_btn.setToolTip(
                 tips.INSTALL_UPDATE if self._umu_stage == "update" else tips.install("umu-launcher"))
 
@@ -213,7 +210,6 @@ class RunnerTools:
         else:
             self._set_pill(self._wt_ver_pill, "Not installed", "error")
             self._wt_install_btn.setToolTip(tips.install("Winetricks"))
-        self._wt_install_btn.setIcon(ph_icon("upload-simple", 20))
         self._wt_install_btn.setEnabled(True)
 
     def _install_winetricks(self):
@@ -273,10 +269,8 @@ class RunnerTools:
     def _set_lud_btn_role(self, role: str):
         self._lud_btn_role = role
         if role == "check":
-            self._lud_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
             self._lud_install_btn.setToolTip(tips.CHECK_UPDATES)
         else:
-            self._lud_install_btn.setIcon(ph_icon("upload-simple", 20))
             self._lud_install_btn.setToolTip(
                 tips.INSTALL_UPDATE if self._lud_stage == "update" else tips.install("Ludusavi"))
 
