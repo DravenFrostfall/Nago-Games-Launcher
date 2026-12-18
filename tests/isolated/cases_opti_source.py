@@ -246,35 +246,50 @@ class EditDialogTests(cases_dialog.DialogCase):
             self.app.processEvents()
             footer = d._fsr_detect_lbl
             self.assertIn("Game support", footer.text())
-            single_height = footer.height()
+            pane = d._v2_pages["display"]
+            self.assertIsInstance(pane, QScrollArea)
+            fields = [d._upscale_model_combo, *d._upscale_crop_edits]
+            controls = [d._hdr_cb, d._gamescope_cb, d._fsr4_cb, d._overlay_cb,
+                        d._fps_limiter, d._fps_limit_combo, d._opti_mode,
+                        d._opti_dll_combo, d._opti_patcher_cb, d._opti_ini_edit_btn,
+                        d._opti_ini_reset_btn, d._upscale_cb, *fields, footer]
+
+            def positions():
+                for _ in range(3):
+                    self.app.processEvents()
+                self.assertEqual(pane.verticalScrollBar().maximum(), 0)
+                self.assertEqual(footer.geometry().bottom(), pane.widget().rect().bottom())
+                for w in controls:
+                    self.assertTrue(w.isVisible())
+                return [(w.mapTo(d, w.rect().topLeft()), w.size()) for w in controls]
+
+            original = positions()
+            self.assertFalse(d._opti_warn_lbl.isVisible())
+            self.assertTrue(all(not w.isEnabled() for w in fields))
             d._upscale_cb.setChecked(True)
+            self.assertEqual(positions(), original)
+            self.assertTrue(all(w.isEnabled() for w in fields))
+            support.return_value = False
+            d._refresh_opti_dll_states()
+            self.assertEqual(positions(), original)
+            warning = d._opti_warn_lbl
+            self.assertTrue(warning.isVisible())
+            self.assertGreater(warning.height(), 22)
+            for w in fields:
+                bottom = w.mapTo(pane.widget(), w.rect().bottomLeft()).y()
+                self.assertLess(bottom, warning.y())
+            self.assertLess(warning.geometry().bottom(), footer.y())
             d._on_fsr_scan_done(d._fsr_scan_token, [
                 ("FSR 3.1 · FSR 4 upgrade on DX12", "good"),
                 ("DLSS 4 (310.1.2) + FG + RR", "plain"),
                 ("XeSS 2.0.0 + FG", "plain"), ("OptiScaler installed", "warn")])
-            d._refresh_opti_dll_states()
-            for _ in range(3):
-                self.app.processEvents()
-            self.assertGreater(d._opti_warn_lbl.height(), 22)   # two lines (one is ~14)
-            pane = d._opti_mode.parentWidget()
-            while not isinstance(pane, QScrollArea):
-                pane = pane.parentWidget()
-            self.assertEqual(pane.verticalScrollBar().maximum(), 0)
-            self.assertGreater(footer.height(), single_height)
-
-            self.assertEqual(footer.geometry().bottom(), pane.widget().rect().bottom())
-            for control in [d._upscale_model_combo, *d._upscale_crop_edits]:
-                self.assertTrue(control.isVisible())
-                bottom = control.mapTo(pane.widget(), control.rect().bottomLeft()).y()
-                self.assertLess(bottom, footer.y())
+            self.assertEqual(positions(), original)
+            self.assertLessEqual(footer.heightForWidth(footer.width()), footer.height())
             d._upscale_cb.setChecked(False)
             d._on_fsr_scan_done(d._fsr_scan_token, [])
-            for _ in range(3):
-                self.app.processEvents()
-            self.assertEqual(footer.height(), single_height)
-            self.assertEqual(footer.geometry().bottom(), pane.widget().rect().bottom())
+            self.assertEqual(positions(), original)
         from nago_launcher.game_editor import graphics
-        with patch.object(graphics, "proton_supports_optiscaler", return_value=False):
+        with patch.object(graphics, "proton_supports_optiscaler", return_value=True) as support:
             self.edit(check)
 
     def test_off_saves_nothing(self):

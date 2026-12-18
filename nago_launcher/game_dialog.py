@@ -110,8 +110,8 @@ class GameDialog(
             self._cap_size_to_screen()
 
     def _lock_height(self):
-        # Keep the window stable across tabs. Display uses flexible gaps so
-        # rt-upscaler, a warning and wrapped scan results can fit together.
+        # Keep the window stable across tabs. Display reserves room for
+        # rt-upscaler, a warning and wrapped scan results together.
         # cases_opti_source checks the actual scrollbar at both scales.
         EDIT_H = 840
         h = EDIT_H

@@ -552,8 +552,6 @@ class EditGameLayout:
         # ── Display ─────────────────────────────────────────────────────────
         if not is_tool:
             pg, v = section_page()
-            # Stretch between groups first. Expanded crop fields, warnings and
-            # wrapped scan results can reclaim this space without resizing the dialog.
             if is_pg:
                 v.setSpacing(8)
             if is_steam:
@@ -627,11 +625,7 @@ class EditGameLayout:
                 if is_pg:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
-                if is_pg:
-                    v.addStretch(1)
                 v.addWidget(section_divider())
-                if is_pg:
-                    v.addStretch(1)
                 # Frame limiter picks who caps; the Overlay switch before it
                 # is only the HUD (MangoHud, whichever limiter). MangoHud
                 # limiter with the overlay off still runs MangoHud hidden to
@@ -672,8 +666,6 @@ class EditGameLayout:
             # selectors stacked to line up, and a line between them broke it.
             if is_steam:
                 v.addWidget(section_divider())
-            elif is_pg:
-                v.addStretch(2)
             else:
                 v.addSpacing(6)
             _uh = QHBoxLayout()
@@ -722,7 +714,6 @@ class EditGameLayout:
                     self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
                     _oh.addWidget(self._opti_dll_combo, 0, _omid)
                     v.addWidget(_orow)
-                    v.addStretch(1)
                     _prow = QWidget()
                     _prh = QHBoxLayout(_prow)
                     _prh.setContentsMargins(0, 0, 0, 0)
@@ -733,7 +724,6 @@ class EditGameLayout:
                         _b.setFixedWidth(self._V2_PAIR_BTN_W)
                         _prh.addWidget(_b, 0, Qt.AlignmentFlag.AlignVCenter)
                     v.addWidget(_prow)
-                    v.addWidget(self._opti_warn_lbl)
                 # Works on Wayland sessions too: the launch path forces the game
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the
                 # upscaler can capture it. "X11 only" read as "not on Wayland".
@@ -761,9 +751,7 @@ class EditGameLayout:
                 # In-game upscaling (FSR4 / OptiScaler) vs window upscaling
                 # (rt-upscaler) — different kinds of tool, so a rule between.
                 if is_pg:
-                    v.addStretch(1)
                     v.addWidget(section_divider())
-                    v.addStretch(1)
                 # rt-upscaler block. Left column: the switch, and under it the
                 # model dropdown stretched to the switch's own width (switch +
                 # "AI window upscaling via XWayland"); the layout measures that at
@@ -817,21 +805,24 @@ class EditGameLayout:
                                          self._upscale_crop_edits[3], 34))
                 _rth.addWidget(_rcol, 0, Qt.AlignmentFlag.AlignTop)
                 v.addWidget(_rtb)
-                # Model and crop boxes only while rt-upscaler is on.
-                def _rt_vis(on, rc=_rcol):
-                    self._upscale_model_combo.setVisible(on)
-                    rc.setVisible(on)
-                _rt_vis(self._upscale_cb.isChecked())
-                self._upscale_cb.toggled.connect(_rt_vis)
-            # Keep the divider on the label so hiding a missing game's scan
-            # also removes the divider. Let the scan wrap above Steam's command box.
-            v.addStretch(3)
+                # Model and crop fields stay in place. Their existing toggle
+                # connections enable them only while rt-upscaler is on.
+                if is_pg:
+                    # Warnings belong below the controls so wrapping never
+                    # pushes the upscaler switch away from the pointer.
+                    v.addWidget(self._opti_warn_lbl)
+            v.addStretch(1)
             if is_pg or is_steam:
                 footer = self._fsr_detect_lbl
                 footer.setWordWrap(True)
                 footer.setTextFormat(Qt.TextFormat.RichText)
                 footer.setStyleSheet(
                     f"font-size: 13px; padding-top: 8px; border-top: 1px solid {_t('#39393f', '#d6d6de')};")
+                # Anchor the first line as scan results arrive. Leave room
+                # for a second line and let longer lists grow naturally.
+                footer.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+                footer.ensurePolished()
+                footer.setMinimumHeight(16 + 2 * footer.fontMetrics().lineSpacing())
                 footer.setText("Checking game files…")
                 footer.setVisible(True)
                 v.addWidget(footer)
