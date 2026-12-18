@@ -581,8 +581,7 @@ class OptiScalerInstallWorker(_NAGOThread):
 
 
 class OptiScalerLatestVersionWorker(_NAGOThread):
-    """A channel's newest OptiScaler build id — button-triggered only, never
-    on Settings open. '' when the check failed."""
+    """A channel's newest OptiScaler build id, or '' when the check failed."""
     got_version = pyqtSignal(str)
 
     def __init__(self, channel: str = "stable", parent=None):

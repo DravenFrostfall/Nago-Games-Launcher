@@ -17,8 +17,11 @@ the list. Dark tool tiles and painted game cards share DARK_CARD_BG.
 Keep it slightly darker than the panel and lighter than input fields.
 
 Settings → Tools uses two columns with full-width OptiScaler and GOG comet
-tiles and no section headers. Keep action widths fixed. Update uses the
-active accent. Long status messages are available on hover.
+tiles. Keep action widths fixed. Only opening Tools or selecting an installed
+OptiScaler channel triggers automatic release checks, once per 30 days per
+tool/channel. tool-updates.json keeps attempts separate from successful
+results. Right-click Update to check again. Install only on explicit click,
+including after a channel change. NW.js stays local.
 The GOG comet header shows the sign-in link only while signed out. It
 opens the browser and arms clipboard detection for two minutes.
 Hide the idle GOG note once comet is installed. Keep progress and errors
@@ -39,7 +42,7 @@ Disabling upscaling preserves both settings.
 
 ## Next checks on real hardware
 
-- Try Nightly Check/Install in Settings → Tools. GitHub API access failed
+- Verify monthly checks, restart offline and try Nightly Check/Install. GitHub API access failed
   during development. Only a mocked prerelease listing with a single
   `.7z` asset and SHA-256 digest was tested.
 - RDR2 FSR 4 works since 88c0075. Test Insert with OptiScaler v10 Nightly

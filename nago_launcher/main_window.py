@@ -330,17 +330,19 @@ class MainWindow(QMainWindow):
         # This prevents signals firing into widgets that are being deleted,
         # which is a primary cause of SIP use-after-free crashes on shutdown.
         all_worker_attrs = (
-            "_umu_check_worker", "_umu_worker",
+            "_umu_worker",
             "_worker", "_cworker", "_dw", "_tw", "_steam_pt_worker",
             "_umu_ver_worker", "_wt_worker", "_lud_worker",
             "_upscaler_worker", "_winetricks_worker", "_run_in_prefix_worker",
-            "_comet_worker", "_comet_check_worker", "_gog_worker",
-            "_opti_worker", "_opti_check_worker", "_patcher_worker", "_patcher_check_worker",
+            "_comet_worker", "_gog_worker",
+            "_opti_worker", "_patcher_worker", "_asi_worker",
         )
         for owner in (getattr(self, "_settings_page_obj", None), self.library_page, self.tools_page,
                       self.library_page.lifecycle, self.tools_page.lifecycle):
             if owner is None:
                 continue
+            for check in list(getattr(owner, "_tool_checks", {}).values()):
+                check.stop_safely(grace_ms=0)
             for attr in all_worker_attrs:
                 w = getattr(owner, attr, None)
                 if w is None:

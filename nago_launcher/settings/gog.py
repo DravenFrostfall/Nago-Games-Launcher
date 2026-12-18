@@ -8,26 +8,16 @@ from ..licenses import ensure_tool_licenses
 from ..gog import gog_extract_code, gog_is_logged_in, GOG_LOGIN_URL, gog_logout, GOG_REDIRECT_RE
 from ..widgets_base import NAGOMessageBox
 from ..tools import (
-    _invalidate_comet_version_cache, CometInstallWorker, CometLatestVersionWorker,
+    _invalidate_comet_version_cache, CometInstallWorker,
     get_comet_version, GOGLoginWorker,
 )
-from .. import tooltips as tips
 
 
 class GogTools:
     # ── comet / GOG ───────────────────────────────────────────────────────────
     def _refresh_comet_status(self):
-        """Pill + button role from the installed binary; login row from creds.
-        Purely local — no network call on Settings open, same rule as the
-        other tool cards."""
         ver = get_comet_version()
-        self._comet_stage = "idle"
-        if ver:
-            self._set_pill(self._comet_ver_pill, ver, "ok")
-            self._set_comet_btn_role("check")
-        else:
-            self._set_pill(self._comet_ver_pill, "Not installed", "warn")
-            self._set_comet_btn_role("install")
+        self._show_tool("comet", ver)
         self._refresh_gog_login_state()
         self._sync_gog_block(bool(ver))
 
@@ -44,14 +34,6 @@ class GogTools:
         self._comet_ready = installed
         self._gog_note.setText("" if installed else "Install comet to sign in to GOG")
         self._gog_note.setVisible(not installed)
-
-    def _set_comet_btn_role(self, role: str):
-        self._comet_btn_role = role
-        if role == "check":
-            self._comet_install_btn.setToolTip(tips.CHECK_UPDATES)
-        else:
-            self._comet_install_btn.setToolTip(
-                tips.INSTALL_UPDATE if getattr(self, "_comet_stage", "idle") == "update" else tips.install("comet"))
 
     def _refresh_gog_login_state(self):
         """Show sign-in vs signed-in. gog_is_logged_in() only checks that a
@@ -82,60 +64,6 @@ class GogTools:
         except RuntimeError:
             pass
 
-    def _on_comet_btn(self):
-        if getattr(self, "_comet_btn_role", "install") == "check":
-            self._check_comet_latest(get_comet_version())
-        else:
-            self._install_comet()
-
-    def _check_comet_latest(self, version: str):
-        old = getattr(self, "_comet_check_worker", None)
-        if old is not None:
-            try:
-                old.got_version.disconnect()
-            except Exception:
-                pass
-        self._comet_install_btn.setEnabled(False)
-        self._set_pill(self._comet_ver_pill, "checking…", "pending")
-        self._comet_check_current = version
-        self._comet_check_worker = CometLatestVersionWorker()
-        self._comet_check_worker.got_version.connect(self._on_comet_version_check)
-        self._comet_check_worker.finished.connect(
-            self._comet_check_worker.deleteLater)
-        # Identity-guarded clear — mirrors the umu/ludusavi race guard.
-        _w = self._comet_check_worker
-        _w.finished.connect(
-            lambda w=_w: self._comet_check_worker is w
-            and setattr(self, "_comet_check_worker", None))
-        self._comet_check_worker.start()
-
-    def _on_comet_version_check(self, latest: str):
-        # Widget may be gone if the app quit during the blocking GET.
-        try:
-            current = getattr(self, "_comet_check_current", "")
-            self._comet_install_btn.setEnabled(True)
-            # Restore the version label after the transient status expires.
-            def _back():
-                try:
-                    if getattr(self, "_comet_stage", "idle") == "idle":
-                        self._set_pill(self._comet_ver_pill, current or "…", "ok")
-                except RuntimeError:
-                    pass
-            if not latest:
-                self._set_pill(self._comet_ver_pill, "Check failed", "error")
-                QTimer.singleShot(3000, _back)
-                return
-            if (current or "").lstrip("v").strip() == latest.lstrip("v").strip():
-                self._set_pill(self._comet_ver_pill, "Up to date", "ok")
-                QTimer.singleShot(3000, _back)
-            else:
-                self._comet_stage = "update"
-                self._set_pill(
-                    self._comet_ver_pill, f"{current} → {latest}", "warn")
-                self._set_comet_btn_role("install")
-        except RuntimeError:
-            return
-
     def _install_comet(self):
         self._comet_install_btn.setEnabled(False)
         self._comet_worker = CometInstallWorker()
@@ -151,6 +79,7 @@ class GogTools:
         self._comet_worker.start()
 
     def _on_comet_installed(self, tag: str):
+        self._tool_installed("comet")
         ensure_tool_licenses()          # its license into licenses/
         try:
             self._comet_install_btn.setEnabled(True)

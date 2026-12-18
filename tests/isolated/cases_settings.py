@@ -178,10 +178,10 @@ class PersistenceTests(DesktopCase):
         page._scale_combo.setCurrentIndex(page._scale_combo.findData("144"))
         page._theme_light.click()
         page._add_env_row("NAGO_FLAG", "value=1")
-        # Saving a channel that isn't downloaded starts its download.
+        # A channel preference must never trigger installation.
         with patch.object(page, "_install_opti") as install:
             page._save()
-        install.assert_called_once_with()
+        install.assert_not_called()
         self.assertTrue(page._last_save_ok)
         code = """
 import sys
