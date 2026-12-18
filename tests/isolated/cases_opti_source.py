@@ -239,9 +239,19 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._lock_height()
             d._v2_go("display")
             d.show()
+            self.app.processEvents()
+            # Simulate the scan completing after the dialog is already open.
+            d._fsr_scan_token = object()
+            d._on_fsr_scan_done(d._fsr_scan_token, [("FSR 2", "plain"), ("DLSS 2 (2.2.10)", "plain")])
+            self.app.processEvents()
+            footer = d._fsr_detect_lbl
+            self.assertIn("Game support", footer.text())
+            single_height = footer.height()
             d._upscale_cb.setChecked(True)
-            d._fsr_detect_lbl.setText("Game supports:  FSR 2 | DLSS 2 (2.2.10)")
-            d._fsr_detect_lbl.setVisible(True)
+            d._on_fsr_scan_done(d._fsr_scan_token, [
+                ("FSR 3.1 · FSR 4 upgrade on DX12", "good"),
+                ("DLSS 4 (310.1.2) + FG + RR", "plain"),
+                ("XeSS 2.0.0 + FG", "plain"), ("OptiScaler installed", "warn")])
             d._refresh_opti_dll_states()
             for _ in range(3):
                 self.app.processEvents()
@@ -250,6 +260,19 @@ class EditDialogTests(cases_dialog.DialogCase):
             while not isinstance(pane, QScrollArea):
                 pane = pane.parentWidget()
             self.assertEqual(pane.verticalScrollBar().maximum(), 0)
+            self.assertGreater(footer.height(), single_height)
+
+            self.assertEqual(footer.geometry().bottom(), pane.widget().rect().bottom())
+            for control in [d._upscale_model_combo, *d._upscale_crop_edits]:
+                self.assertTrue(control.isVisible())
+                bottom = control.mapTo(pane.widget(), control.rect().bottomLeft()).y()
+                self.assertLess(bottom, footer.y())
+            d._upscale_cb.setChecked(False)
+            d._on_fsr_scan_done(d._fsr_scan_token, [])
+            for _ in range(3):
+                self.app.processEvents()
+            self.assertEqual(footer.height(), single_height)
+            self.assertEqual(footer.geometry().bottom(), pane.widget().rect().bottom())
         from nago_launcher.game_editor import graphics
         with patch.object(graphics, "proton_supports_optiscaler", return_value=False):
             self.edit(check)

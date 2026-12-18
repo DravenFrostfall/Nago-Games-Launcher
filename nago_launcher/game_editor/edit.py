@@ -552,6 +552,10 @@ class EditGameLayout:
         # ── Display ─────────────────────────────────────────────────────────
         if not is_tool:
             pg, v = section_page()
+            # Stretch between groups first. Expanded crop fields, warnings and
+            # wrapped scan results can reclaim this space without resizing the dialog.
+            if is_pg:
+                v.setSpacing(8)
             if is_steam:
                 self._hdr_cb.setSwitch("")
                 self._hdr_tooltip_base = tips.HDR_STEAM
@@ -623,7 +627,11 @@ class EditGameLayout:
                 if is_pg:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
+                if is_pg:
+                    v.addStretch(1)
                 v.addWidget(section_divider())
+                if is_pg:
+                    v.addStretch(1)
                 # Frame limiter picks who caps; the Overlay switch before it
                 # is only the HUD (MangoHud, whichever limiter). MangoHud
                 # limiter with the overlay off still runs MangoHud hidden to
@@ -635,7 +643,6 @@ class EditGameLayout:
                 _fps_row = QWidget()
                 _fh = QHBoxLayout(_fps_row)
                 _fh.setContentsMargins(0, 0, 0, 0)
-                # 12 like the page's other gaps.
                 _fh.setSpacing(12)
                 _top = Qt.AlignmentFlag.AlignTop
                 # The bar gives way, not the switch: squeezed, the label clipped
@@ -665,8 +672,10 @@ class EditGameLayout:
             # selectors stacked to line up, and a line between them broke it.
             if is_steam:
                 v.addWidget(section_divider())
+            elif is_pg:
+                v.addStretch(2)
             else:
-                v.addSpacing(6)     # title sits nearer its own row than the one above
+                v.addSpacing(6)
             _uh = QHBoxLayout()
             _uh.setContentsMargins(0, 0, 0, 0)
             _uh.addWidget(section_title("OptiScaler" if is_pg else "Upscaling"))
@@ -713,9 +722,7 @@ class EditGameLayout:
                     self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
                     _oh.addWidget(self._opti_dll_combo, 0, _omid)
                     v.addWidget(_orow)
-                    # The 12 px page gap reads cramped between two rows of
-                    # 34 px boxes stacked in one column; 6 more gives air.
-                    v.addSpacing(6)
+                    v.addStretch(1)
                     _prow = QWidget()
                     _prh = QHBoxLayout(_prow)
                     _prh.setContentsMargins(0, 0, 0, 0)
@@ -754,15 +761,16 @@ class EditGameLayout:
                 # In-game upscaling (FSR4 / OptiScaler) vs window upscaling
                 # (rt-upscaler) — different kinds of tool, so a rule between.
                 if is_pg:
+                    v.addStretch(1)
                     v.addWidget(section_divider())
+                    v.addStretch(1)
                 # rt-upscaler block. Left column: the switch, and under it the
                 # model dropdown stretched to the switch's own width (switch +
                 # "AI window upscaling via XWayland"); the layout measures that at
                 # runtime, so it follows the real font. Right column: the crop
                 # boxes 2x2 in the dropdown column (_V2_COMBO_W), top/bottom on
-                # the switch's row, left/right on the dropdown's. Rows 18 px
-                # apart, the same as OptiScaler / OptiPatcher above (12 px page
-                # gap + 6); both columns use it so the rows stay level.
+                # the switch's row, left/right on the dropdown's. Keep both
+                # columns in step when the model selector appears.
                 _W = self._V2_COMBO_W
                 _cw = (_W - 6) // 2
                 for _i, _e in enumerate(self._upscale_crop_edits):
@@ -785,7 +793,7 @@ class EditGameLayout:
                 _lcol = QWidget()
                 _lv = QVBoxLayout(_lcol)
                 _lv.setContentsMargins(0, 0, 0, 0)
-                _lv.setSpacing(18)
+                _lv.setSpacing(10 if is_pg else 18)
                 # Match the crop column width so the dropdown lines up with its fields.
                 _lv.addWidget(self._v2_solo(self._upscale_cb))
                 _lcol.setMinimumWidth(_W)
@@ -801,7 +809,7 @@ class EditGameLayout:
                 _rcol = QWidget()
                 _rv = QVBoxLayout(_rcol)
                 _rv.setContentsMargins(0, 0, 0, 0)
-                _rv.setSpacing(18)
+                _rv.setSpacing(_lv.spacing())
                 _rv.addWidget(_crop_pair(self._upscale_crop_edits[0],
                                          self._upscale_crop_edits[1],
                                          max(34, self._upscale_cb.sizeHint().height())))
@@ -815,31 +823,18 @@ class EditGameLayout:
                     rc.setVisible(on)
                 _rt_vis(self._upscale_cb.isChecked())
                 self._upscale_cb.toggled.connect(_rt_vis)
-            # What the game ships (_run_fsr_scan): pinned to the bottom of the
-            # card, on the switches' left edge; wraps instead of widening the
-            # dialog. Steam entries included. The stretch and the label share
-            # one container so the page's 12 px row spacing isn't added above
-            # the label — the Steam card (shorter, the command box sits below
-            # it) has only ~19 px of slack and would otherwise scroll.
-            self._fsr_detect_lbl.setWordWrap(True)
-            # Show a placeholder from the start for games that get a scan, so
-            # the dialog sizes itself with the line in place. The scan result
-            # arrives after the dialog has picked its height; a line that only
-            # appeared then pushed the Steam card into scrolling.
-            if (self.game and self.game.get("id") and
-                    (self.game.get("game_type") or "").lower() in ("proton", "gog", "steam")):
-                self._fsr_detect_lbl.setTextFormat(Qt.TextFormat.RichText)
-                self._fsr_detect_lbl.setStyleSheet("font-size: 13px;")
-                self._fsr_detect_lbl.setText(
-                    f'<span style="color:{_t("#71717a", "#a1a1aa")};">Checking game files…</span>')
-                self._fsr_detect_lbl.setVisible(True)
-            _tail = QWidget()
-            _tl = QVBoxLayout(_tail)
-            _tl.setContentsMargins(0, 0, 0, 0)
-            _tl.setSpacing(0)
-            _tl.addStretch(1)
-            _tl.addWidget(self._fsr_detect_lbl)
-            v.addWidget(_tail, 1)
+            # Keep the divider on the label so hiding a missing game's scan
+            # also removes the divider. Let the scan wrap above Steam's command box.
+            v.addStretch(3)
+            if is_pg or is_steam:
+                footer = self._fsr_detect_lbl
+                footer.setWordWrap(True)
+                footer.setTextFormat(Qt.TextFormat.RichText)
+                footer.setStyleSheet(
+                    f"font-size: 13px; padding-top: 8px; border-top: 1px solid {_t('#39393f', '#d6d6de')};")
+                footer.setText("Checking game files…")
+                footer.setVisible(True)
+                v.addWidget(footer)
             _add("display", "monitor", "Display", pg)
 
     def _build_launch_page(self, _add, cur, is_steam, is_tool):

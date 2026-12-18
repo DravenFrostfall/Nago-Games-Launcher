@@ -13,8 +13,9 @@ to prevent layout shifts. Navigation tabs keep their own icons.
 System Wine skips Proton's OptiScaler, including the fallback when NAGO's
 copy is missing. Keep the saved choice for switching back. Tools expose
 System Wine but hide Display. DXVK_CONFIG caps now respect d3d9 and dxgi
-overrides independently. At 100% and 150% only the existing 7 px Display
-overflow test failed. Owner deferred review items 1, 2 and 5.
+overrides independently. The owner deferred backup and installer review items.
+The Display footer wraps scan results. Flexible spacing absorbs expanded
+rt-upscaler controls and warnings without changing the dialog height.
 
 ## Next checks on real hardware
 

@@ -110,20 +110,9 @@ class GameDialog(
             self._cap_size_to_screen()
 
     def _lock_height(self):
-        # One height for every entry kind (Add included): the sections take
-        # turns in the one pane, so the tallest section decides — not the
-        # runner. 784 fit every section until Display gained its rows: with
-        # the OptiScaler name warning (two lines) and the "Game supports" scan
-        # line both showing, it needed a scrollbar. +36 = room for each of
-        # those two lines to wrap one 18 px line further than measured.
-        # The Display tab's worst case (two-line warning + rt-upscaler open)
-        # needs 437 px of pane since the Off|NAGO|Proton selector: 840 gives
-        # 444. 820 looked like it fit by the content's minimumSizeHint (423),
-        # which leaves out word-wrapped lines; the scrollbar still showed.
-        # cases_opti_source checks the scrollbar itself at both scales.
-        # NAGO ships its own font
-        # (Inter), so the measurement holds on every system. A fixed number
-        # on purpose — the dialog must not resize itself.
+        # Keep the window stable across tabs. Display uses flexible gaps so
+        # rt-upscaler, a warning and wrapped scan results can fit together.
+        # cases_opti_source checks the actual scrollbar at both scales.
         EDIT_H = 840
         h = EDIT_H
 

@@ -603,7 +603,7 @@ class GameGraphics:
 
     def _run_fsr_scan(self) -> None:
         """Scan the game's files for upscaler DLLs in a background thread and
-        show the result in the Upscaling header. Edit flow, Proton/GOG only."""
+        show the result in the Display footer for Proton, GOG and Steam."""
         lbl = getattr(self, "_fsr_detect_lbl", None)
         if lbl is None or not self.game or not self.game.get("id"):
             return
@@ -672,26 +672,18 @@ class GameGraphics:
                  "OptiScaler": _t("#fbbf24", "#92400e")}
         plain = _t("#a1a1aa", "#52525b")
         sep = f'<span style="color:{_t("#52525b", "#a1a1aa")};"> | </span>'
-        head = f'<span style="color:{_t("#71717a", "#a1a1aa")};">Game supports:&nbsp;&nbsp;</span>'
+        head = f'<span style="color:{plain}; font-weight:600;">Game support</span>{sep}'
 
         def _frag(text):
             name, _sp, rest = text.partition(" ")
             if name in brand:
                 out = f'<span style="color:{brand[name]};">{html.escape(name)}</span>'
                 if rest:
-                    out += f'<span style="color:{plain};"> {html.escape(rest)}</span>'
+                    out += f'<span style="color:{plain};">&nbsp;{html.escape(rest)}</span>'
                 return out
             return f'<span style="color:{plain};">{html.escape(text)}</span>'
 
-        if res:
-            body = sep.join(_frag(text) for text, _tone in res)
-        else:
-            head = ""
-            body = (f'<span style="color:{plain};">'
-                    f'No built-in upscalers found</span>')
-        lbl.setTextFormat(Qt.TextFormat.RichText)
-        # 13 px — the fieldHint 11 px was too small to read at a glance.
-        lbl.setStyleSheet("font-size: 13px;")
+        body = sep.join(_frag(text) for text, _tone in res) if res else _frag("No built-in upscalers found")
         lbl.setText(head + body)
         lbl.setVisible(True)
 
