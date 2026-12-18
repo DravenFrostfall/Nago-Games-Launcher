@@ -17,8 +17,8 @@ tiles and no section headers. Keep action widths fixed. Update uses the
 active accent. Long status messages are available on hover.
 The GOG comet header shows the sign-in link only while signed out. It
 opens the browser and arms clipboard detection for two minutes.
-Keep Player name separate from login. NAGO
-skips comet when the saved name is blank.
+Hide the idle GOG note once comet is installed. Keep progress and errors
+visible. NAGO skips comet when the saved player name is blank.
 
 Option C is shared by all NAGOChoiceBar selectors, including Settings theme.
 Only the selected choice shows an accent check and tint. Reserve its width

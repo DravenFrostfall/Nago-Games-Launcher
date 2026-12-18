@@ -42,9 +42,8 @@ class GogTools:
         self._gog_login_link.setText(
             '<a href="login">Sign in on gog.com</a>' if installed else "Sign in on gog.com")
         self._comet_ready = installed
-        self._gog_note.setText(
-            "Sign-in changes take effect immediately." if installed
-            else "Install comet to sign in to GOG")
+        self._gog_note.setText("" if installed else "Install comet to sign in to GOG")
+        self._gog_note.setVisible(not installed)
 
     def _set_comet_btn_role(self, role: str):
         self._comet_btn_role = role
@@ -79,6 +78,7 @@ class GogTools:
                 self._sync_gog_block(getattr(self, "_comet_ready", True))
             else:
                 self._gog_note.setText(full or text)
+                self._gog_note.show()
         except RuntimeError:
             pass
 

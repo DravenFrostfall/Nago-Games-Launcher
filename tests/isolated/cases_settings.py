@@ -281,8 +281,12 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.assertEqual(action.mapTo(page, action.rect().topLeft()), position)
         self.assertFalse(page._gog_signin_row.isHidden())
         self.assertTrue(page._gog_logout_btn.isHidden())
+        self.assertTrue(page._gog_note.isHidden())
         page._gog_status("Error", "Full message")
+        self.assertTrue(page._gog_note.isVisible())
         self.assertEqual(page._gog_note.text(), "Full message")
+        page._refresh_gog_login_state()
+        self.assertTrue(page._gog_note.isHidden())
 
     def test_tab_navigation_disarms_gog_and_revert_rebuilds_env_once(self):
         page = settings_page.SettingsPage(dict(profile.load_config(), global_env="X=a=b\nY=2"))
