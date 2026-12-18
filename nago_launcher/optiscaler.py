@@ -235,14 +235,16 @@ def proton_supports_optiscaler(proton: str) -> "bool | None":
     return _PROTON_SUPPORT[key]
 
 
-def optiscaler_route(setting: str = "") -> "tuple[str, str]":
-    """('nago' | 'proton', why) for this game's next launch. why is '' for
-    the game's own choice, else the reason for the fallback."""
-    if parse_opti_setting(setting)["proton"]:
-        return "proton", ""
-    if optiscaler_installed_dir() is None:
-        return "proton", "NAGO's OptiScaler isn't installed"
-    return "nago", ""
+def optiscaler_route(setting: str = "", *, system_wine: bool = False) -> "tuple[str, str]":
+    """Return the effective source and an explanation for any fallback or skip."""
+    proton = parse_opti_setting(setting)["proton"]
+    if not proton and optiscaler_installed_dir() is not None:
+        return "nago", ""
+    if system_wine:
+        if proton:
+            return "off", "System Wine can't load Proton's OptiScaler. Choose NAGO to use it with Wine."
+        return "off", "Install NAGO's OptiScaler in Settings → Tools to use it with System Wine."
+    return "proton", "" if proton else "NAGO's OptiScaler isn't installed"
 
 
 def _game_data_dir(gid) -> Path:

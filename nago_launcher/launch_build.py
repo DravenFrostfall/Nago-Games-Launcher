@@ -381,8 +381,10 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
     dll = (game.get("optiscaler_dll") or "").strip()
     windows = plan.gtype in ("proton", "gog") and plan.runner.kind != "nwjs"
     if dll and windows:
-        route, why = optiscaler_route(dll)
-        if route == "proton":
+        route, why = optiscaler_route(dll, system_wine=plan.runner.kind == "wine")
+        if route == "off":
+            _NAGOLog.launch(f"[warn] optiscaler    skipped. {why}")
+        elif route == "proton":
             _optiscaler_proton(plan, dll, why)
         elif env.get("WINEPREFIX"):
             _optiscaler_nago(plan, dll)
@@ -469,11 +471,12 @@ def _dxvk_config_cap(env: dict, rate: str) -> None:
     if not rate.isdigit() or int(rate) <= 0:
         return
     cfg = env.get("DXVK_CONFIG", "").strip().rstrip(";").strip()
-    if "maxframerate" in cfg.lower():
-        _NAGOLog.launch("Proton FPS     kept the maxFrameRate in your DXVK_CONFIG")
-        return
-    cap = f"dxgi.maxFrameRate = {rate}; d3d9.maxFrameRate = {rate}"
-    env["DXVK_CONFIG"] = f"{cfg}; {cap}" if cfg else cap
+    # A D3D9 override says nothing about the D3D10/11 limit, and vice versa.
+    keys = {item.split("=", 1)[0].strip().lower() for item in cfg.split(";") if "=" in item}
+    missing = [f"{key} = {rate}" for key in ("dxgi.maxFrameRate", "d3d9.maxFrameRate")
+               if key.lower() not in keys]
+    if missing:
+        env["DXVK_CONFIG"] = "; ".join(([cfg] if cfg else []) + missing)
 
 
 def _apply_proton_limiter(plan: LaunchPlan, fps: int) -> bool:

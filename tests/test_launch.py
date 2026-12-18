@@ -167,6 +167,23 @@ class LaunchTests(unittest.TestCase):
         self.local.return_value = ""
         self.assertEqual(self.plan().umu_checks, ["GE-Proton"])
 
+    def test_system_wine_never_uses_proton_optiscaler(self):
+        (Path(self.home) / "wine").touch(mode=0o755)
+        with patch.object(build, "_scale_dpi", return_value=96), \
+                patch("nago_launcher.optiscaler.optiscaler_installed_dir", return_value=None) as installed, \
+                patch.object(build, "_optiscaler_nago") as deploy:
+            for setting in ("dxgi.dll+proton", "dxgi.dll"):
+                p = self.plan(is_tool=1, proton_path=runners.SYSTEM_WINE_SENTINEL,
+                              optiscaler_dll=setting)
+                self.assertEqual(p.runner.kind, "wine")
+                self.assertNotIn("PROTON_USE_OPTISCALER", p.env)
+                self.assertNotIn("PROTON_OPTISCALER_NAME", p.env)
+            deploy.assert_not_called()
+            installed.return_value = Path(self.home)
+            p = self.plan(is_tool=1, proton_path=runners.SYSTEM_WINE_SENTINEL,
+                          optiscaler_dll="dxgi.dll")
+            deploy.assert_called_once_with(p, "dxgi.dll")
+
     def test_system_wine_does_not_run_version_probes(self):
         wine = Path(self.home) / "wine"
         wine.touch(mode=0o755)
@@ -294,7 +311,15 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(p.env["DXVK_CONFIG"], "dxgi.syncInterval = 0; " + cap.format(60))
         p = self.plan(fps_limiter=2, fps_limit=60,
                       env_vars='DXVK_CONFIG="dxgi.maxFrameRate = 30"')
-        self.assertEqual(p.env["DXVK_CONFIG"], "dxgi.maxFrameRate = 30")
+        self.assertEqual(p.env["DXVK_CONFIG"], "dxgi.maxFrameRate = 30; d3d9.maxFrameRate = 60")
+        for cfg, expected in (
+            ("d3d9.maxFrameRate=30", "d3d9.maxFrameRate=30; dxgi.maxFrameRate = 60"),
+            ("dxgi.maxFrameRate=0; d3d9.maxFrameRate=40", "dxgi.maxFrameRate=0; d3d9.maxFrameRate=40"),
+            ("dxgi.maxFrameLatency=2", "dxgi.maxFrameLatency=2; " + cap.format(60)),
+        ):
+            with self.subTest(cfg=cfg):
+                p = self.plan(fps_limiter=2, fps_limit=60, env_vars=f'DXVK_CONFIG="{cfg}"')
+                self.assertEqual(p.env["DXVK_CONFIG"], expected)
         # Not Proton mode: NAGO leaves DXVK_CONFIG alone.
         self.assertNotIn("DXVK_CONFIG", self.plan(fps_limiter=1, fps_limit=60).env)
 

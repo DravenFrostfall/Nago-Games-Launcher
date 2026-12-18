@@ -7,9 +7,11 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
-No unfinished edits. The per-game Frame limiter and Overlay controls are now
-separate. Codex and Claude Code share the same handoff rules. This update
-changes instructions and the build stamp only.
+System Wine skips Proton's OptiScaler, including the fallback when NAGO's
+copy is missing. Keep the saved choice for switching back. Tools expose
+System Wine but hide Display. DXVK_CONFIG caps now respect d3d9 and dxgi
+overrides independently. At 100% and 150% only the existing 7 px Display
+overflow test failed. Owner deferred review items 1, 2 and 5.
 
 ## Next checks on real hardware
 

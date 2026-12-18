@@ -173,6 +173,9 @@ class GameGraphics:
             self._opti_nago_pick = None
         self._refresh_opti_dll_states()
 
+    def _opti_system_wine(self) -> bool:
+        return (self.proton_selector.selected_path() or get_setting("default_proton")) == SYSTEM_WINE_SENTINEL
+
     def _opti_proton_build(self) -> str:
         """Folder of the Proton build this game would run, for the support
         check. umu's auto choices map to the newest one umu has installed;
@@ -278,6 +281,8 @@ class GameGraphics:
             QTimer.singleShot(0, self._run_fsr_scan)
         self._opti_nago_pick = None     # NAGO's load method while Proton is picked
         self._opti_mode.changed.connect(self._on_opti_mode)
+        self.proton_selector.combo.currentIndexChanged.connect(
+            lambda _i: self._refresh_opti_dll_states())
         self._opti_dll_combo.currentIndexChanged.connect(
             lambda _i: self._refresh_opti_dll_states())
         self._opti_patcher_cb.toggled.connect(
@@ -744,14 +749,19 @@ class GameGraphics:
         # Proton's copy: only its own names in the picker, and none of the
         # NAGO-only parts (OptiPatcher, this game's saved ini).
         combo.proton_names = PROTON_OPTISCALER_NAMES if proton else None
-        combo.setEnabled(on)
+        # Keep a saved Proton selection checked so saving under Wine preserves it.
+        wine = self._opti_system_wine()
+        mode.button(self._OPTI_PROTON).setEnabled(not wine)
+        combo.setEnabled(on and not (wine and proton))
         self._opti_patcher_cb.setEnabled(on and not proton)
         has_id = bool(self.game and self.game.get("id"))
         for b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
             b.setEnabled(on and not proton and has_id)
         msg = ""
-        route, why = optiscaler_route(self._opti_setting_from_ui())
-        if on and route == "proton" and proton_supports_optiscaler(self._opti_proton_build()) is False:
+        route, why = optiscaler_route(self._opti_setting_from_ui(), system_wine=wine)
+        if on and route == "off":
+            msg = why
+        elif on and route == "proton" and proton_supports_optiscaler(self._opti_proton_build()) is False:
             # The game's Proton build doesn't read what NAGO sets: Proton's
             # OptiScaler would silently not load. Picked or as the fallback.
             msg = ("This Proton build doesn't support Proton's OptiScaler, so it won't load. "

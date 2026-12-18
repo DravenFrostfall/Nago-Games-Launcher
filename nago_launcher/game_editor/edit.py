@@ -709,10 +709,6 @@ class EditGameLayout:
                     _oh.setSpacing(12)
                     _omid = Qt.AlignmentFlag.AlignVCenter
                     _oh.addWidget(self._opti_mode, 1, _omid)
-                    # The Proton tab's build decides whether Proton's
-                    # OptiScaler can load: recheck the warning on a change.
-                    self.proton_selector.combo.currentIndexChanged.connect(
-                        lambda _i: self._refresh_opti_dll_states())
                     self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
                     self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
                     _oh.addWidget(self._opti_dll_combo, 0, _omid)
@@ -1090,7 +1086,11 @@ class EditGameLayout:
                     parts.append("FSR4")
                 if getattr(self, "_opti_mode", None) is not None and self._opti_on() \
                         and kind in ("proton", "gog"):
-                    parts.append("OptiScaler (Proton)" if self._opti_proton() else "OptiScaler")
+                    if self._opti_system_wine() and optiscaler_route(
+                            self._opti_setting_from_ui(), system_wine=True)[0] == "off":
+                        parts.append("OptiScaler unavailable")
+                    else:
+                        parts.append("OptiScaler (Proton)" if self._opti_proton() else "OptiScaler")
                 if on("_upscale_cb"):
                     parts.append("rt-upscaler")
             nav["display"].setStatus(" · ".join(parts) if parts else "Defaults")

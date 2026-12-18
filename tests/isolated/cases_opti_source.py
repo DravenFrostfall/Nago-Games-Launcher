@@ -161,6 +161,30 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._opti_patcher_cb.setChecked(True)
         self.assertEqual(self.edit(back_to_nago)["optiscaler_dll"], "asi:auto+optipatcher")
 
+    def test_system_wine_disables_proton_without_erasing_it(self):
+        from nago_launcher.gog import SYSTEM_WINE_SENTINEL
+        self.con.execute("UPDATE games SET is_tool=1, optiscaler_dll='winmm.dll+proton'")
+        self.con.commit()
+
+        def check(d):
+            self.show_display(d)
+            selector = d.proton_selector.combo
+            proton = d._opti_mode.button(d._OPTI_PROTON)
+            wine = selector.findData(SYSTEM_WINE_SENTINEL)
+            self.assertGreaterEqual(wine, 0)
+            original = selector.currentIndex()
+            selector.setCurrentIndex(wine)
+            self.assertFalse(proton.isEnabled())
+            self.assertFalse(d._opti_dll_combo.isEnabled())
+            self.assertIn("System Wine", d._opti_warn_lbl.text())
+            selector.setCurrentIndex(original)
+            self.assertTrue(proton.isEnabled())
+            self.assertTrue(d._opti_dll_combo.isEnabled())
+            selector.setCurrentIndex(wine)
+
+        with patch("nago_launcher.combos.find_system_wine", return_value={"label": "System Wine"}):
+            self.assertEqual(self.edit(check)["optiscaler_dll"], "winmm.dll+proton")
+
     def test_warning_only_when_the_proton_build_cant_load_it(self):
         from nago_launcher.game_editor import graphics
         for support, warned in ((True, False), (None, False), (False, True)):
