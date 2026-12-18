@@ -547,15 +547,14 @@ GAMESCOPE_MISSING = ("Install Gamescope with your distribution’s package manag
                      "On Fedora, run `sudo dnf install gamescope`.")
 GAMESCOPE_UPSCALER = ("Turn off AI upscaling to use Gamescope. The upscaler can’t capture "
                       "the game inside Gamescope’s window.")
-FPS_OFF = ("No frame cap. The Overlay switch still shows MangoHud's stats.")
-FPS_LIMIT_OFF = ("Choose MangoHud or Proton as the frame limiter to set a cap.")
 MANGOHUD = ("Cap the frame rate with MangoHud. Works on every graphics API: DirectX, "
-            "Vulkan and OpenGL. With the Overlay switch off, MangoHud runs hidden just "
-            "for the cap.")
+            "Vulkan and OpenGL. With the HUD switch off, MangoHud runs hidden just "
+            "for the cap. Choose No FPS cap to leave the frame rate alone.")
 MANGOHUD_MISSING = ("Install MangoHud with your distribution’s package manager, then reopen "
                     "this window.\n\n"
                     "On Fedora, run `sudo dnf install mangohud`.")
-OVERLAY = ("Show MangoHud's performance overlay, whichever frame limiter you choose. "
+OVERLAY = ("Show MangoHud's performance overlay (FPS, frame times, GPU and CPU), "
+           "whichever frame limiter you choose. "
            "With the Proton limiter, MangoHud only draws: the cap stays with DXVK or "
            "VKD3D-Proton.\n\n"
            "Prefer DXVK's own HUD? Turn this off and add `DXVK_HUD=fps` in "
@@ -574,7 +573,7 @@ FPS_LIMIT = ("Limit this game’s frame rate with MangoHud.\n\n"
              "Press Shift+F1 to cycle through your `fps_limit` values and 240 FPS. Your "
              "MangoHud config file stays unchanged.\n\n"
              "The limit works with the overlay off. Press Right Shift+F12 to show it. If "
-             "you set `MANGOHUD=0`, turn on the Overlay switch to use the limit.")
+             "you set `MANGOHUD=0`, turn on the HUD switch to use the limit.")
 NWJS_NO_MANGOHUD = ("MangoHud can cause NW.js to freeze at startup.\n\n"
                     "Turn off the NW.js runtime to use MangoHud. NAGO keeps your "
                     "preference.")

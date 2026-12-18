@@ -260,12 +260,12 @@ class LaunchTests(unittest.TestCase):
         p = self.plan(fps_limiter=1, fps_overlay=0, fps_limit=30, env_vars="MANGOHUD=0")
         self.assertFalse(p.mh_on)
 
-    def test_limiter_off_caps_nothing(self):
-        p = self.plan(fps_limiter=0, fps_overlay=1, fps_limit=60)
+    def test_no_fps_cap_is_off(self):
+        # "No FPS cap" is what the old Off segment did.
+        p = self.plan(fps_limiter=1, fps_overlay=1, fps_limit=0)
         self.assertTrue(p.mh_on)
-        self.assertNotIn("fps_limit=60", p.env.get("MANGOHUD_CONFIG", ""))
         self.assertNotIn("DXVK_FRAME_RATE", p.env)
-        p = self.plan(fps_limiter=0, fps_overlay=0, fps_limit=60)
+        p = self.plan(fps_limiter=1, fps_overlay=0, fps_limit=0)
         self.assertFalse(p.mh_on)
         self.assertNotIn("MANGOHUD", p.env)
 

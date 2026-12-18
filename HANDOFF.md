@@ -62,19 +62,22 @@ Committed with tests.
   version sniffing. A maxFrameRate already in your DXVK_CONFIG wins. DXVK
   reads DXVK_CONFIG after dxvk.conf, so it beats a cap in a game's dxvk.conf.
   Proton mode does nothing for Vulkan/OpenGL games, and DX12 gets no HUD.
-- Frame limiter (Off / MangoHud / Proton: fps_limiter) and the Overlay
-  switch (MangoHud's HUD: fps_overlay) are separate. Only one limiter ever
+- Frame limiter (MangoHud | Proton: fps_limiter) and the HUD switch
+  (MangoHud's overlay: fps_overlay) are separate. No Off segment: "No FPS
+  cap" in the dropdown is off; one build had Off (fps_limiter 0), and
+  startup turns those rows into MangoHud with no cap. Only one limiter ever
   runs: with Proton capping, MangoHud loads uncapped (a MangoHud.conf
   fps_limit list starts at 0). A MANGOHUD_CONFIG fps_limit you typed skips
-  the Proton cap while the overlay is on. NAGO no longer writes DXVK_HUD;
-  type it yourself. Rows saved before the split have fps_limiter NULL and
-  are converted at startup by db._migrate_fps_split using
+  the Proton cap while the HUD is on. NAGO no longer writes DXVK_HUD; type
+  it yourself. Rows saved before the split have fps_limiter NULL and are
+  converted at startup by db._migrate_fps_split using
   game_settings.legacy_fps_settings (NAGO's front-of-field DXVK_HUD token
   is removed only where MangoHud takes over; without MangoHud it is kept).
-  The Overlay switch sits on the Frame limiter caption line because a fourth
-  switch in the HDR row cut every label short; that made the dialog 856 tall
-  (850 measured minimum). Undecided: the owner may drop "Off" (No FPS cap
-  already means off); see the session notes before changing it.
+  Layout: bar + HUD switch share a row and together span OptiScaler's
+  selector (outer edges and dropdown column line up, inner dividers don't).
+  The switch is labelled "HUD" because "Overlay" was 8 px too wide for that
+  row in Inter. Native entries hide the bar (MangoHud is the only limiter).
+  Dialog height stays 840.
 - Removal safety: links ABOVE a folder are fine (~/Games on another drive),
   the folder itself being a link is not. Ownership checks compare resolved
   paths. A '<slug>@<id>' name marks an entry's prefix only when the entry

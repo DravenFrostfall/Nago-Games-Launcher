@@ -623,27 +623,38 @@ class EditGameLayout:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
                 v.addWidget(section_divider())
-                # Frame limiter picks who caps; the Overlay switch on its
-                # caption line is only the HUD (MangoHud, whichever limiter).
-                # MangoHud limiter with the overlay off still runs MangoHud
-                # hidden to enforce the cap. The switch sits on the caption
-                # line because a fourth switch in the row above cut every
-                # label short at the dialog's width.
+                # Frame limiter picks who caps; the HUD switch beside it
+                # is only the HUD (MangoHud, whichever limiter). MangoHud
+                # limiter with the overlay off still runs MangoHud hidden to
+                # enforce the cap. With no Off segment the bar is narrow
+                # enough for the switch to share its row: together they span
+                # OptiScaler's selector below, so the outer edges and the
+                # dropdown column still line up (the inner dividers don't).
                 _fps_row = QWidget()
                 _fh = QHBoxLayout(_fps_row)
                 _fh.setContentsMargins(0, 0, 0, 0)
                 _fh.setSpacing(12)
                 _top = Qt.AlignmentFlag.AlignTop
-                _fh.addWidget(self._v2_field("Frame limiter", self._fps_limiter,
-                                             right=self._overlay_cb), 1, _top)
-                # An empty spacer as tall as the switch keeps the "Limit"
-                # caption, and the dropdown under it, level with the left.
-                _cap_pad = QWidget()
-                _cap_pad.setFixedSize(0, self._overlay_cb.sizeHint().height())
+                _lim = QWidget()
+                _lh = QHBoxLayout(_lim)
+                _lh.setContentsMargins(0, 0, 0, 0)
+                # 12 like the page's other gaps. It's tight: at 840 tall (no
+                # scrollbar) the bar's minimum + switch leave about 4 px.
+                _lh.setSpacing(12)
+                _lh.addWidget(self._fps_limiter, 1)
+                # The bar gives way, not the switch: squeezed, "Overlay" clipped
+                # at 1.5x. Fixed follows the size hint once the theme's font
+                # applies (a minimum width taken here would be measured too early).
+                self._overlay_cb.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                               QSizePolicy.Policy.Preferred)
+                _lh.addWidget(self._overlay_cb, 0, Qt.AlignmentFlag.AlignVCenter)
+                # Native entries have only MangoHud, so the bar hides and the
+                # caption would name nothing; a blank one keeps the rows level.
+                _fh.addWidget(self._v2_field("Frame limiter" if is_pg else " ", _lim), 1, _top)
                 # Same height as the selector, so captions and bottoms line up.
                 self._fps_limit_combo.setFixedWidth(self._V2_COMBO_W)
                 self._fps_limit_combo.setFixedHeight(self._fps_limiter.sizeHint().height())
-                _fh.addWidget(self._v2_field("Limit", self._fps_limit_combo, right=_cap_pad), 0, _top)
+                _fh.addWidget(self._v2_field("Limit", self._fps_limit_combo), 0, _top)
                 v.addWidget(_fps_row)
             # Steam only: there the line splits Gamescope from Upscaling. On
             # the other entries Frame limiter and OptiScaler read as one block of
@@ -681,9 +692,9 @@ class EditGameLayout:
                 if is_pg:
                     # OptiScaler section: Off / NAGO / Proton + its load
                     # method on one row, OptiPatcher + the ini buttons on the
-                    # next. Built like the FPS row above (selector stretching,
-                    # dropdown in the right-hand column), so the two three-way
-                    # selectors line up segment for segment. No captions: the
+                    # next. Built like the Frame limiter row above (selector
+                    # stretching, dropdown in the right-hand column), so the
+                    # outer edges and the dropdowns line up. No captions: the
                     # section title says what it is. With OptiScaler off its
                     # rows grey out instead of hiding, so the page doesn't jump.
                     self._opti_patcher_cb.setSwitch("OptiScaler plugin: DLSS inputs "
@@ -694,7 +705,6 @@ class EditGameLayout:
                     _oh.setSpacing(12)
                     _omid = Qt.AlignmentFlag.AlignVCenter
                     _oh.addWidget(self._opti_mode, 1, _omid)
-                    NAGOChoiceBar.match(self._fps_limiter, self._opti_mode)
                     # The Proton tab's build decides whether Proton's
                     # OptiScaler can load: recheck the warning on a change.
                     self.proton_selector.combo.currentIndexChanged.connect(
@@ -1065,9 +1075,8 @@ class EditGameLayout:
                 if on("_gamescope_cb"):
                     parts.append("Gamescope")
                 _fps = self._fps_limit_combo.currentData() or 0
-                _lim = self._fps_limiter.current()
-                if (_lim == FpsLimiter.PROTON
-                        and self._fps_limiter.button(FpsLimiter.PROTON).isEnabled()):
+                if (self._limiter() == FpsLimiter.PROTON
+                        and self._limiter_button(FpsLimiter.PROTON).isEnabled()):
                     parts.append(f"Proton · {_fps} FPS" if _fps else "Proton · No cap")
                 elif _fps and self._fps_limit_combo.isEnabled():
                     parts.append(f"{_fps} FPS")

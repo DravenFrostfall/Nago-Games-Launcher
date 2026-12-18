@@ -31,13 +31,13 @@ class DisplayTests(unittest.TestCase):
                                                  game_settings.FpsLimiter.PROTON, True)
         self.assertEqual(prefs.saved_fields("steam"), {
             "use_wayland": 0, "hdr_enabled": 1, "gamescope_enabled": 0,
-            "upscale_enabled": 0, "fps_limiter": 0, "fps_overlay": 0,
+            "upscale_enabled": 0, "fps_limiter": 1, "fps_overlay": 0,
             "mangohud_enabled": 0, "proton_fps": 0,
         })
 
     def test_missing_tools_do_not_block_hdr(self):
         prefs = game_settings.DisplayPreferences(False, True, True, True,
-                                                 game_settings.FpsLimiter.OFF, False)
+                                                 game_settings.FpsLimiter.MANGOHUD, False)
         state = prefs.resolve("proton", gamescope_installed=False, upscale_installed=False,
                               system_wine=False)
         self.assertTrue(state.hdr)
@@ -56,12 +56,14 @@ class FpsSplitTests(unittest.TestCase):
                                                  global_env=global_env)
 
     def test_off_and_mangohud(self):
+        # No Off any more: MangoHud caps when there is a limit (hidden with
+        # the overlay off) and does nothing without one, as Off did.
         L = game_settings.FpsLimiter
-        self.assertEqual(self.legacy(), (L.OFF, False, ""))
+        self.assertEqual(self.legacy(), (L.MANGOHUD, False, ""))
         self.assertEqual(self.legacy(fps_limit=60), (L.MANGOHUD, False, ""))
         self.assertEqual(self.legacy(mangohud_enabled=1), (L.MANGOHUD, True, ""))
         self.assertEqual(self.legacy(game_type="steam", mangohud_enabled=1, fps_limit=60),
-                         (L.OFF, False, ""))
+                         (L.MANGOHUD, False, ""))
         # proton_fps only ever meant something on a Proton runner.
         self.assertEqual(self.legacy(game_type="native", proton_fps=1, fps_limit=60),
                          (L.MANGOHUD, False, ""))
@@ -96,7 +98,9 @@ class FpsSplitTests(unittest.TestCase):
         L = game_settings.FpsLimiter
         self.assertEqual(game_settings.fps_choice({"fps_limiter": 2, "fps_overlay": 1,
                                                    "mangohud_enabled": 0}), (L.PROTON, True))
-        self.assertEqual(game_settings.fps_choice({"fps_limiter": 9}), (L.OFF, False))
+        # 0 (the short-lived Off) and junk read as MangoHud.
+        for value in (0, 9):
+            self.assertEqual(game_settings.fps_choice({"fps_limiter": value}), (L.MANGOHUD, False))
 
 
 class SteamOptionsTests(unittest.TestCase):

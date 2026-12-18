@@ -6,8 +6,10 @@ import re
 
 
 class FpsLimiter(IntEnum):
-    """Who caps the frame rate. The Overlay switch (MangoHud's HUD) is separate."""
-    OFF = 0
+    """Who caps the frame rate. The Overlay switch (MangoHud's HUD) is separate.
+    There is no Off: "No FPS cap" in the Limit dropdown is off. 0 is never
+    saved for a game NAGO launches (startup turns an old 0 into MangoHud with
+    no cap), and reads as MangoHud if met."""
     MANGOHUD = 1
     PROTON = 2
 
@@ -20,7 +22,8 @@ def legacy_fps_settings(game, *, mangohud_installed: bool, global_env=()) -> tup
 
     The old single Overlay control was Off / MangoHud / Proton:
       MangoHud          -> MangoHud limiter, overlay on
-      Off with a cap    -> MangoHud limiter, overlay off (MangoHud ran hidden)
+      Off               -> MangoHud limiter, overlay off (with a cap MangoHud
+                           ran hidden; without one nothing changes)
       Proton            -> Proton limiter. Its HUD was DXVK's: NAGO's default
                            token at the front of env_vars (dxvk_hud_auto=1),
                            or added at launch for rows older than that (NULL).
@@ -35,7 +38,7 @@ def legacy_fps_settings(game, *, mangohud_installed: bool, global_env=()) -> tup
     kind = game.get("game_type")
     env = (game.get("env_vars") or "").strip()
     if kind == "steam":
-        return FpsLimiter.OFF, False, env
+        return FpsLimiter.MANGOHUD, False, env
     if game.get("proton_fps") and kind in _WINDOWS:
         token = "DXVK_HUD=" + DEFAULT_DXVK_HUD
         auto = game.get("dxvk_hud_auto")
@@ -49,11 +52,7 @@ def legacy_fps_settings(game, *, mangohud_installed: bool, global_env=()) -> tup
         elif default_hud and not mangohud_installed and auto is None:
             env = (token + " " + env).rstrip()
         return FpsLimiter.PROTON, overlay, env
-    if game.get("mangohud_enabled"):
-        return FpsLimiter.MANGOHUD, True, env
-    if int(game.get("fps_limit") or 0) > 0:
-        return FpsLimiter.MANGOHUD, False, env
-    return FpsLimiter.OFF, False, env
+    return FpsLimiter.MANGOHUD, bool(game.get("mangohud_enabled")), env
 
 
 def fps_choice(game) -> tuple:
@@ -68,7 +67,7 @@ def fps_choice(game) -> tuple:
     try:
         limiter = FpsLimiter(int(value))
     except (TypeError, ValueError):
-        limiter = FpsLimiter.OFF
+        limiter = FpsLimiter.MANGOHUD
     return limiter, bool(game.get("fps_overlay"))
 
 
@@ -134,7 +133,7 @@ class DisplayPreferences:
             "upscale_enabled": int(direct and self.upscale),
             # A Proton choice is kept on other runners (launch falls back to
             # MangoHud's cap there), so switching type back doesn't lose it.
-            "fps_limiter": int(self.fps_limiter) if direct else 0,
+            "fps_limiter": int(self.fps_limiter if direct else FpsLimiter.MANGOHUD),
             "fps_overlay": int(direct and self.overlay),
             # Old columns, kept in step so an older build reads something close.
             "mangohud_enabled": int(direct and self.overlay),

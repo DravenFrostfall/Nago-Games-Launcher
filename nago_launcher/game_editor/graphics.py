@@ -98,12 +98,13 @@ class GameGraphics:
         self._mangohud_installed = bool(shutil.which("mangohud"))
         # Frame limiter (who caps) and the Overlay switch (MangoHud's HUD)
         # are separate: MangoHud can draw while DXVK/VKD3D-Proton caps.
-        # Three segments, not two, so it lines up with OptiScaler's below.
-        self._fps_limiter = NAGOChoiceBar(("Off", "MangoHud", "Proton"),
-                                          self._display_prefs.fps_limiter)
-        self._fps_limiter.button(FpsLimiter.OFF).setToolTip(tips.FPS_OFF)
+        # No Off segment: "No FPS cap" in the Limit dropdown is off.
+        self._fps_limiter = NAGOChoiceBar(
+            ("MangoHud", "Proton"), self._LIMITERS.index(self._display_prefs.fps_limiter))
         self._fps_limiter.changed.connect(self._select_fps_limiter)
-        self._overlay_cb = NAGOCheckBox("Overlay")
+        # "HUD", not "Overlay": beside the two-segment bar, "Overlay" was
+        # 8 px too wide for the row in NAGO's font and got cut to "Over…".
+        self._overlay_cb = NAGOCheckBox("HUD")
         self._overlay_cb.setChecked(self._mangohud_installed and self._display_prefs.overlay)
         self._overlay_cb.toggled.connect(self._on_overlay_toggled)
         _FPS_LIMITS = [
@@ -129,8 +130,17 @@ class GameGraphics:
                        self._overlay_cb, self._fps_limit_combo):
             widget.setParent(self._park)
 
+    # _fps_limiter's segments, in order.
+    _LIMITERS = (FpsLimiter.MANGOHUD, FpsLimiter.PROTON)
+
+    def _limiter_button(self, limiter):
+        return self._fps_limiter.button(self._LIMITERS.index(limiter))
+
+    def _limiter(self):
+        return self._LIMITERS[self._fps_limiter.current()]
+
     def _select_fps_limiter(self, index):
-        self._display_prefs.fps_limiter = FpsLimiter(index)
+        self._display_prefs.fps_limiter = self._LIMITERS[index]
         self._sync_mangohud_state()
         self._v2_refresh_status()
 
@@ -555,35 +565,33 @@ class GameGraphics:
         """Keep the saved mode and limit when a runner becomes unavailable."""
         kind = kind or self.type_combo.currentData()
         bar, combo, sw = self._fps_limiter, self._fps_limit_combo, self._overlay_cb
-        for w in (bar, combo, sw):
+        pg = kind in ("proton", "gog")
+        for w in (combo, sw):
             w.setVisible(kind != "steam")
+        # Only Proton entries have a choice to make: elsewhere MangoHud is
+        # the one limiter, so the bar hides rather than show one button.
+        bar.setVisible(pg)
         # MangoHud's LD_PRELOAD can hang NW.js at startup even with dlsym
         # off, and NW.js has no DXVK to cap in: everything greys out.
         nwjs = self._use_nwjs_cb.isChecked()
         bar.setEnabled(not nwjs)
-        mh = bar.button(FpsLimiter.MANGOHUD)
+        mh = self._limiter_button(FpsLimiter.MANGOHUD)
         mh.setEnabled(self._mangohud_installed)
         mh.setToolTip(tips.MANGOHUD if self._mangohud_installed else tips.MANGOHUD_MISSING)
         sw.setEnabled(self._mangohud_installed and not nwjs)
         sw.setToolTip(tips.NWJS_NO_MANGOHUD if nwjs else
                       tips.OVERLAY if self._mangohud_installed else tips.MANGOHUD_MISSING)
 
-        pg = kind in ("proton", "gog")
         wine = self.proton_selector.selected_path() == SYSTEM_WINE_SENTINEL
-        proton = bar.button(FpsLimiter.PROTON)
-        proton.setVisible(pg)
+        proton = self._limiter_button(FpsLimiter.PROTON)
         proton.setEnabled(pg and not wine and not self._use_wined3d_cb.isChecked())
         proton.setToolTip(tips.PROTON_FPS if proton.isEnabled() else tips.PROTON_FPS_UNAVAILABLE)
-        current = bar.current()
-        use_proton = proton.isEnabled() and current == FpsLimiter.PROTON
         # A Proton choice that can't apply here falls back to MangoHud's cap.
-        use_mh = current != FpsLimiter.OFF and not use_proton and self._mangohud_installed
-        combo.setEnabled(not nwjs and (use_proton or use_mh))
+        use_proton = proton.isEnabled() and self._limiter() == FpsLimiter.PROTON
+        combo.setEnabled(not nwjs and (use_proton or self._mangohud_installed))
         combo.setToolTip(tips.NWJS_NO_MANGOHUD if nwjs else
                          tips.PROTON_FPS_LIMIT if use_proton else
-                         tips.FPS_LIMIT if use_mh else
-                         tips.FPS_LIMIT_OFF if current == FpsLimiter.OFF else
-                         tips.MANGOHUD_MISSING)
+                         tips.FPS_LIMIT if self._mangohud_installed else tips.MANGOHUD_MISSING)
 
     # ── FSR version detection ──────────────────────────────────────────────
 

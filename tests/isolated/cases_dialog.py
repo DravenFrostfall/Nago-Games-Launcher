@@ -72,21 +72,20 @@ class DialogTests(DialogCase):
                 for overlay in (False, True):
                     with self.subTest(limiter=limiter, overlay=overlay, fps=fps):
                         def select(d):
-                            bar, combo = d._fps_limiter, d._fps_limit_combo
+                            combo = d._fps_limit_combo
                             combo.setCurrentIndex(combo.findData(fps))
-                            bar.button(limiter).click()
+                            d._limiter_button(limiter).click()
                             d._overlay_cb.setChecked(overlay)
-                            self.assertEqual([m for m in FpsLimiter if bar.button(m).isChecked()],
-                                             [limiter])
+                            self.assertEqual([m for m in FpsLimiter
+                                              if d._limiter_button(m).isChecked()], [limiter])
                             self.assertEqual(combo.currentData(), fps)
-                            # Off greys the limit out but keeps it for later.
-                            self.assertEqual(combo.isEnabled(), limiter != FpsLimiter.OFF)
+                            self.assertTrue(combo.isEnabled())
                             self.assertTrue(d._overlay_cb.isEnabled())
                         row = self.edit(select)
                         self.assertEqual((row["fps_limiter"], row["fps_overlay"], row["fps_limit"]),
                                          (int(limiter), int(overlay), fps))
                         reopened = self.edit(lambda d: (
-                            self.assertEqual(d._fps_limiter.current(), limiter),
+                            self.assertEqual(d._limiter(), limiter),
                             self.assertEqual(d._overlay_cb.isChecked(), overlay)))
                         self.assertEqual(reopened["fps_limiter"], int(limiter))
                         plan = self.plan()
@@ -111,6 +110,14 @@ class DialogTests(DialogCase):
             (dict(mangohud_enabled=1, proton_fps=0), "FOO=1", (1, 1, "FOO=1")),
             (dict(mangohud_enabled=0, proton_fps=0), "FOO=1", (1, 0, "FOO=1")),
         )
+        # The one build with an Off segment saved 0 and kept the limit
+        # unapplied: it becomes MangoHud with No FPS cap.
+        self.con.execute("UPDATE games SET fps_limiter=0, fps_overlay=1, fps_limit=90")
+        self.con.commit()
+        db._migrate_fps_split(self.con)
+        self.con.commit()
+        row = self.row()
+        self.assertEqual((row["fps_limiter"], row["fps_overlay"], row["fps_limit"]), (1, 1, 0))
         for cols, env, want in cases:
             with self.subTest(cols=cols):
                 sets = ", ".join(f"{k}=?" for k in cols)
@@ -122,7 +129,7 @@ class DialogTests(DialogCase):
                 row = self.row()
                 self.assertEqual((row["fps_limiter"], row["fps_overlay"], row["env_vars"]), want)
                 self.edit(lambda d: (
-                    self.assertEqual(int(d._fps_limiter.current()), want[0]),
+                    self.assertEqual(int(d._limiter()), want[0]),
                     self.assertEqual(d._overlay_cb.isChecked(), bool(want[1])),
                     self.assertEqual(d.env_vars_input.text(), want[2])))
 
@@ -130,8 +137,8 @@ class DialogTests(DialogCase):
         other = 'NOTE="hello DXVK_HUD=fps world" SAMPLE=a=b'
         def select(d):
             d.env_vars_input.setText(other)
-            for m in (FpsLimiter.PROTON, FpsLimiter.OFF, FpsLimiter.MANGOHUD, FpsLimiter.PROTON):
-                d._fps_limiter.button(m).click()
+            for m in (FpsLimiter.PROTON, FpsLimiter.MANGOHUD, FpsLimiter.PROTON):
+                d._limiter_button(m).click()
                 d._overlay_cb.setChecked(not d._overlay_cb.isChecked())
                 self.assertEqual(d.env_vars_input.text(), other)
         row = self.edit(select)
@@ -140,21 +147,21 @@ class DialogTests(DialogCase):
 
     def test_global_dxvk_hud_still_reaches_the_game(self):
         self.config["global_env"] = "DXVK_HUD=devinfo"
-        row = self.edit(lambda d: d._fps_limiter.button(FpsLimiter.PROTON).click())
+        row = self.edit(lambda d: d._limiter_button(FpsLimiter.PROTON).click())
         self.assertNotIn("DXVK_HUD", row["env_vars"])
         self.assertEqual(self.plan().env["DXVK_HUD"], "devinfo")
 
     def test_proton_cap_without_mangohud_installed(self):
         self.binaries.remove("mangohud")
         def select(d):
-            self.assertFalse(d._fps_limiter.button(FpsLimiter.MANGOHUD).isEnabled())
+            self.assertFalse(d._limiter_button(FpsLimiter.MANGOHUD).isEnabled())
             self.assertFalse(d._overlay_cb.isEnabled())
             self.assertFalse(d._fps_limit_combo.isEnabled())
-            d._fps_limiter.button(FpsLimiter.PROTON).click()
+            d._limiter_button(FpsLimiter.PROTON).click()
             self.assertTrue(d._fps_limit_combo.isEnabled())
             d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(30))
             d._use_wined3d_cb.setChecked(True)
-            self.assertFalse(d._fps_limiter.button(FpsLimiter.PROTON).isEnabled())
+            self.assertFalse(d._limiter_button(FpsLimiter.PROTON).isEnabled())
             self.assertFalse(d._fps_limit_combo.isEnabled())
             d._use_wined3d_cb.setChecked(False)
             self.assertTrue(d._fps_limit_combo.isEnabled())
@@ -230,7 +237,7 @@ class DialogTests(DialogCase):
             dialog._upscale_cb.setChecked(True)
             dialog._upscale_cb.setChecked(False)
             for cb in (dialog._hdr_cb, dialog._no_esync_cb, dialog._no_fsync_cb,
-                       dialog._no_ntsync_cb, dialog._fsr4_cb, dialog._fps_limiter.button(FpsLimiter.PROTON)):
+                       dialog._no_ntsync_cb, dialog._fsr4_cb, dialog._limiter_button(FpsLimiter.PROTON)):
                 self.assertFalse(cb.isEnabled())
         dialog._sync_wine_toggle_state()
         self.assertTrue(dialog._hdr_cb.isEnabled())
@@ -243,7 +250,7 @@ class DialogTests(DialogCase):
         self.binaries.difference_update({"mangohud", "upscale", "gamescope"})
 
         def inspect(d):
-            self.assertFalse(d._fps_limiter.button(FpsLimiter.MANGOHUD).isEnabled())
+            self.assertFalse(d._limiter_button(FpsLimiter.MANGOHUD).isEnabled())
             for cb in (d._gamescope_cb, d._upscale_cb, d._overlay_cb):
                 self.assertFalse(cb.isEnabled())
                 self.assertFalse(cb.isChecked())
@@ -260,7 +267,7 @@ class DialogTests(DialogCase):
             d._no_ntsync_cb.setChecked(True)
             d._use_wow64_cb.setChecked(True)
             d._use_gstreamer_cb.setChecked(True)
-            d._fps_limiter.button(FpsLimiter.MANGOHUD).click()
+            d._limiter_button(FpsLimiter.MANGOHUD).click()
             d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(60))
             d.env_vars_input.setText('CUSTOM="two words" PROTON_NO_FSYNC=1 PROTONPATH=/wrong')
             d.launch_args_input.setText('--name "Game Name"')
@@ -345,7 +352,7 @@ class DialogTests(DialogCase):
         exe.touch()
         d.exe_input.setText(str(exe))
         d.name_input.setPlainText("New")
-        d._fps_limiter.button(FpsLimiter.MANGOHUD).click()
+        d._limiter_button(FpsLimiter.MANGOHUD).click()
         d._fps_limit_combo.setCurrentIndex(d._fps_limit_combo.findData(90))
         d.env_vars_input.setText("GAME_MODE=local")
         d._save()
@@ -357,7 +364,7 @@ class DialogTests(DialogCase):
         row = self.row()
         self.assertEqual((row["fps_limit"], row["fps_limiter"], row["fps_overlay"]), (90, 1, 0))
         reopened = GameDialog(self.config, row)
-        self.assertTrue(reopened._fps_limiter.button(FpsLimiter.MANGOHUD).isChecked())
+        self.assertTrue(reopened._limiter_button(FpsLimiter.MANGOHUD).isChecked())
         self.assertEqual(reopened._fps_limit_combo.currentData(), 90)
         p = self.plan()
         self.assertEqual(p.env["GAME_MODE"], "local")

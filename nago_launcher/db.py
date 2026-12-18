@@ -69,7 +69,7 @@ def init_db():
             fps_limit       INTEGER DEFAULT 0,
             proton_fps      INTEGER DEFAULT 0,
             dxvk_hud_auto   INTEGER,
-            fps_limiter     INTEGER DEFAULT 0,
+            fps_limiter     INTEGER DEFAULT 1,
             fps_overlay     INTEGER DEFAULT 0,
             rating REAL DEFAULT 0,
             store_url TEXT DEFAULT '',
@@ -470,6 +470,10 @@ def _migrate_fps_split(con):
     from .config import get_setting
     from .game_settings import legacy_fps_settings
     from .prefix import parse_env_lines
+    # One build had an Off segment (0) that kept the limit but didn't cap.
+    # Off is gone: such a row becomes MangoHud with "No FPS cap", same effect.
+    con.execute("UPDATE games SET fps_limiter = 1, fps_limit = 0 "
+                "WHERE fps_limiter = 0 AND game_type != 'steam'")
     rows = con.execute(
         "SELECT id, game_type, proton_fps, mangohud_enabled, fps_limit, env_vars, "
         "dxvk_hud_auto FROM games WHERE fps_limiter IS NULL").fetchall()
@@ -570,7 +574,7 @@ _GAME_DEFAULTS = {
     "upscale_model": "fast", "upscale_crop": "", "hdr_enabled": 0,
     "hdr_monitor": "", "gog_id": "", "fsr4_upgrade": "", "optiscaler_dll": "",
     "fsr4_indicator": 0, "mangohud_enabled": 0, "fps_limit": 0, "proton_fps": 0,
-    "dxvk_hud_auto": None, "fps_limiter": 0, "fps_overlay": 0, "rating": 0,
+    "dxvk_hud_auto": None, "fps_limiter": 1, "fps_overlay": 0, "rating": 0,
     "store_url": "", "install_dir": "", "is_tool": 0, "tool_dpi": 0,
     "use_comet": 0, "steam_opts": "", "use_nwjs": 0,
 }

@@ -94,14 +94,29 @@ class EditDialogTests(cases_dialog.DialogCase):
         self.app.processEvents()
 
     def test_selector_lines_up_with_the_fps_selector(self):
+        # Frame limiter (two segments) + Overlay switch span OptiScaler's
+        # three-segment selector: outer edges and height match.
         def check(d):
-            self.show_display(d)
-            fps, opti = d._fps_limiter, d._opti_mode
-            for i in range(3):
-                a, b = fps.button(i), opti.button(i)
-                pa, pb = a.mapTo(d, a.rect().topLeft()), b.mapTo(d, b.rect().topLeft())
-                self.assertEqual((pa.x(), a.width(), a.height()), (pb.x(), b.width(), b.height()),
-                                 f"segment {i}")
+            # The real height: a shorter dialog shows a scrollbar, which takes
+            # 14 px of the width this row needs. And the real font: Inter is
+            # wider than the test default, which hid "Overlay" being clipped.
+            from nago_launcher import theme
+            palette = self.app.palette()
+            theme._apply_stylesheet(self.app, profile.load_config())
+            self.addCleanup(self.app.setPalette, palette)
+            self.addCleanup(self.app.setStyleSheet, "")
+            d._target_screen = lambda: None
+            d._lock_height()
+            d._v2_go("display")
+            d.show()
+            self.app.processEvents()
+            fps, sw, opti = d._fps_limiter, d._overlay_cb, d._opti_mode
+            x = lambda w: w.mapTo(d, w.rect().topLeft()).x()
+            self.assertEqual((x(fps), fps.height()), (x(opti), opti.height()))
+            self.assertEqual(x(sw) + sw.width(), x(opti) + opti.width())
+            # "MangoHud" and "HUD" both fit without clipping.
+            for w in (fps.button(0), sw):
+                self.assertGreaterEqual(w.width(), w.sizeHint().width(), w)
             for x, y in ((d._fps_limit_combo, d._opti_dll_combo),):
                 self.assertEqual((x.mapTo(d, x.rect().topLeft()).x(), x.width(), x.height()),
                                  (y.mapTo(d, y.rect().topLeft()).x(), y.width(), y.height()))
