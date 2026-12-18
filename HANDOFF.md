@@ -30,8 +30,9 @@ Disabling upscaling preserves both settings.
   vulkan-1.dll, which VKD3D-Proton bypasses via winevulkan.dll.
 - Verify Proton caps, independent Overlay toggling and MangoHud pacing with
   rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
-  for remaining hardware checks. Phase 4 grid virtualization stays on hold
-  until the owner resumes it.
+  for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
+  [grid results](docs/performance-grid.md) before changing the live library.
+  Cached covers slow jumps and drag still assumes every card exists.
 
 ## Preserve these behaviors
 

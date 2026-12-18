@@ -55,6 +55,12 @@ def measure(count, artwork, phase, start):
 
     sys.excepthook = fail
     metrics = {}
+    grid = phase in ("grid-full", "grid-pool")
+    if grid:
+        from virtual_grid import PooledPage, exercise
+        if phase == "grid-pool":
+            from nago_launcher import main_window
+            main_window.LibraryPage = PooledPage
     audit = None
     if phase == "audit":
         from audit import Audit
@@ -75,12 +81,18 @@ def measure(count, artwork, phase, start):
 
     def exercises(win):
         page = win.library_page
-        if len(page._cards) != count:
+        if len(page._all_games) != count or (phase != "grid-pool" and len(page._cards) != count):
             raise RuntimeError("Incomplete library")
         if artwork and len(list(THUMB_CACHE.glob("*.png"))) != count:
             raise RuntimeError("Incomplete thumbnail cache")
         metrics["settled_ms"] = elapsed(start)
         metrics["rss_mib"] = int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
+        if grid:
+            exercise(win, metrics, artwork)
+            Path("result.json").write_text(json.dumps(dict(metrics=metrics, qt=qVersion(),
+                                                           pyqt=PYQT_VERSION_STR, pillow=pillow)))
+            app.QApplication.quit()
+            return
         if audit:
             audit.exercise(win)
             app.QApplication.quit()
@@ -146,7 +158,7 @@ def measure(count, artwork, phase, start):
                 self.covers_ready = not hasattr(page, "_tw") or page._tw is None
                 if not self.covers_ready:
                     page._tw.finished.connect(self.covers_done)
-                if self.covers_ready != (not artwork or phase == "warm"):
+                if self.covers_ready != (not artwork or phase == "warm" or grid):
                     raise RuntimeError("Unexpected thumbnail cache state")
 
             page.reload = timed_reload
@@ -202,7 +214,7 @@ def child():
         measure(count, artwork, phase, start)
 
 
-def pair(count, artwork, *, audit=False, played=False):
+def pair(count, artwork, *, audit=False, played=False, grid_order=None):
     with tempfile.TemporaryDirectory() as home:
         root = Path(home)
         (root / ".nago-benchmark").touch()
@@ -212,6 +224,8 @@ def pair(count, artwork, *, audit=False, played=False):
         if played:
             env["NAGO_PLAYED"] = "1"
         phases = ("seed", "audit") if audit else ("seed", "cold", "warm")
+        if grid_order:
+            phases = ("seed",) + (("cold",) if artwork else ()) + tuple(grid_order)
         for phase in phases:
             env["NAGO_BENCH"] = json.dumps([count, artwork, phase, perf_counter()])
             result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child"],

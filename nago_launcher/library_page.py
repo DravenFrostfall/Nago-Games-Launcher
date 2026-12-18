@@ -316,6 +316,9 @@ class LibraryPage(QWidget):
         for gid, cid in cat_rows:
             self._game_cats.setdefault(gid, set()).add(cid)
 
+        self._populate_cards()
+
+    def _populate_cards(self):
         # Create a card for every game — all hidden until _apply_filter positions them
         running = self.running_ids()
         for game in self._all_games:
@@ -442,8 +445,7 @@ class LibraryPage(QWidget):
                 if self._empty_lbl_e is not None:
                     self._empty_lbl_e.setVisible(False)
                     self._empty_lbl_h.setVisible(False)
-                ordered = [self._cards[g["id"]] for g in visible if g["id"] in self._cards]
-                self.container.reflow(ordered, self._flow_width())
+                self._reflow()
         finally:
             self.container.setUpdatesEnabled(True)
 

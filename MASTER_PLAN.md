@@ -1,6 +1,6 @@
 # NAGO master plan
 
-**Phase 4 startup optimizations complete. Next, compare a virtualized grid prototype with the optimized library. Phase 1 real hardware verification remains open.**
+**Phase 4 grid prototype evaluated. Keep the current renderer while investigating thumbnail prefetch and drag behavior. Phase 1 real hardware verification remains open.**
 
 Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop integration, visual identity and existing features. Improve reliability first, then make the code easier to change and measure performance before optimizing it.
 
@@ -29,6 +29,7 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 14 Dec 2026 | Completed Phase 3 with shared runner selection, launch plans and environment generation. All 144 tests passed at 100% and 150% Qt scale. Compared 1,344 synthetic launch plans and 2,560 Steam option strings with Step 3. All matched. Real games and displays still need testing. |
 | 14 Dec 2026 | [Phase 4 audit](docs/performance-phase4.md) measured 64 startup samples and four interaction profiles. With 1,000 plain games, only 15 cards intersected the viewport. Creating and positioning cards accounted for 99% of the instrumented reload. |
 | 14 Dec 2026 | [Startup optimization](docs/performance-startup.md) reduced warm readiness at 1,000 games from 4.22 to 1.79 seconds without artwork and from 5.31 to 2.53 seconds with cached covers. All 148 tests passed at both scales. Recheck first-scroll latency in the grid prototype. |
+| 18 Dec 2026 | [Grid prototype](docs/performance-grid.md) used at most 30 cards across nine paired runs. Large libraries loaded faster, but cached-cover scroll latency increased. Benchmark only. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 
@@ -87,8 +88,9 @@ LibraryPage
 - [x] Compare startup, memory, settings creation, background scheduling and large-library behavior with Phase 1 measurements.
 - [x] Improve startup and initial library loading. Create cards in the grid and defer placeholders and unused badges.
 - [ ] Profile real UMU, Proton and Wine launches. Separate time in NAGO from runner startup, runtime updates, prefix initialization and the game itself.
-- [ ] Prototype a virtualized card grid only if measurements justify it. Compare 1,000 individual widgets with a reusable pool for visible rows and a buffer. The original estimate of 20–40 visible cards depends on the viewport.
-- [ ] Measure filtering, resizing, theme changes and scrolling. Preserve hover effects, animations, drag-and-drop ordering and selection.
+- [x] Prototype a virtualized card grid only if measurements justify it. Compare 1,000 individual widgets with a reusable pool for visible rows and a buffer. The original estimate of 20–40 visible cards depends on the viewport.
+- [x] Measure filtering, resizing, theme changes and scrolling in the prototype.
+- [ ] Before rollout, address cached-cover scroll stalls and verify hover effects, animations, drag-and-drop ordering and selection.
 
 ### Phase 5 — New features
 
