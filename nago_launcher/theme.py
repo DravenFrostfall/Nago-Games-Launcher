@@ -136,7 +136,7 @@ DEFAULT_ACCENT2 = "#818cf8"
 #   SCROLLBAR / SEPARATOR / COMBO_BG / COMBO_BORDER / SEC_CHK_BORDER — misc
 #   BTN_HOVER_OVERLAY — rgba overlay (white in dark, black in light)
 #   LOG_BG / LOG_TEXT / LOG_BORDER / TOOLTIP_BG — log viewer & tooltip
-DARK_CARD_BG = "#1b1b20"  # Shared by QSS tiles and the hand-painted game cards.
+DARK_CARD_BG = "#202025"  # Shared by QSS tiles and the hand-painted game cards.
 
 DARK_TOKENS: dict[str, str] = {
     # Backgrounds
