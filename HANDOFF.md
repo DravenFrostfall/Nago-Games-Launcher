@@ -7,6 +7,10 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
+Save locations fits eight whole rows at standard Edit Game height with
+Ludusavi installed and bundled Inter. Keep shorter views scrolling inside
+the list. Dark tool tiles and painted game cards share DARK_CARD_BG.
+
 Settings → Tools uses two columns with full-width OptiScaler and GOG comet
 tiles and no section headers. Keep action widths fixed. Update uses the
 active accent. Long status messages are available on hover.

@@ -42,7 +42,7 @@ _DARK_TINT_SAT = 0.08
 _DARK_TINT_HUE = 220.0
 _DARK_TINT_HUE_LIGHT = 228.0
 # Per-colour strength overrides, keyed by the ORIGINAL (untinted) grey.
-# #222227 = cards, sidebar, game cards, Settings sections: a touch more blue
+# #222227 = sidebar and Settings sections: a touch more blue
 # than everything else (0.10 → #212328 instead of #222327 at 0.08).
 _DARK_TINT_SAT_OVERRIDE = {"#222227": 0.10}
 
@@ -136,6 +136,8 @@ DEFAULT_ACCENT2 = "#818cf8"
 #   SCROLLBAR / SEPARATOR / COMBO_BG / COMBO_BORDER / SEC_CHK_BORDER — misc
 #   BTN_HOVER_OVERLAY — rgba overlay (white in dark, black in light)
 #   LOG_BG / LOG_TEXT / LOG_BORDER / TOOLTIP_BG — log viewer & tooltip
+DARK_CARD_BG = "#1b1b20"  # Shared by QSS tiles and the hand-painted game cards.
+
 DARK_TOKENS: dict[str, str] = {
     # Backgrounds
     "__T_BG__":              "#18181b",
@@ -151,7 +153,7 @@ DARK_TOKENS: dict[str, str] = {
     # Disabled fields sit one level above the card.
     "__T_INPUT_DIS_BG__":    "#2c2c32",
     "__T_DISABLED_BG__":     "#26262b",
-    "__T_CARD_BG__":         "#222227",
+    "__T_CARD_BG__":         DARK_CARD_BG,
     "__T_CARD_HOVER__":      "#32323a",
     "__T_COMBO_BG__":        "#141417",
     # Borders

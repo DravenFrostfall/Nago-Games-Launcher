@@ -945,8 +945,6 @@ class _SaveListDelegate(QStyledItemDelegate):
     """Paints the save list: caret + short path on folder rows, file names
     indented under them, muted sizes on the right, faint grid lines between
     rows and before the size column."""
-    # 28: the Edit Game backups tab gives the list 170 px, which at 30 px a
-    # row held 5 rows and left 18 px blank; 28 fits exactly 6.
     ROW_H = 28
 
     def __init__(self, view):
@@ -962,8 +960,8 @@ class _SaveListDelegate(QStyledItemDelegate):
         data = idx.data(Qt.ItemDataRole.UserRole) or {}
         child = idx.parent().isValid()
         if opt.state & QStyle.StateFlag.State_MouseOver:
-            p.fillRect(r, QColor(_t("#26262c", "#f4f4f5")))
-        line = QPen(QColor(_t("#2c2c33", "#e4e4e7")))
+            p.fillRect(r, QColor(_t("#303038", "#e7edf7")))
+        line = QPen(QColor(_t("#323239", "#dcdce4")))
         line.setCosmetic(True)          # one screen pixel at any scale (see _HairLine)
         line.setWidth(0)
         p.setPen(line)
@@ -1069,8 +1067,8 @@ class SaveListView(QTreeWidget):
 
     def restyle(self):
         self.setStyleSheet(
-            f"QTreeWidget#saveList {{ background: transparent; border: 1px solid "
-            f"{_t('#2c2c33', '#e4e4e7')}; border-radius: 8px; }}"
+            f"QTreeWidget#saveList {{ background: {_t('#19191d', '#ffffff')}; "
+            f"border: 1px solid {_t('#42424b', '#c4c4cf')}; border-radius: 8px; }}"
             "QTreeWidget#saveList::item { border: none; background: transparent; }")
 
     def set_rows(self, rows: list, install_dir: str = ""):

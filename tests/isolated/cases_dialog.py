@@ -66,6 +66,35 @@ class DialogCase(DesktopCase):
 
 
 class DialogTests(DialogCase):
+    def test_save_locations_fit_eight_whole_rows(self):
+        from nago_launcher import icons, theme
+        from nago_launcher.game_editor import backups
+
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        icons._load_inter_font()
+        theme._apply_stylesheet(self.app, self.config)
+
+        def check(d):
+            d._target_screen = lambda: None
+            d._lock_height()
+            with (patch.object(backups, "find_ludusavi", return_value="/fixture/ludusavi"),
+                  patch.object(d, "_bk_kick_versions"), patch.object(d, "_bk_list_load")):
+                d._refresh_backup_card()
+                d._v2_go("backup")
+                files = [(f"save{i}", 100) for i in range(12)]
+                d._bk_list_show("rows", [dict(kind="dir", dir=str(self.root), size=1200,
+                                               count=len(files), files=files)])
+                view = d._bk_list
+                view.expandAll()
+                d.show()
+                for _ in range(4):
+                    self.app.processEvents()
+                self.assertEqual(d._v2_pages["backup"].verticalScrollBar().maximum(), 0)
+                self.assertEqual(view.viewport().height(), 8 * view.sizeHintForRow(0))
+                self.assertGreater(view.verticalScrollBar().maximum(), 0)
+        self.edit(check)
+
     def test_limiter_and_overlay_round_trip_independently_of_limit(self):
         for fps in (60, 0):
             for limiter in FpsLimiter:
