@@ -193,6 +193,8 @@ class LaunchTests(unittest.TestCase):
                 self.assertFalse(p.upscale_env)
 
     def test_old_double_selection_uses_proton_only(self):
+        # A row the migration hasn't converted: both old switches on meant
+        # Proton owned the cap. Without MangoHud installed there's no overlay.
         for kind in ("proton", "gog"):
             for fps in (0, 60):
                 with self.subTest(kind=kind, fps=fps):
@@ -204,50 +206,104 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(p.env["VKD3D_FRAME_RATE"], "50")
                     self.assertFalse(p.mh_on)
                     self.assertNotIn("MANGOHUD", p.env)
-                    self.assertEqual(p.env["DXVK_HUD"], "fps,frametimes,scale=1.2,opacity=0.8")
+                    self.assertNotIn("DXVK_HUD", p.env)
 
-    def test_proton_limiter_dxvk_overlay_respects_custom_settings(self):
-        for custom in ("fps", "0"):
-            p = self.plan(proton_fps=1, fps_limit=60, env_vars=f"DXVK_HUD={custom}")
-            self.assertEqual(p.env["DXVK_HUD"], custom)
-        p = self.plan(proton_fps=1, fps_limit=60, env_vars="MANGOHUD=1")
-        self.assertIn("DXVK_HUD", p.env)
-        self.assertEqual(p.env["MANGOHUD"], "0")
+    def test_proton_limiter_never_sets_dxvk_hud(self):
+        # The HUD is the Overlay switch (MangoHud) now; DXVK_HUD is yours to type.
+        p = self.plan(fps_limiter=2, fps_overlay=0, fps_limit=60)
+        self.assertNotIn("DXVK_HUD", p.env)
+        p = self.plan(fps_limiter=2, fps_limit=60, env_vars="DXVK_HUD=fps")
+        self.assertEqual(p.env["DXVK_HUD"], "fps")
+        # A MANGOHUD=1 you typed is no longer switched off in Proton mode.
+        p = self.plan(fps_limiter=2, fps_overlay=0, fps_limit=60, env_vars="MANGOHUD=1")
+        self.assertEqual(p.env["MANGOHUD"], "1")
+        self.assertFalse(p.mh_on)
+
+    def test_proton_limiter_with_overlay_runs_mangohud_uncapped(self):
+        p = self.plan(fps_limiter=2, fps_overlay=1, fps_limit=60)
+        self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
+        self.assertEqual(p.env["VKD3D_FRAME_RATE"], "60")
+        self.assertTrue(p.mh_on)
+        self.assertEqual(p.env["MANGOHUD"], "1")
+        cfg = p.env.get("MANGOHUD_CONFIG", "")
+        self.assertNotIn("fps_limit=60", cfg)
+        self.assertNotIn("no_display", cfg)
+
+    def test_proton_limiter_starts_a_mangohud_conf_list_unlimited(self):
+        # fps_limit in MangoHud.conf would add a second cap on top of DXVK's.
+        conf = Path(self.home) / ".config" / "MangoHud" / "MangoHud.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("fps_limit=45,90\n")
+        p = self.plan(fps_limiter=2, fps_overlay=1, fps_limit=60)
+        self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
+        self.assertIn("fps_limit=0+45+90", p.env["MANGOHUD_CONFIG"])
+
+    def test_typed_mangohud_cap_replaces_proton_cap_when_overlay_on(self):
+        env = "MANGOHUD_CONFIG=read_cfg,fps_limit=45"
+        p = self.plan(fps_limiter=2, fps_overlay=1, fps_limit=60, env_vars=env)
+        self.assertNotIn("DXVK_FRAME_RATE", p.env)
+        self.assertNotIn("DXVK_CONFIG", p.env)
+        self.assertIn("fps_limit=45", p.env["MANGOHUD_CONFIG"])
+        # Overlay off: NAGO doesn't load MangoHud, so Proton still caps.
+        p = self.plan(fps_limiter=2, fps_overlay=0, fps_limit=60, env_vars=env)
+        self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
+
+    def test_mangohud_limiter_hides_its_hud_with_the_overlay_off(self):
+        for overlay in (0, 1):
+            with self.subTest(overlay=overlay):
+                p = self.plan(fps_limiter=1, fps_overlay=overlay, fps_limit=30)
+                self.assertTrue(p.mh_on)
+                self.assertIn("fps_limit=30", p.env["MANGOHUD_CONFIG"])
+                self.assertEqual("no_display=1" in p.env["MANGOHUD_CONFIG"], not overlay)
+                self.assertNotIn("DXVK_FRAME_RATE", p.env)
+        # MANGOHUD=0 you typed keeps the hidden limiter from loading.
+        p = self.plan(fps_limiter=1, fps_overlay=0, fps_limit=30, env_vars="MANGOHUD=0")
+        self.assertFalse(p.mh_on)
+
+    def test_limiter_off_caps_nothing(self):
+        p = self.plan(fps_limiter=0, fps_overlay=1, fps_limit=60)
+        self.assertTrue(p.mh_on)
+        self.assertNotIn("fps_limit=60", p.env.get("MANGOHUD_CONFIG", ""))
+        self.assertNotIn("DXVK_FRAME_RATE", p.env)
+        p = self.plan(fps_limiter=0, fps_overlay=0, fps_limit=60)
+        self.assertFalse(p.mh_on)
+        self.assertNotIn("MANGOHUD", p.env)
 
     def test_proton_limiter_sets_only_a_cap(self):
         # Unlimited sets nothing: DXVK_FRAME_RATE=0 would also lift the caps
         # DXVK's own game profiles keep on physics-sensitive games.
-        p = self.plan(proton_fps=1, fps_limit=0)
+        p = self.plan(fps_limiter=2, fps_limit=0)
         self.assertNotIn("DXVK_FRAME_RATE", p.env)
         self.assertNotIn("VKD3D_FRAME_RATE", p.env)
-        p = self.plan(proton_fps=1, fps_limit=60, env_vars="VKD3D_FRAME_RATE=40")
+        p = self.plan(fps_limiter=2, fps_limit=60, env_vars="VKD3D_FRAME_RATE=40")
         self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
         self.assertEqual(p.env["VKD3D_FRAME_RATE"], "40")
-        self.assertNotIn("DXVK_CONFIG", self.plan(proton_fps=1, fps_limit=0).env)
+        self.assertNotIn("DXVK_CONFIG", self.plan(fps_limiter=2, fps_limit=0).env)
 
     def test_proton_limiter_caps_dxvk_3_through_its_config(self):
         # DXVK 3.0 dropped DXVK_FRAME_RATE; only its config caps now.
         cap = "dxgi.maxFrameRate = {0}; d3d9.maxFrameRate = {0}"
-        p = self.plan(proton_fps=1, fps_limit=60)
+        p = self.plan(fps_limiter=2, fps_limit=60)
         self.assertEqual(p.env["DXVK_CONFIG"], cap.format(60))
         # A typed DXVK_FRAME_RATE is your value: it reaches DXVK 3 too.
-        p = self.plan(proton_fps=1, fps_limit=60, env_vars="DXVK_FRAME_RATE=45")
+        p = self.plan(fps_limiter=2, fps_limit=60, env_vars="DXVK_FRAME_RATE=45")
         self.assertEqual(p.env["DXVK_CONFIG"], cap.format(45))
         # Your own DXVK_CONFIG keeps its other settings; its own cap wins.
-        p = self.plan(proton_fps=1, fps_limit=60,
+        p = self.plan(fps_limiter=2, fps_limit=60,
                       env_vars='DXVK_CONFIG="dxgi.syncInterval = 0;"')
         self.assertEqual(p.env["DXVK_CONFIG"], "dxgi.syncInterval = 0; " + cap.format(60))
-        p = self.plan(proton_fps=1, fps_limit=60,
+        p = self.plan(fps_limiter=2, fps_limit=60,
                       env_vars='DXVK_CONFIG="dxgi.maxFrameRate = 30"')
         self.assertEqual(p.env["DXVK_CONFIG"], "dxgi.maxFrameRate = 30")
         # Not Proton mode: NAGO leaves DXVK_CONFIG alone.
-        self.assertNotIn("DXVK_CONFIG", self.plan(mangohud_enabled=1, fps_limit=60).env)
+        self.assertNotIn("DXVK_CONFIG", self.plan(fps_limiter=1, fps_limit=60).env)
 
     def test_wined3d_keeps_mangohud_limiter(self):
-        p = self.plan(use_wined3d=1, proton_fps=1, fps_limit=30)
+        p = self.plan(use_wined3d=1, fps_limiter=2, fps_overlay=0, fps_limit=30)
         self.assertNotIn("DXVK_FRAME_RATE", p.env)
         self.assertNotIn("VKD3D_FRAME_RATE", p.env)
         self.assertIn("fps_limit=30", p.env["MANGOHUD_CONFIG"])
+        self.assertIn("no_display=1", p.env["MANGOHUD_CONFIG"])
 
     def test_gamescope_and_mangohud_order(self):
         with patch("shutil.which", side_effect=lambda name: "/" + name):

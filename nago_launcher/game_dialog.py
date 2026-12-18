@@ -121,10 +121,13 @@ class GameDialog(
         # 444. 820 looked like it fit by the content's minimumSizeHint (423),
         # which leaves out word-wrapped lines; the scrollbar still showed.
         # cases_opti_source checks the scrollbar itself at both scales.
+        # The Overlay switch on the Frame limiter caption line made that row
+        # 17 px taller: 850 is the measured minimum now, 856 keeps the same
+        # few pixels of slack 840 had.
         # NAGO ships its own font
         # (Inter), so the measurement holds on every system. A fixed number
         # on purpose — the dialog must not resize itself.
-        EDIT_H = 840
+        EDIT_H = 856
         h = EDIT_H
 
         # setFixedHeight pins min == max, which silently overrides

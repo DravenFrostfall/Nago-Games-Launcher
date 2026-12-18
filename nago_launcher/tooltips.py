@@ -547,18 +547,25 @@ GAMESCOPE_MISSING = ("Install Gamescope with your distribution’s package manag
                      "On Fedora, run `sudo dnf install gamescope`.")
 GAMESCOPE_UPSCALER = ("Turn off AI upscaling to use Gamescope. The upscaler can’t capture "
                       "the game inside Gamescope’s window.")
-FPS_OFF = ("Hide the overlay. If you choose a frame limit, MangoHud runs in the background "
-           "to enforce it. Choose No FPS cap to leave both off.")
-MANGOHUD = ("Show performance stats with MangoHud. Choose a frame limit or leave it uncapped.")
+FPS_OFF = ("No frame cap. The Overlay switch still shows MangoHud's stats.")
+FPS_LIMIT_OFF = ("Choose MangoHud or Proton as the frame limiter to set a cap.")
+MANGOHUD = ("Cap the frame rate with MangoHud. Works on every graphics API: DirectX, "
+            "Vulkan and OpenGL. With the Overlay switch off, MangoHud runs hidden just "
+            "for the cap.")
 MANGOHUD_MISSING = ("Install MangoHud with your distribution’s package manager, then reopen "
                     "this window.\n\n"
                     "On Fedora, run `sudo dnf install mangohud`.")
-PROTON_FPS = ("Use DXVK or VKD3D-Proton to limit DirectX games. DXVK shows FPS and a "
-              "frame-time graph. Edit or remove DXVK_HUD in Environment variables to customize it. "
-              "DirectX 12 gets the limit without a counter.\n\n"
+OVERLAY = ("Show MangoHud's performance overlay, whichever frame limiter you choose. "
+           "With the Proton limiter, MangoHud only draws: the cap stays with DXVK or "
+           "VKD3D-Proton.\n\n"
+           "Prefer DXVK's own HUD? Turn this off and add `DXVK_HUD=fps` in "
+           "Environment variables (DirectX 8–11 games only).")
+PROTON_FPS = ("Cap the frame rate inside DXVK (DirectX 8–11) and VKD3D-Proton "
+              "(DirectX 12). Vulkan and OpenGL games aren't capped by this: choose "
+              "MangoHud for those.\n\n"
               "A DXVK_FRAME_RATE, VKD3D_FRAME_RATE or DXVK_CONFIG maxFrameRate you type "
-              "in Environment variables wins over the limit picked here. For OpenGL or "
-              "Vulkan games, choose MangoHud instead.")
+              "in Environment variables wins over the limit picked here, and so does an "
+              "fps_limit in a MANGOHUD_CONFIG you type while the overlay is on.")
 PROTON_FPS_UNAVAILABLE = ("Requires Proton with DXVK or VKD3D-Proton. With System Wine or "
                           "WineD3D, MangoHud applies the limit in the background if available.")
 PROTON_FPS_LIMIT = ("Set the DirectX frame limit for this game. No FPS cap disables the "
@@ -566,8 +573,8 @@ PROTON_FPS_LIMIT = ("Set the DirectX frame limit for this game. No FPS cap disab
 FPS_LIMIT = ("Limit this game’s frame rate with MangoHud.\n\n"
              "Press Shift+F1 to cycle through your `fps_limit` values and 240 FPS. Your "
              "MangoHud config file stays unchanged.\n\n"
-             "The limit works with the overlay hidden. Press Right Shift+F12 to show it. If "
-             "you set `MANGOHUD=0`, turn on MangoHud to use the limit.")
+             "The limit works with the overlay off. Press Right Shift+F12 to show it. If "
+             "you set `MANGOHUD=0`, turn on the Overlay switch to use the limit.")
 NWJS_NO_MANGOHUD = ("MangoHud can cause NW.js to freeze at startup.\n\n"
                     "Turn off the NW.js runtime to use MangoHud. NAGO keeps your "
                     "preference.")

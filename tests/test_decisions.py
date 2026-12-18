@@ -11,7 +11,8 @@ class DisplayTests(unittest.TestCase):
     def test_temporary_constraints_leave_saved_choices_intact(self):
         for kind, hdr, gs, upscale, wayland in product(("proton", "gog"), *[(False, True)] * 4):
             with self.subTest(kind=kind, hdr=hdr, gs=gs, upscale=upscale, wayland=wayland):
-                prefs = game_settings.DisplayPreferences(wayland, hdr, gs, upscale, game_settings.FpsMode.MANGOHUD)
+                prefs = game_settings.DisplayPreferences(wayland, hdr, gs, upscale,
+                                                         game_settings.FpsLimiter.MANGOHUD, True)
                 state = prefs.resolve(kind, gamescope_installed=True, upscale_installed=True,
                                       system_wine=False)
                 self.assertEqual(state.hdr, hdr and not upscale)
@@ -21,23 +22,81 @@ class DisplayTests(unittest.TestCase):
                 self.assertEqual(prefs.saved_fields(kind), {
                     "use_wayland": int(wayland), "hdr_enabled": int(hdr),
                     "gamescope_enabled": int(gs), "upscale_enabled": int(upscale),
+                    "fps_limiter": 1, "fps_overlay": 1,
                     "mangohud_enabled": 1, "proton_fps": 0,
                 })
 
     def test_steam_keeps_monitor_hdr_separate_from_wrappers(self):
-        prefs = game_settings.DisplayPreferences(False, True, True, True, game_settings.FpsMode.MANGOHUD)
+        prefs = game_settings.DisplayPreferences(False, True, True, True,
+                                                 game_settings.FpsLimiter.PROTON, True)
         self.assertEqual(prefs.saved_fields("steam"), {
             "use_wayland": 0, "hdr_enabled": 1, "gamescope_enabled": 0,
-            "upscale_enabled": 0, "mangohud_enabled": 0, "proton_fps": 0,
+            "upscale_enabled": 0, "fps_limiter": 0, "fps_overlay": 0,
+            "mangohud_enabled": 0, "proton_fps": 0,
         })
 
     def test_missing_tools_do_not_block_hdr(self):
-        prefs = game_settings.DisplayPreferences(False, True, True, True, game_settings.FpsMode.OFF)
+        prefs = game_settings.DisplayPreferences(False, True, True, True,
+                                                 game_settings.FpsLimiter.OFF, False)
         state = prefs.resolve("proton", gamescope_installed=False, upscale_installed=False,
                               system_wine=False)
         self.assertTrue(state.hdr)
         self.assertTrue(state.requires_wayland)
         self.assertFalse(state.gamescope_enabled)
+
+
+class FpsSplitTests(unittest.TestCase):
+    """Old single Overlay control (Off / MangoHud / Proton) -> Frame limiter + Overlay."""
+
+    HUD = "DXVK_HUD=fps,frametimes,scale=1.2,opacity=0.8"
+
+    def legacy(self, installed=True, global_env=(), **game):
+        game.setdefault("game_type", "proton")
+        return game_settings.legacy_fps_settings(game, mangohud_installed=installed,
+                                                 global_env=global_env)
+
+    def test_off_and_mangohud(self):
+        L = game_settings.FpsLimiter
+        self.assertEqual(self.legacy(), (L.OFF, False, ""))
+        self.assertEqual(self.legacy(fps_limit=60), (L.MANGOHUD, False, ""))
+        self.assertEqual(self.legacy(mangohud_enabled=1), (L.MANGOHUD, True, ""))
+        self.assertEqual(self.legacy(game_type="steam", mangohud_enabled=1, fps_limit=60),
+                         (L.OFF, False, ""))
+        # proton_fps only ever meant something on a Proton runner.
+        self.assertEqual(self.legacy(game_type="native", proton_fps=1, fps_limit=60),
+                         (L.MANGOHUD, False, ""))
+
+    def test_proton_default_hud_becomes_mangohud_overlay(self):
+        L = game_settings.FpsLimiter
+        r = self.legacy(proton_fps=1, dxvk_hud_auto=1, env_vars=self.HUD + " FOO=1")
+        self.assertEqual(r, (L.PROTON, True, "FOO=1"))
+        # Rows older than the token showed the default HUD at launch.
+        self.assertEqual(self.legacy(proton_fps=1, env_vars="FOO=1"), (L.PROTON, True, "FOO=1"))
+
+    def test_proton_without_mangohud_keeps_the_dxvk_hud(self):
+        L = game_settings.FpsLimiter
+        r = self.legacy(installed=False, proton_fps=1, dxvk_hud_auto=1, env_vars=self.HUD)
+        self.assertEqual(r, (L.PROTON, False, self.HUD))
+        # The launch-time default gets written so it survives too.
+        r = self.legacy(installed=False, proton_fps=1, env_vars="FOO=1")
+        self.assertEqual(r, (L.PROTON, False, self.HUD + " FOO=1"))
+
+    def test_proton_hud_you_set_or_removed_is_left_alone(self):
+        L = game_settings.FpsLimiter
+        for game, env in ((dict(dxvk_hud_auto=0), "FOO=1"),
+                          (dict(), "DXVK_HUD=fps FOO=1"),
+                          (dict(dxvk_hud_auto=1), "FOO=1 " + self.HUD)):
+            with self.subTest(game=game, env=env):
+                self.assertEqual(self.legacy(proton_fps=1, env_vars=env, **game),
+                                 (L.PROTON, False, env))
+        r = self.legacy(proton_fps=1, env_vars="FOO=1", global_env={"DXVK_HUD": "fps"})
+        self.assertEqual(r, (L.PROTON, False, "FOO=1"))
+
+    def test_saved_rows_read_the_new_columns(self):
+        L = game_settings.FpsLimiter
+        self.assertEqual(game_settings.fps_choice({"fps_limiter": 2, "fps_overlay": 1,
+                                                   "mangohud_enabled": 0}), (L.PROTON, True))
+        self.assertEqual(game_settings.fps_choice({"fps_limiter": 9}), (L.OFF, False))
 
 
 class SteamOptionsTests(unittest.TestCase):

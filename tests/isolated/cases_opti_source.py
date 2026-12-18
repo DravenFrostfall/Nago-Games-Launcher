@@ -96,7 +96,7 @@ class EditDialogTests(cases_dialog.DialogCase):
     def test_selector_lines_up_with_the_fps_selector(self):
         def check(d):
             self.show_display(d)
-            fps, opti = d._fps_mode, d._opti_mode
+            fps, opti = d._fps_limiter, d._opti_mode
             for i in range(3):
                 a, b = fps.button(i), opti.button(i)
                 pa, pb = a.mapTo(d, a.rect().topLeft()), b.mapTo(d, b.rect().topLeft())

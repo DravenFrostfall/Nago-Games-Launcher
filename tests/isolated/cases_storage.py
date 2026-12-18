@@ -28,6 +28,9 @@ class StorageTests(ProfileCase):
             self.assertEqual(rows, [(1, "A=B", 1, 0, 0, 0, 42, 1, ""),
                                     (2, "A=C", 1, 1, 1, 1, 15, 1, "")])
             self.assertEqual(con.execute("SELECT SUM(proton_fps) FROM games").fetchone()[0], 0)
+            # Old Overlay=MangoHud becomes MangoHud limiter + overlay; Steam gets neither.
+            self.assertEqual(con.execute("SELECT fps_limiter, fps_overlay FROM games "
+                                         "ORDER BY id").fetchall(), [(0, 0), (1, 1)])
             self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_history_restores_categories_and_backup_identity_without_overriding_args(self):

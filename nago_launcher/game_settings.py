@@ -5,17 +5,71 @@ from enum import IntEnum
 import re
 
 
-class FpsMode(IntEnum):
+class FpsLimiter(IntEnum):
+    """Who caps the frame rate. The Overlay switch (MangoHud's HUD) is separate."""
     OFF = 0
     MANGOHUD = 1
     PROTON = 2
 
-    @classmethod
-    def from_game(cls, game):
-        # Older entries could have both switches on. Proton owned the cap.
-        if game.get("proton_fps") and game.get("game_type") in ("proton", "gog"):
-            return cls.PROTON
-        return cls.MANGOHUD if game.get("mangohud_enabled") else cls.OFF
+
+_WINDOWS = ("proton", "gog")
+
+
+def legacy_fps_settings(game, *, mangohud_installed: bool, global_env=()) -> tuple:
+    """(limiter, overlay, env_vars) for a row saved before the limiter/overlay split.
+
+    The old single Overlay control was Off / MangoHud / Proton:
+      MangoHud          -> MangoHud limiter, overlay on
+      Off with a cap    -> MangoHud limiter, overlay off (MangoHud ran hidden)
+      Proton            -> Proton limiter. Its HUD was DXVK's: NAGO's default
+                           token at the front of env_vars (dxvk_hud_auto=1),
+                           or added at launch for rows older than that (NULL).
+                           Where that default HUD showed, MangoHud's overlay
+                           takes over and NAGO's token is removed. Without
+                           MangoHud the token stays (and NULL rows get it
+                           written), so the HUD you had doesn't disappear. A
+                           DXVK_HUD you typed, set globally, or deleted
+                           (dxvk_hud_auto=0) is left exactly as it was.
+    """
+    from .launch_options import DEFAULT_DXVK_HUD, parse_env_vars
+    kind = game.get("game_type")
+    env = (game.get("env_vars") or "").strip()
+    if kind == "steam":
+        return FpsLimiter.OFF, False, env
+    if game.get("proton_fps") and kind in _WINDOWS:
+        token = "DXVK_HUD=" + DEFAULT_DXVK_HUD
+        auto = game.get("dxvk_hud_auto")
+        typed = "DXVK_HUD" in parse_env_vars(env) or "DXVK_HUD" in global_env
+        # NAGO only ever wrote its token first; anywhere else it's yours.
+        at_front = env.split(maxsplit=1)[:1] == [token]
+        default_hud = (auto == 1 and at_front) or (auto is None and not typed)
+        overlay = default_hud and mangohud_installed
+        if overlay and at_front and auto == 1:
+            env = env[len(token):].lstrip()
+        elif default_hud and not mangohud_installed and auto is None:
+            env = (token + " " + env).rstrip()
+        return FpsLimiter.PROTON, overlay, env
+    if game.get("mangohud_enabled"):
+        return FpsLimiter.MANGOHUD, True, env
+    if int(game.get("fps_limit") or 0) > 0:
+        return FpsLimiter.MANGOHUD, False, env
+    return FpsLimiter.OFF, False, env
+
+
+def fps_choice(game) -> tuple:
+    """(limiter, overlay) as saved. A row the startup migration hasn't
+    converted yet (fps_limiter NULL) reads its old columns."""
+    value = game.get("fps_limiter")
+    if value is None:
+        import shutil
+        limiter, overlay, _env = legacy_fps_settings(
+            game, mangohud_installed=bool(shutil.which("mangohud")))
+        return limiter, overlay
+    try:
+        limiter = FpsLimiter(int(value))
+    except (TypeError, ValueError):
+        limiter = FpsLimiter.OFF
+    return limiter, bool(game.get("fps_overlay"))
 
 
 @dataclass(frozen=True)
@@ -39,15 +93,17 @@ class DisplayPreferences:
     hdr: bool
     gamescope: bool
     upscale: bool
-    fps_mode: FpsMode
+    fps_limiter: FpsLimiter
+    overlay: bool
 
     @classmethod
     def from_game(cls, game: dict):
+        limiter, overlay = fps_choice(game)
         return cls(wayland=bool(game.get("use_wayland")),
                    hdr=bool(game.get("hdr_enabled")),
                    gamescope=bool(game.get("gamescope_enabled")),
                    upscale=bool(game.get("upscale_enabled")),
-                   fps_mode=FpsMode.from_game(game))
+                   fps_limiter=limiter, overlay=overlay)
 
     def resolve(self, kind: str, *, gamescope_installed: bool, upscale_installed: bool,
                 system_wine: bool) -> DisplayState:
@@ -76,8 +132,13 @@ class DisplayPreferences:
             "hdr_enabled": int(self.hdr),
             "gamescope_enabled": int(direct and self.gamescope),
             "upscale_enabled": int(direct and self.upscale),
-            "mangohud_enabled": int(direct and self.fps_mode == FpsMode.MANGOHUD),
-            "proton_fps": int(kind in ("proton", "gog") and self.fps_mode == FpsMode.PROTON),
+            # A Proton choice is kept on other runners (launch falls back to
+            # MangoHud's cap there), so switching type back doesn't lose it.
+            "fps_limiter": int(self.fps_limiter) if direct else 0,
+            "fps_overlay": int(direct and self.overlay),
+            # Old columns, kept in step so an older build reads something close.
+            "mangohud_enabled": int(direct and self.overlay),
+            "proton_fps": int(kind in _WINDOWS and self.fps_limiter == FpsLimiter.PROTON),
         }
 
 

@@ -42,7 +42,7 @@ Committed with tests.
   build folder or the `proton` script itself: the Proton picker stores the
   script's path, and the first version only took folders, so the warning
   never showed.
-- `NAGOChoiceBar.match()` links the Overlay and OptiScaler selectors segment
+- `NAGOChoiceBar.match()` links the Frame limiter and OptiScaler selectors segment
   for segment. Not equal thirds: in the 644 px dialog those clip "MangoHud".
   `cases_opti_source` checks the pixels at both test scales.
 - `launch_build._upscaler_env` hides the game's own MangoHud while the
@@ -62,6 +62,19 @@ Committed with tests.
   version sniffing. A maxFrameRate already in your DXVK_CONFIG wins. DXVK
   reads DXVK_CONFIG after dxvk.conf, so it beats a cap in a game's dxvk.conf.
   Proton mode does nothing for Vulkan/OpenGL games, and DX12 gets no HUD.
+- Frame limiter (Off / MangoHud / Proton: fps_limiter) and the Overlay
+  switch (MangoHud's HUD: fps_overlay) are separate. Only one limiter ever
+  runs: with Proton capping, MangoHud loads uncapped (a MangoHud.conf
+  fps_limit list starts at 0). A MANGOHUD_CONFIG fps_limit you typed skips
+  the Proton cap while the overlay is on. NAGO no longer writes DXVK_HUD;
+  type it yourself. Rows saved before the split have fps_limiter NULL and
+  are converted at startup by db._migrate_fps_split using
+  game_settings.legacy_fps_settings (NAGO's front-of-field DXVK_HUD token
+  is removed only where MangoHud takes over; without MangoHud it is kept).
+  The Overlay switch sits on the Frame limiter caption line because a fourth
+  switch in the HDR row cut every label short; that made the dialog 856 tall
+  (850 measured minimum). Undecided: the owner may drop "Off" (No FPS cap
+  already means off); see the session notes before changing it.
 - Removal safety: links ABOVE a folder are fine (~/Games on another drive),
   the folder itself being a link is not. Ownership checks compare resolved
   paths. A '<slug>@<id>' name marks an entry's prefix only when the entry
@@ -88,6 +101,6 @@ Committed with tests.
 
 ## Next up
 - Phase 4: virtualized grid prototype ([MASTER_PLAN.md](MASTER_PLAN.md)).
-- Steam launch options: no Off/MangoHud/Proton FPS selector, and no
+- Steam launch options: no Frame limiter selector (MangoHud only), and no
   OptiScaler source choice. Add only if needed.
 - Ideas in [TODO.md](TODO.md): Companions, X11 no-compositor fallback.

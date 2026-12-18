@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
 from ..config import get_setting
 from ..common import UTIL_NOUN
 from .. import editor_data
-from ..game_settings import FpsMode
+from ..game_settings import FpsLimiter
 from ..db import db_get_categories, db_get_game_categories
 from ..gog import SYSTEM_WINE_SENTINEL
 from ..theme import _t
@@ -341,7 +341,7 @@ class EditGameLayout:
 
         # ── Live status lines in the nav ────────────────────────────────────
         _watch_toggles = [getattr(self, n, None) for n in (
-            "_hdr_cb", "_gamescope_cb", "_use_wined3d_cb", "_fsr4_cb",
+            "_hdr_cb", "_gamescope_cb", "_overlay_cb", "_use_wined3d_cb", "_fsr4_cb",
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
             "_st_legacy_dx", "_legacy_dx_cb", "_st_opti_sw",
@@ -607,6 +607,7 @@ class EditGameLayout:
             else:
                 self._hdr_cb.setSwitch("")
                 self._gamescope_cb.setSwitch("")
+                self._overlay_cb.setSwitch("")
                 if is_pg:
                     self._fsr4_cb.setSwitch("", label="FSR4 upgrade")
                 self._fps_limit_combo.setItemText(0, "No FPS cap")
@@ -622,21 +623,30 @@ class EditGameLayout:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
                 v.addWidget(section_divider())
-                # Captions: "Off" means no overlay, not no cap. A 90 FPS cap
-                # with Off still runs MangoHud hidden to enforce it.
+                # Frame limiter picks who caps; the Overlay switch on its
+                # caption line is only the HUD (MangoHud, whichever limiter).
+                # MangoHud limiter with the overlay off still runs MangoHud
+                # hidden to enforce the cap. The switch sits on the caption
+                # line because a fourth switch in the row above cut every
+                # label short at the dialog's width.
                 _fps_row = QWidget()
                 _fh = QHBoxLayout(_fps_row)
                 _fh.setContentsMargins(0, 0, 0, 0)
                 _fh.setSpacing(12)
                 _top = Qt.AlignmentFlag.AlignTop
-                _fh.addWidget(self._v2_field("Overlay", self._fps_mode), 1, _top)
+                _fh.addWidget(self._v2_field("Frame limiter", self._fps_limiter,
+                                             right=self._overlay_cb), 1, _top)
+                # An empty spacer as tall as the switch keeps the "Limit"
+                # caption, and the dropdown under it, level with the left.
+                _cap_pad = QWidget()
+                _cap_pad.setFixedSize(0, self._overlay_cb.sizeHint().height())
                 # Same height as the selector, so captions and bottoms line up.
                 self._fps_limit_combo.setFixedWidth(self._V2_COMBO_W)
-                self._fps_limit_combo.setFixedHeight(self._fps_mode.sizeHint().height())
-                _fh.addWidget(self._v2_field("Frame limit", self._fps_limit_combo), 0, _top)
+                self._fps_limit_combo.setFixedHeight(self._fps_limiter.sizeHint().height())
+                _fh.addWidget(self._v2_field("Limit", self._fps_limit_combo, right=_cap_pad), 0, _top)
                 v.addWidget(_fps_row)
             # Steam only: there the line splits Gamescope from Upscaling. On
-            # the other entries Overlay and OptiScaler read as one block of
+            # the other entries Frame limiter and OptiScaler read as one block of
             # selectors stacked to line up, and a line between them broke it.
             if is_steam:
                 v.addWidget(section_divider())
@@ -684,7 +694,7 @@ class EditGameLayout:
                     _oh.setSpacing(12)
                     _omid = Qt.AlignmentFlag.AlignVCenter
                     _oh.addWidget(self._opti_mode, 1, _omid)
-                    NAGOChoiceBar.match(self._fps_mode, self._opti_mode)
+                    NAGOChoiceBar.match(self._fps_limiter, self._opti_mode)
                     # The Proton tab's build decides whether Proton's
                     # OptiScaler can load: recheck the warning on a change.
                     self.proton_selector.combo.currentIndexChanged.connect(
@@ -1055,12 +1065,14 @@ class EditGameLayout:
                 if on("_gamescope_cb"):
                     parts.append("Gamescope")
                 _fps = self._fps_limit_combo.currentData() or 0
-                if self._fps_mode.current() == FpsMode.MANGOHUD:
-                    parts.append(f"{_fps} FPS" if _fps else "MangoHud")
-                elif self._fps_mode.button(FpsMode.PROTON).isEnabled() and self._fps_mode.current() == FpsMode.PROTON:
+                _lim = self._fps_limiter.current()
+                if (_lim == FpsLimiter.PROTON
+                        and self._fps_limiter.button(FpsLimiter.PROTON).isEnabled()):
                     parts.append(f"Proton · {_fps} FPS" if _fps else "Proton · No cap")
                 elif _fps and self._fps_limit_combo.isEnabled():
                     parts.append(f"{_fps} FPS")
+                if on("_overlay_cb") and self._overlay_cb.isEnabled():
+                    parts.append("MangoHud")
                 if on("_fsr4_cb") and kind in ("proton", "gog"):
                     parts.append("FSR4")
                 if getattr(self, "_opti_mode", None) is not None and self._opti_on() \

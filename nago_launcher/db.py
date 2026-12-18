@@ -69,6 +69,8 @@ def init_db():
             fps_limit       INTEGER DEFAULT 0,
             proton_fps      INTEGER DEFAULT 0,
             dxvk_hud_auto   INTEGER,
+            fps_limiter     INTEGER DEFAULT 0,
+            fps_overlay     INTEGER DEFAULT 0,
             rating REAL DEFAULT 0,
             store_url TEXT DEFAULT '',
             is_tool INTEGER DEFAULT 0,
@@ -125,6 +127,10 @@ def init_db():
         ("fps_limit",        "INTEGER DEFAULT 0"),
         ("proton_fps",       "INTEGER DEFAULT 0"),
         ("dxvk_hud_auto",    "INTEGER"),
+        # No DEFAULT on purpose: rows from before the limiter/overlay split
+        # stay NULL so _migrate_fps_split below can convert their old columns.
+        ("fps_limiter",      "INTEGER"),
+        ("fps_overlay",      "INTEGER"),
         ("rating",           "REAL DEFAULT 0"),
         ("store_url",        "TEXT DEFAULT ''"),
         ("is_tool",          "INTEGER DEFAULT 0"),
@@ -350,6 +356,7 @@ def init_db():
         WHERE game_type = 'steam'
           AND (gamescope_enabled = 1 OR upscale_enabled = 1 OR mangohud_enabled = 1)
     """)
+    _migrate_fps_split(con)
 
     # Migrate game_categories to add sort_pos if missing
     cur = con.execute("PRAGMA table_info(game_categories)")
@@ -454,6 +461,38 @@ def init_db():
     _move_old_folders()
 
     # Playtime archive — survives game deletion, keyed by exe filename + game type
+def _migrate_fps_split(con):
+    """Convert rows saved with the old single Overlay control (Off / MangoHud
+    / Proton) into Frame limiter + Overlay switch. Runs on every start but
+    only touches rows whose fps_limiter is still NULL. See
+    game_settings.legacy_fps_settings for the mapping."""
+    import shutil
+    from .config import get_setting
+    from .game_settings import legacy_fps_settings
+    from .prefix import parse_env_lines
+    rows = con.execute(
+        "SELECT id, game_type, proton_fps, mangohud_enabled, fps_limit, env_vars, "
+        "dxvk_hud_auto FROM games WHERE fps_limiter IS NULL").fetchall()
+    if not rows:
+        return
+    mangohud = bool(shutil.which("mangohud"))
+    try:
+        global_env = parse_env_lines(get_setting("global_env") or "")
+    except Exception:
+        global_env = {}
+    for r in rows:
+        game = dict(zip(("id", "game_type", "proton_fps", "mangohud_enabled",
+                         "fps_limit", "env_vars", "dxvk_hud_auto"), r))
+        limiter, overlay, env = legacy_fps_settings(
+            game, mangohud_installed=mangohud, global_env=global_env)
+        con.execute("UPDATE games SET fps_limiter=?, fps_overlay=?, env_vars=? WHERE id=?",
+                    (int(limiter), int(overlay),
+                     env if env != (game["env_vars"] or "").strip() else game["env_vars"],
+                     game["id"]))
+    _NAGOLog.session(f"Frame limiter: converted {len(rows)} entr"
+                  f"{'y' if len(rows) == 1 else 'ies'} from the old Overlay setting")
+
+
 def _move_old_folders():
     """One-time moves from older layouts. History's kept icons went to
     ~/…/nago-launcher/history_icons, now covers/history with the other art
@@ -531,7 +570,7 @@ _GAME_DEFAULTS = {
     "upscale_model": "fast", "upscale_crop": "", "hdr_enabled": 0,
     "hdr_monitor": "", "gog_id": "", "fsr4_upgrade": "", "optiscaler_dll": "",
     "fsr4_indicator": 0, "mangohud_enabled": 0, "fps_limit": 0, "proton_fps": 0,
-    "dxvk_hud_auto": None, "rating": 0,
+    "dxvk_hud_auto": None, "fps_limiter": 0, "fps_overlay": 0, "rating": 0,
     "store_url": "", "install_dir": "", "is_tool": 0, "tool_dpi": 0,
     "use_comet": 0, "steam_opts": "", "use_nwjs": 0,
 }

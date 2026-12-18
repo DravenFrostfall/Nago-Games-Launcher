@@ -16,7 +16,6 @@ from ..saves import _find_install_dir
 from ..proton import _resolve_game_folder
 from ..stores import scan_install_dir_for_store
 from .. import game_settings
-from .environment import has_auto_hud
 
 
 @dataclass(frozen=True)
@@ -234,7 +233,6 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "launch_args":         dialog.launch_args_input.text().strip(),
         "tool_dpi":            0,   # retired: the global scaling rule replaced it
         "env_vars":            _raw_env,
-        "dxvk_hud_auto":       int(has_auto_hud(dialog, _raw_env)),
         "vn_jp_locale":        _vn_jp_locale,
         "use_wined3d":         _use_wined3d,
         "use_wow64":           _use_wow64,
