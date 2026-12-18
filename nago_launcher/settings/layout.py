@@ -308,12 +308,6 @@ class SettingsLayout:
              self._patcher_ver_pill, self._patcher_install_btn, tip=tips.PATCHER_TOOL)
         tile(3, 1, "stack", "Ultimate ASI Loader", "Loads OptiScaler.asi in ASI mode",
              self._asi_ver_pill, self._asi_install_btn, tip=tips.ASI_TOOL)
-        comet = tile(4, 0, "shooting-star", "GOG comet", "GOG achievements, friends, lobbies",
-                     self._comet_ver_pill, self._comet_install_btn, wide=True)
-        self._gog_block = QWidget()
-        _gbv = QVBoxLayout(self._gog_block)
-        _gbv.setContentsMargins(0, 0, 0, 0)
-        _gbv.setSpacing(6)
         # Route activation through the existing OAuth and clipboard flow.
         self._gog_login_link = QLabel()
         self._gog_login_link.setTextInteractionFlags(
@@ -321,7 +315,12 @@ class SettingsLayout:
             Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
         self._gog_login_link.setToolTip(tips.GOG_OPEN)
         self._gog_login_link.linkActivated.connect(self._on_gog_open_login)
-        _gbv.addWidget(self._gog_login_link, 0, Qt.AlignmentFlag.AlignLeft)
+        comet = tile(4, 0, "shooting-star", "GOG comet", "GOG achievements, friends, lobbies",
+                     self._comet_ver_pill, self._gog_login_link, self._comet_install_btn, wide=True)
+        self._gog_block = QWidget()
+        _gbv = QVBoxLayout(self._gog_block)
+        _gbv.setContentsMargins(0, 0, 0, 0)
+        _gbv.setSpacing(6)
         self._gog_submit_btn.setText("Sign in")
         self._gog_submit_btn.setIcon(QIcon())
         self._gog_logout_btn.setText("  Sign out")

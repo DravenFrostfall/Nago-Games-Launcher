@@ -244,6 +244,12 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         page._sync_gog_block(True)
         self.app.processEvents()
         field = page._gog_code_input
+        action = page._comet_install_btn
+        self.assertIs(link.parentWidget(), action.parentWidget())
+        self.assertLess(page._comet_ver_pill.geometry().right(), link.x())
+        self.assertLess(link.geometry().right(), action.x())
+        self.assertLessEqual(abs(link.geometry().center().y() - action.geometry().center().y()), 1)
+        self.assertGreater(field.width(), page._gog_signin_row.width() * 0.7)
         self.assertLess(link.mapTo(page, link.rect().bottomLeft()).y(),
                         field.mapTo(page, field.rect().topLeft()).y())
         QTest.mouseClick(link, Qt.MouseButton.LeftButton)
@@ -256,6 +262,13 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.replace(gog, "get_comet_version", return_value="1.0")
         login = self.replace(gog, "gog_is_logged_in", return_value=True)
         page = settings_page.SettingsPage(profile.load_config())
+        page._v2_go("tools")
+        page.resize(580, 700)
+        page.show()
+        self.addCleanup(page.close)
+        self.app.processEvents()
+        action = page._comet_install_btn
+        position = action.mapTo(page, action.rect().topLeft())
         self.assertTrue(page._gog_signin_row.isHidden())
         self.assertTrue(page._gog_login_link.isHidden())
         self.assertFalse(page._gog_logout_btn.isHidden())
@@ -263,6 +276,9 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.assertEqual(page._comet_install_btn.text().strip(), "Check")
         login.return_value = False
         page._refresh_gog_login_state()
+        self.app.processEvents()
+        self.assertTrue(page._gog_login_link.isVisible())
+        self.assertEqual(action.mapTo(page, action.rect().topLeft()), position)
         self.assertFalse(page._gog_signin_row.isHidden())
         self.assertTrue(page._gog_logout_btn.isHidden())
         page._gog_status("Error", "Full message")

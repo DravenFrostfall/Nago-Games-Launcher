@@ -10,8 +10,9 @@ Keep unresolved checks from both tools until verified.
 Settings → Tools uses two columns with full-width OptiScaler and GOG comet
 tiles and no section headers. Keep action widths fixed. Update uses the
 active accent. Long status messages are available on hover.
-The GOG link above the URL field opens the browser and arms clipboard
-detection for two minutes. Keep Player name separate from login. NAGO
+The GOG comet header shows the sign-in link only while signed out. It
+opens the browser and arms clipboard detection for two minutes.
+Keep Player name separate from login. NAGO
 skips comet when the saved name is blank.
 
 Option C is shared by all NAGOChoiceBar selectors, including Settings theme.
