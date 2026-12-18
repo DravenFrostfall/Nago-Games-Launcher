@@ -57,6 +57,11 @@ Committed with tests.
 - Proton FPS limiter: a DXVK_FRAME_RATE / VKD3D_FRAME_RATE you typed (entry
   or global env) beats the Frame limit dropdown, like MANGOHUD=0 does.
   Unlimited sets neither: =0 would lift DXVK's own per-game caps.
+  DXVK 3.0 removed DXVK_FRAME_RATE, so the cap also goes into DXVK_CONFIG
+  (dxgi./d3d9.maxFrameRate, read since 2.3). Both are set on purpose: no
+  version sniffing. A maxFrameRate already in your DXVK_CONFIG wins. DXVK
+  reads DXVK_CONFIG after dxvk.conf, so it beats a cap in a game's dxvk.conf.
+  Proton mode does nothing for Vulkan/OpenGL games, and DX12 gets no HUD.
 - Removal safety: links ABOVE a folder are fine (~/Games on another drive),
   the folder itself being a link is not. Ownership checks compare resolved
   paths. A '<slug>@<id>' name marks an entry's prefix only when the entry

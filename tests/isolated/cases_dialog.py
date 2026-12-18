@@ -91,6 +91,7 @@ class DialogTests(DialogCase):
                         if fps:
                             self.assertEqual(env["DXVK_FRAME_RATE"], str(fps))
                             self.assertEqual(env["VKD3D_FRAME_RATE"], str(fps))
+                            self.assertIn(f"dxgi.maxFrameRate = {fps}", env["DXVK_CONFIG"])
                         else:       # Unlimited: nothing set
                             self.assertNotIn("DXVK_FRAME_RATE", env)
                             self.assertNotIn("VKD3D_FRAME_RATE", env)
@@ -100,6 +101,7 @@ class DialogTests(DialogCase):
                     else:
                         self.assertNotIn("DXVK_FRAME_RATE", env)
                         self.assertNotIn("VKD3D_FRAME_RATE", env)
+                        self.assertNotIn("DXVK_CONFIG", env)
                         self.assertNotIn("DXVK_HUD", env)
                         self.assertEqual(plan.mh_on, bool(fps) or mode == FpsMode.MANGOHUD)
                         cfg = env.get("MANGOHUD_CONFIG", "")

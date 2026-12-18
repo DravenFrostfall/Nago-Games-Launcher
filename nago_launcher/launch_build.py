@@ -454,6 +454,28 @@ def apply_overlays(plan: LaunchPlan) -> None:
     _wrappers(plan)
 
 
+def _dxvk_config_cap(env: dict, rate: str) -> None:
+    """Pass DXVK's cap through DXVK_CONFIG as well as DXVK_FRAME_RATE.
+
+    DXVK 3.0 dropped DXVK_FRAME_RATE; the cap now lives only in its config
+    (dxgi.maxFrameRate for D3D10/11, d3d9.maxFrameRate for D3D8/9).
+    DXVK_CONFIG exists since 2.3 and DXVK_FRAME_RATE until 2.7, so setting
+    both covers every DXVK a Proton build ships, and an old build ignores
+    the one it doesn't know. NAGO can't tell which DXVK a build has without
+    guessing, so it doesn't try. A maxFrameRate already in your DXVK_CONFIG
+    wins; anything else in it is kept.
+    """
+    rate = rate.strip()
+    if not rate.isdigit() or int(rate) <= 0:
+        return
+    cfg = env.get("DXVK_CONFIG", "").strip().rstrip(";").strip()
+    if "maxframerate" in cfg.lower():
+        _NAGOLog.launch("Proton FPS     kept the maxFrameRate in your DXVK_CONFIG")
+        return
+    cap = f"dxgi.maxFrameRate = {rate}; d3d9.maxFrameRate = {rate}"
+    env["DXVK_CONFIG"] = f"{cfg}; {cap}" if cfg else cap
+
+
 def _apply_proton_limiter(plan: LaunchPlan, fps: int) -> bool:
     """Let the active DirectX translation layer enforce the selected limit."""
     game, env = plan.game, plan.env
@@ -471,6 +493,7 @@ def _apply_proton_limiter(plan: LaunchPlan, fps: int) -> bool:
     for k in ("DXVK_FRAME_RATE", "VKD3D_FRAME_RATE"):
         if fps and k not in typed:
             env[k] = str(fps)
+    _dxvk_config_cap(env, env.get("DXVK_FRAME_RATE", ""))
     _NAGOLog.launch(f"Proton FPS     DXVK / VKD3D-Proton: {fps or 'unlimited'}")
     # In Proton mode even an inherited MANGOHUD=1 would draw a second HUD.
     if env.get("MANGOHUD") == "1":

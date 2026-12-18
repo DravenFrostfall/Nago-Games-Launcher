@@ -556,9 +556,9 @@ MANGOHUD_MISSING = ("Install MangoHud with your distribution’s package manager
 PROTON_FPS = ("Use DXVK or VKD3D-Proton to limit DirectX games. DXVK shows FPS and a "
               "frame-time graph. Edit or remove DXVK_HUD in Environment variables to customize it. "
               "DirectX 12 gets the limit without a counter.\n\n"
-              "A DXVK_FRAME_RATE or VKD3D_FRAME_RATE you type in Environment variables "
-              "wins over the limit picked here. For OpenGL or Vulkan games, choose "
-              "MangoHud instead.")
+              "A DXVK_FRAME_RATE, VKD3D_FRAME_RATE or DXVK_CONFIG maxFrameRate you type "
+              "in Environment variables wins over the limit picked here. For OpenGL or "
+              "Vulkan games, choose MangoHud instead.")
 PROTON_FPS_UNAVAILABLE = ("Requires Proton with DXVK or VKD3D-Proton. With System Wine or "
                           "WineD3D, MangoHud applies the limit in the background if available.")
 PROTON_FPS_LIMIT = ("Set the DirectX frame limit for this game. No FPS cap disables the "

@@ -223,6 +223,25 @@ class LaunchTests(unittest.TestCase):
         p = self.plan(proton_fps=1, fps_limit=60, env_vars="VKD3D_FRAME_RATE=40")
         self.assertEqual(p.env["DXVK_FRAME_RATE"], "60")
         self.assertEqual(p.env["VKD3D_FRAME_RATE"], "40")
+        self.assertNotIn("DXVK_CONFIG", self.plan(proton_fps=1, fps_limit=0).env)
+
+    def test_proton_limiter_caps_dxvk_3_through_its_config(self):
+        # DXVK 3.0 dropped DXVK_FRAME_RATE; only its config caps now.
+        cap = "dxgi.maxFrameRate = {0}; d3d9.maxFrameRate = {0}"
+        p = self.plan(proton_fps=1, fps_limit=60)
+        self.assertEqual(p.env["DXVK_CONFIG"], cap.format(60))
+        # A typed DXVK_FRAME_RATE is your value: it reaches DXVK 3 too.
+        p = self.plan(proton_fps=1, fps_limit=60, env_vars="DXVK_FRAME_RATE=45")
+        self.assertEqual(p.env["DXVK_CONFIG"], cap.format(45))
+        # Your own DXVK_CONFIG keeps its other settings; its own cap wins.
+        p = self.plan(proton_fps=1, fps_limit=60,
+                      env_vars='DXVK_CONFIG="dxgi.syncInterval = 0;"')
+        self.assertEqual(p.env["DXVK_CONFIG"], "dxgi.syncInterval = 0; " + cap.format(60))
+        p = self.plan(proton_fps=1, fps_limit=60,
+                      env_vars='DXVK_CONFIG="dxgi.maxFrameRate = 30"')
+        self.assertEqual(p.env["DXVK_CONFIG"], "dxgi.maxFrameRate = 30")
+        # Not Proton mode: NAGO leaves DXVK_CONFIG alone.
+        self.assertNotIn("DXVK_CONFIG", self.plan(mangohud_enabled=1, fps_limit=60).env)
 
     def test_wined3d_keeps_mangohud_limiter(self):
         p = self.plan(use_wined3d=1, proton_fps=1, fps_limit=30)
