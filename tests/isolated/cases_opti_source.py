@@ -218,9 +218,46 @@ class EditDialogTests(cases_dialog.DialogCase):
                 d._opti_mode.button(d._OPTI_OFF).click()
         self.edit(check)
 
+    def test_configure_upscale_stages_model_and_crop_until_game_save(self):
+        from nago_launcher.game_editor.upscale import UpscaleDialog
+
+        def check(d):
+            self.show_display(d)
+            d._upscale_cb.setChecked(True)
+
+            def configure(dialog):
+                self.assertEqual(dialog.values(), ("fast", ""))
+                dialog.model.setCurrentIndex(dialog.model.findData("8x32"))
+                for i, field in enumerate(dialog.fields):
+                    field.setText(str(i + 1))
+                dialog.apply.click()
+                return dialog.result()
+
+            def reset(dialog):
+                self.assertEqual(dialog.values(), ("8x32", "1,2,3,4"))
+                dialog.reset.click()
+                self.assertEqual(dialog.values(), ("fast", ""))
+                dialog.cancel.click()
+                return dialog.result()
+
+            for action in (configure, reset):
+                with patch.object(UpscaleDialog, "exec", action):
+                    d._upscale_config_btn.click()
+                self.assertEqual((d._upscale_model, d._upscale_crop), ("8x32", "1,2,3,4"))
+                self.assertFalse(self.row()["upscale_crop"])
+
+        row = self.edit(check)
+        self.assertEqual((row["upscale_model"], row["upscale_crop"]), ("8x32", "1,2,3,4"))
+
+        def reopen(d):
+            self.assertEqual((d._upscale_model, d._upscale_crop), ("8x32", "1,2,3,4"))
+            d._upscale_cb.setChecked(False)
+        row = self.edit(reopen)
+        self.assertEqual((row["upscale_model"], row["upscale_crop"]), ("8x32", "1,2,3,4"))
+
     def test_display_worst_case_needs_no_scrollbar(self):
         # The dialog's fixed height (EDIT_H) is sized for Display at its
-        # tallest: two-line OptiScaler warning, rt-upscaler open, scan line.
+        # tallest: two-line OptiScaler warning, rt-upscaler enabled, scan results.
         # Checked by the scrollbar itself: the content's minimumSizeHint
         # leaves out word-wrapped lines and once passed at 13 px too short.
         from PyQt6.QtWidgets import QScrollArea
@@ -248,11 +285,11 @@ class EditDialogTests(cases_dialog.DialogCase):
             self.assertIn("Game support", footer.text())
             pane = d._v2_pages["display"]
             self.assertIsInstance(pane, QScrollArea)
-            fields = [d._upscale_model_combo, *d._upscale_crop_edits]
+            configure = d._upscale_config_btn
             controls = [d._hdr_cb, d._gamescope_cb, d._fsr4_cb, d._overlay_cb,
                         d._fps_limiter, d._fps_limit_combo, d._opti_mode,
                         d._opti_dll_combo, d._opti_patcher_cb, d._opti_ini_edit_btn,
-                        d._opti_ini_reset_btn, d._upscale_cb, *fields, footer]
+                        d._opti_ini_reset_btn, d._upscale_cb, configure, footer]
 
             def positions():
                 for _ in range(3):
@@ -265,19 +302,18 @@ class EditDialogTests(cases_dialog.DialogCase):
 
             original = positions()
             self.assertFalse(d._opti_warn_lbl.isVisible())
-            self.assertTrue(all(not w.isEnabled() for w in fields))
+            self.assertFalse(configure.isEnabled())
             d._upscale_cb.setChecked(True)
             self.assertEqual(positions(), original)
-            self.assertTrue(all(w.isEnabled() for w in fields))
+            self.assertTrue(configure.isEnabled())
             support.return_value = False
             d._refresh_opti_dll_states()
             self.assertEqual(positions(), original)
             warning = d._opti_warn_lbl
             self.assertTrue(warning.isVisible())
             self.assertGreater(warning.height(), 22)
-            for w in fields:
-                bottom = w.mapTo(pane.widget(), w.rect().bottomLeft()).y()
-                self.assertLess(bottom, warning.y())
+            bottom = configure.mapTo(pane.widget(), configure.rect().bottomLeft()).y()
+            self.assertLess(bottom, warning.y())
             self.assertLess(warning.geometry().bottom(), footer.y())
             d._on_fsr_scan_done(d._fsr_scan_token, [
                 ("FSR 3.1 · FSR 4 upgrade on DX12", "good"),

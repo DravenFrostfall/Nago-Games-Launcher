@@ -248,8 +248,8 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "auto_backup":         1 if (hasattr(dialog, "_bk_auto_cb") and dialog._bk_auto_cb.isChecked()) else 0,
         "use_ludusavi":        (1 if dialog._bk_use_ludusavi_cb.isChecked() else 0) if hasattr(dialog, "_bk_use_ludusavi_cb") else 1,
         "pending_cover_path":  dialog._pending_cover_path,
-        "upscale_model":       (dialog._upscale_model_combo.currentData() if hasattr(dialog, "_upscale_model_combo") else "fast") or "fast",
-        "upscale_crop":        game_settings.crop_value(e.text() for e in dialog._upscale_crop_edits),
+        "upscale_model":       dialog._upscale_model,
+        "upscale_crop":        dialog._upscale_crop,
         "fps_limit":           (dialog._fps_limit_combo.currentData()
                                 if hasattr(dialog, "_fps_limit_combo") else 0) or 0,
         # Preserve card edits unless the user changed the rating here.

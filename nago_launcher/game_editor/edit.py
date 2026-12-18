@@ -22,7 +22,7 @@ from ..widgets_base import NAGOCheckBox, fit_whole_lines
 from ..prefix import game_bin_folders
 from ..tools import _per_game_shader_cache_on
 from ..optiscaler import optiscaler_route
-from ..proton import _COMBO_DETAIL_ROLE, _COMBO_SEP
+from ..proton import _COMBO_SEP
 from ..cards import StarRating
 from ..combos import _AdaptiveStack, NAGOComboBox
 from ..widgets import (
@@ -553,7 +553,9 @@ class EditGameLayout:
         if not is_tool:
             pg, v = section_page()
             if is_pg:
-                v.setSpacing(8)
+                v.setSpacing(13)
+                pg.setStyleSheet("QLabel#fieldHintSm { font-size: 14px; color: "
+                                 + _t("#b6b9c3", "#52525b") + "; }")
             if is_steam:
                 self._hdr_cb.setSwitch("")
                 self._hdr_tooltip_base = tips.HDR_STEAM
@@ -661,18 +663,10 @@ class EditGameLayout:
                 self._fps_limit_combo.setFixedHeight(self._fps_limiter.sizeHint().height())
                 _fh.addWidget(self._v2_field("Limit", self._fps_limit_combo), 0, _top)
                 v.addWidget(_fps_row)
-            # Steam only: there the line splits Gamescope from Upscaling. On
-            # the other entries Frame limiter and OptiScaler read as one block of
-            # selectors stacked to line up, and a line between them broke it.
-            if is_steam:
+            if is_pg or is_steam:
                 v.addWidget(section_divider())
-            else:
-                v.addSpacing(6)
-            _uh = QHBoxLayout()
-            _uh.setContentsMargins(0, 0, 0, 0)
-            _uh.addWidget(section_title("OptiScaler" if is_pg else "Upscaling"))
-            _uh.addStretch(1)
-            v.addLayout(_uh)
+            if not is_pg:
+                v.addWidget(section_title("Upscaling"))
             if is_steam:
                 self._st_fsr4_sw = NAGOCheckBox()
                 self._st_fsr4_sw.setSwitch("Swaps FSR 3.1 for FSR 4", label="FSR4 upgrade")
@@ -695,13 +689,6 @@ class EditGameLayout:
                 v.addWidget(_uo)
             else:
                 if is_pg:
-                    # OptiScaler section: Off / NAGO / Proton + its load
-                    # method on one row, OptiPatcher + the ini buttons on the
-                    # next. Built like the Frame limiter row above (selector
-                    # stretching, dropdown in the right-hand column), so the
-                    # outer edges and the dropdowns line up. No captions: the
-                    # section title says what it is. With OptiScaler off its
-                    # rows grey out instead of hiding, so the page doesn't jump.
                     self._opti_patcher_cb.setSwitch("OptiScaler plugin: DLSS inputs "
                                                     "without spoofing", label="OptiPatcher")
                     _orow = QWidget()
@@ -709,10 +696,10 @@ class EditGameLayout:
                     _oh.setContentsMargins(0, 0, 0, 0)
                     _oh.setSpacing(12)
                     _omid = Qt.AlignmentFlag.AlignVCenter
-                    _oh.addWidget(self._opti_mode, 1, _omid)
+                    _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
                     self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
                     self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
-                    _oh.addWidget(self._opti_dll_combo, 0, _omid)
+                    _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
                     v.addWidget(_orow)
                     _prow = QWidget()
                     _prh = QHBoxLayout(_prow)
@@ -728,88 +715,18 @@ class EditGameLayout:
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the
                 # upscaler can capture it. "X11 only" read as "not on Wayland".
                 self._upscale_cb.setSwitch("AI window upscaling via XWayland")
-                # Short model names — the long "fast — default, recommended"
-                # labels cannot fit beside a switch.
-                # Closed box: model + short hint; open list: two columns with
-                # the full hint. Hints only state what `upscale --help-all`
-                # says (order = quality, fast = default, none = scaler only).
-                # Saving still uses itemData (the model name).
-                _mhint = {"none": ("no AI", "no AI model, scaler only"),
-                          "veryfast": ("fastest", "fastest, lowest quality"),
-                          "fast": ("default", "default"),
-                          "8x32": ("best", "highest quality, slowest")}
-                for _i in range(self._upscale_model_combo.count()):
-                    _mv = self._upscale_model_combo.itemData(_i)
-                    _sh, _full = _mhint.get(_mv, ("", ""))
-                    self._upscale_model_combo.setItemText(
-                        _i, f"{_mv}{_COMBO_SEP}{_sh}" if _sh else _mv)
-                    if _full:
-                        self._upscale_model_combo.setItemData(_i, _full, _COMBO_DETAIL_ROLE)
-                self._upscale_model_combo.setMinimumContentsLength(0)
-                self._upscale_model_combo.setToolTip(
-                    tips.UPSCALE_MODEL)
-                # In-game upscaling (FSR4 / OptiScaler) vs window upscaling
-                # (rt-upscaler) — different kinds of tool, so a rule between.
                 if is_pg:
                     v.addWidget(section_divider())
-                # rt-upscaler block. Left column: the switch, and under it the
-                # model dropdown stretched to the switch's own width (switch +
-                # "AI window upscaling via XWayland"); the layout measures that at
-                # runtime, so it follows the real font. Right column: the crop
-                # boxes 2x2 in the dropdown column (_V2_COMBO_W), top/bottom on
-                # the switch's row, left/right on the dropdown's. Keep both
-                # columns in step when the model selector appears.
-                _W = self._V2_COMBO_W
-                _cw = (_W - 6) // 2
-                for _i, _e in enumerate(self._upscale_crop_edits):
-                    _e.setMinimumWidth(0)
-                    _e.setFixedSize(_cw if _i % 2 == 0 else _W - 6 - _cw, 34)
-
-                def _crop_pair(a, b, h):
-                    bx = QWidget()
-                    bx.setFixedSize(_W, h)
-                    hh = QHBoxLayout(bx)
-                    hh.setContentsMargins(0, 0, 0, 0)
-                    hh.setSpacing(6)
-                    hh.addWidget(a, 0, Qt.AlignmentFlag.AlignVCenter)
-                    hh.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
-                    return bx
-                _rtb = QWidget()
-                _rth = QHBoxLayout(_rtb)
-                _rth.setContentsMargins(0, 0, 0, 0)
-                _rth.setSpacing(12)
-                _lcol = QWidget()
-                _lv = QVBoxLayout(_lcol)
-                _lv.setContentsMargins(0, 0, 0, 0)
-                _lv.setSpacing(10 if is_pg else 18)
-                # Match the crop column width so the dropdown lines up with its fields.
-                _lv.addWidget(self._v2_solo(self._upscale_cb))
-                _lcol.setMinimumWidth(_W)
-                self._upscale_model_combo.setMinimumWidth(0)
-                self._upscale_model_combo.setMaximumWidth(16777215)
-                self._upscale_model_combo.setFixedHeight(34)
-                self._upscale_model_combo.setSizePolicy(
-                    QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-                _lv.addWidget(self._upscale_model_combo)
-                _lcol.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-                _rth.addWidget(_lcol, 0, Qt.AlignmentFlag.AlignTop)
-                _rth.addStretch(1)
-                _rcol = QWidget()
-                _rv = QVBoxLayout(_rcol)
-                _rv.setContentsMargins(0, 0, 0, 0)
-                _rv.setSpacing(_lv.spacing())
-                _rv.addWidget(_crop_pair(self._upscale_crop_edits[0],
-                                         self._upscale_crop_edits[1],
-                                         max(34, self._upscale_cb.sizeHint().height())))
-                _rv.addWidget(_crop_pair(self._upscale_crop_edits[2],
-                                         self._upscale_crop_edits[3], 34))
-                _rth.addWidget(_rcol, 0, Qt.AlignmentFlag.AlignTop)
-                v.addWidget(_rtb)
-                # Model and crop fields stay in place. Their existing toggle
-                # connections enable them only while rt-upscaler is on.
+                self._upscale_config_btn = QPushButton("Configure…")
+                self._upscale_config_btn.setObjectName("secondary")
+                self._upscale_config_btn.setEnabled(self._upscale_cb.isChecked())
+                self._upscale_config_btn.setToolTip("Choose the upscaling model and crop the window edges.")
+                self._upscale_config_btn.setStyleSheet(
+                    "QPushButton:disabled { color: " + _t("#9396a0", "#74747e") + "; }")
+                self._upscale_cb.toggled.connect(self._upscale_config_btn.setEnabled)
+                self._upscale_config_btn.clicked.connect(self._configure_upscale)
+                v.addWidget(self._v2_row(self._upscale_cb, self._upscale_config_btn))
                 if is_pg:
-                    # Warnings belong below the controls so wrapping never
-                    # pushes the upscaler switch away from the pointer.
                     v.addWidget(self._opti_warn_lbl)
             v.addStretch(1)
             if is_pg or is_steam:

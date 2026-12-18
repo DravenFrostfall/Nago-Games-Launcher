@@ -7,15 +7,15 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QIntValidator
 from PyQt6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSizePolicy, QWidget,
+    QHBoxLayout, QLabel, QMessageBox, QPushButton, QWidget,
 )
 
 from ..common import _human_size
 from ..logs import _NAGOLog
 from ..config import get_setting
-from ..gog import _parse_upscale_crop, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
+from .upscale import MODELS, UpscaleDialog
+from ..gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from ..theme import _t
 from ..icons import ph_icon
 from ..widgets_base import NAGOCheckBox, NAGOMessageBox
@@ -307,74 +307,19 @@ class GameGraphics:
         self._upscale_cb.setEnabled(self._upscale_installed)
         self._upscale_cb.setToolTip(tips.UPSCALE if self._upscale_installed else tips.UPSCALE_MISSING)
 
-        # Exactly `upscale --help-all` (linux-rt-upscaler 1.1.x): models are
-        # "ordered from lowest to highest quality", default fast; 'none' skips
-        # the SRCNN model and uses only the scaler. No other claims — the
-        # earlier "recommended" / "balanced" hints weren't from rt-upscaler.
-        _UPSCALE_MODELS = [
-            ("none",     "none — no AI model, scaler only"),
-            ("veryfast", "veryfast — fastest, lowest quality"),
-            ("faster",   "faster"),
-            ("fast",     "fast — default"),
-            ("3x12",     "3x12"),
-            ("4x12",     "4x12"),
-            ("4x16",     "4x16"),
-            ("4x24",     "4x24"),
-            ("4x32",     "4x32"),
-            ("8x32",     "8x32 — highest quality, slowest"),
-        ]
-        self._upscale_model_combo = NAGOComboBox()
-        self._upscale_model_combo.setObjectName("dlgCombo")
-        # The closed combo would otherwise demand the width of its longest item
-        # ("veryfast — fastest, lowest quality", 290px). NAGO's combo popup
-        # sizes itself from its contents independently of the closed control,
-        # so narrowing the box loses nothing — the full label is still readable
-        # when open, and the selected text elides only in the narrowest case.
-        self._upscale_model_combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._upscale_model_combo.setMinimumContentsLength(12)
-        for _mv, _ml in _UPSCALE_MODELS:
-            self._upscale_model_combo.addItem(_ml, userData=_mv)
-        _saved_model = (self.game.get("upscale_model", "fast") if self.game else "fast") or "fast"
-        for _i in range(self._upscale_model_combo.count()):
-            if self._upscale_model_combo.itemData(_i) == _saved_model:
-                self._upscale_model_combo.setCurrentIndex(_i)
-                break
-        self._upscale_model_combo.setEnabled(_upscale_enabled)
-
-        self._upscale_cb.toggled.connect(self._upscale_model_combo.setEnabled)
-
-        # Crop — for games that draw a Win32 menu bar (or a status bar) inside
-        # their window. Wine paints those into the same X window as the game,
-        # so the upscaler captures and scales them too; --crop-* cuts them off
-        # the captured frame. The upscaler maps mouse input through the crop
-        # (confirmed on Rance 9), so clicks stay aligned. Pixels are measured
-        # on the game window, per game, by trial; empty = 0.
-        _saved_crop = _parse_upscale_crop(self.game.get("upscale_crop", "") if self.game else "")
-        self._upscale_crop_edits = []
-        for _side, _val in zip(("top", "bottom", "left", "right"), _saved_crop):
-            _e = QLineEdit(str(_val) if _val else "")
-            _e.setObjectName("dlgInput")
-            _e.setPlaceholderText(_side)
-            _e.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            # dlgInput's 12px side padding would elide "bottom" in a quarter
-            # of the row, so these trim it to 4px. Padding is theme-neutral;
-            # the app stylesheet still supplies colours and border.
-            _e.setStyleSheet("padding-left: 4px; padding-right: 4px;")
-            _e.setMinimumWidth(60)
-            _e.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            _e.setValidator(QIntValidator(0, 9999, self))
-            _e.setToolTip(tips.upscale_crop(_side))
-            _e.setEnabled(_upscale_enabled)
-            self._upscale_cb.toggled.connect(_e.setEnabled)
-            self._upscale_crop_edits.append(_e)
-            _e.setParent(self._park)
+        model = self.game.get("upscale_model")
+        self._upscale_model = model if model in MODELS else "fast"
+        self._upscale_crop = self.game.get("upscale_crop") or ""
         self._upscale_cb.setParent(self._park)
-        self._upscale_model_combo.setParent(self._park)
 
         # Upscaling forces XWayland, so the Wayland toggle can't apply while it's on —
         # keep the UI honest by syncing the Wayland box whenever upscaling changes.
         self._upscale_cb.toggled.connect(self._on_upscale_toggled)
+
+    def _configure_upscale(self):
+        dialog = UpscaleDialog(self, self._upscale_model, self._upscale_crop)
+        if dialog.exec() == dialog.DialogCode.Accepted:
+            self._upscale_model, self._upscale_crop = dialog.values()
 
     # ── Shader cache row (Game tab) ──
     def _build_shader_cache_row(self) -> QWidget:
