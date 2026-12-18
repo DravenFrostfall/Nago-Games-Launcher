@@ -99,7 +99,7 @@ class EditDialogTests(cases_dialog.DialogCase):
         def check(d):
             # The real height: a shorter dialog shows a scrollbar, which takes
             # 14 px of the width this row needs. And the real font: Inter is
-            # wider than the test default, which hid "Overlay" being clipped.
+            # wider than the test default, which once hid the switch label being clipped.
             from nago_launcher import theme
             palette = self.app.palette()
             theme._apply_stylesheet(self.app, profile.load_config())
@@ -120,7 +120,7 @@ class EditDialogTests(cases_dialog.DialogCase):
             # Switch and bar share a vertical middle.
             y = lambda w: w.mapTo(d, w.rect().center()).y()
             self.assertLessEqual(abs(y(sw) - y(fps)), 1)
-            # "MangoHud" and "Overlay" both fit without clipping.
+            # "MangoHud" and "Show" both fit without clipping.
             for w in (fps.button(0), sw):
                 self.assertGreaterEqual(w.width(), w.sizeHint().width(), w)
             for x, y in ((d._fps_limit_combo, d._opti_dll_combo),):

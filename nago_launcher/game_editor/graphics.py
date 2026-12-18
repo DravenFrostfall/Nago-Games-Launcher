@@ -102,10 +102,9 @@ class GameGraphics:
         self._fps_limiter = NAGOChoiceBar(
             ("MangoHud", "Proton"), self._LIMITERS.index(self._display_prefs.fps_limiter))
         self._fps_limiter.changed.connect(self._select_fps_limiter)
-        # "Overlay" only fits beside the two-segment bar because the Display
-        # tab's dropdown column (edit.py _V2_COMBO_W) was narrowed for it;
-        # widen that column and this label clips to "Over…".
-        self._overlay_cb = NAGOCheckBox("Overlay")
+        # Labelled "Show": its field caption above says "Overlay" (edit.py),
+        # like every other control on that row has a title.
+        self._overlay_cb = NAGOCheckBox("Show")
         self._overlay_cb.setChecked(self._mangohud_installed and self._display_prefs.overlay)
         self._overlay_cb.toggled.connect(self._on_overlay_toggled)
         _FPS_LIMITS = [

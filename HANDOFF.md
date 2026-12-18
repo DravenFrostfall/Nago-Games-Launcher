@@ -73,10 +73,10 @@ Committed with tests.
   converted at startup by db._migrate_fps_split using
   game_settings.legacy_fps_settings (NAGO's front-of-field DXVK_HUD token
   is removed only where MangoHud takes over; without MangoHud it is kept).
-  Layout: Overlay switch then bar (switch first, owner's call) share a row
+  Layout: Overlay "Show" switch then bar (switch first, owner's call) share a row
   and together span OptiScaler's selector (outer edges and dropdown column line up, inner dividers don't).
-  "Overlay" only fits because the dropdown column (edit.py _V2_COMBO_W) was
-  narrowed to 196 px (pair buttons 94); widening it clips the label. Native entries hide the bar (MangoHud is the only limiter).
+  The switch is captioned "Overlay" and labelled "Show" so every control on
+  the row has a title. Dropdown column (edit.py _V2_COMBO_W) is 196 px. Native entries hide the bar (MangoHud is the only limiter).
   Dialog height stays 840.
 - Removal safety: links ABOVE a folder are fine (~/Games on another drive),
   the folder itself being a link is not. Ownership checks compare resolved

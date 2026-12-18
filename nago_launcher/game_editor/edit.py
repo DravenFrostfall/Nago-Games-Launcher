@@ -241,9 +241,8 @@ class EditGameLayout:
 
     # Width of every switch-row dropdown on the Display tab: the span of the
     # two OptiScaler ini buttons below them (2 x _V2_PAIR_BTN_W + 8 px gap),
-    # so dropdowns and button pairs share one right-hand column. 94, not a
-    # round 100: the narrower column is what leaves room for the "Overlay"
-    # switch beside the Frame limiter bar. Widen it and that label clips.
+    # so dropdowns and button pairs share one right-hand column. 94 leaves
+    # the Frame limiter row (Overlay switch + bar) room to spare.
     _V2_PAIR_BTN_W = 94
     _V2_COMBO_W = 2 * _V2_PAIR_BTN_W + 8
 
@@ -631,16 +630,15 @@ class EditGameLayout:
                 # enforce the cap. Switch first (owner's call), then the bar:
                 # together they span OptiScaler's selector below, so the outer
                 # edges and the dropdown column line up (the inner dividers
-                # don't). The switch gets its own blank-captioned field so
-                # "Frame limiter" sits over the bar it names.
+                # don't). The switch is captioned "Overlay" (labelled "Show")
+                # like the bar and the dropdown have their own titles.
                 _fps_row = QWidget()
                 _fh = QHBoxLayout(_fps_row)
                 _fh.setContentsMargins(0, 0, 0, 0)
-                # 12 like the page's other gaps. It's tight: at 840 tall (no
-                # scrollbar) the bar's minimum + switch leave about 4 px.
+                # 12 like the page's other gaps.
                 _fh.setSpacing(12)
                 _top = Qt.AlignmentFlag.AlignTop
-                # The bar gives way, not the switch: squeezed, "Overlay" clipped
+                # The bar gives way, not the switch: squeezed, the label clipped
                 # at 1.5x. Fixed follows the size hint once the theme's font
                 # applies (a minimum width taken here would be measured too early).
                 # Centred in a bar-high box, so it sits level with the bar's
@@ -652,7 +650,7 @@ class EditGameLayout:
                 _ovl = QHBoxLayout(_ov)
                 _ovl.setContentsMargins(0, 0, 0, 0)
                 _ovl.addWidget(self._overlay_cb, 0, Qt.AlignmentFlag.AlignVCenter)
-                _fh.addWidget(self._v2_field(" ", _ov), 0, _top)
+                _fh.addWidget(self._v2_field("Overlay", _ov), 0, _top)
                 # Native entries have only MangoHud, so the bar hides and the
                 # caption would name nothing; a blank one keeps the rows level.
                 _fh.addWidget(self._v2_field("Frame limiter" if is_pg else " ",
