@@ -625,34 +625,38 @@ class EditGameLayout:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
                 v.addWidget(section_divider())
-                # Frame limiter picks who caps; the Overlay switch beside
-                # it is only the HUD (MangoHud, whichever limiter). MangoHud
+                # Frame limiter picks who caps; the Overlay switch before it
+                # is only the HUD (MangoHud, whichever limiter). MangoHud
                 # limiter with the overlay off still runs MangoHud hidden to
-                # enforce the cap. With no Off segment the bar is narrow
-                # enough for the switch to share its row: together they span
-                # OptiScaler's selector below, so the outer edges and the
-                # dropdown column still line up (the inner dividers don't).
+                # enforce the cap. Switch first (owner's call), then the bar:
+                # together they span OptiScaler's selector below, so the outer
+                # edges and the dropdown column line up (the inner dividers
+                # don't). The switch gets its own blank-captioned field so
+                # "Frame limiter" sits over the bar it names.
                 _fps_row = QWidget()
                 _fh = QHBoxLayout(_fps_row)
                 _fh.setContentsMargins(0, 0, 0, 0)
-                _fh.setSpacing(12)
-                _top = Qt.AlignmentFlag.AlignTop
-                _lim = QWidget()
-                _lh = QHBoxLayout(_lim)
-                _lh.setContentsMargins(0, 0, 0, 0)
                 # 12 like the page's other gaps. It's tight: at 840 tall (no
                 # scrollbar) the bar's minimum + switch leave about 4 px.
-                _lh.setSpacing(12)
-                _lh.addWidget(self._fps_limiter, 1)
+                _fh.setSpacing(12)
+                _top = Qt.AlignmentFlag.AlignTop
                 # The bar gives way, not the switch: squeezed, "Overlay" clipped
                 # at 1.5x. Fixed follows the size hint once the theme's font
                 # applies (a minimum width taken here would be measured too early).
+                # Centred in a bar-high box, so it sits level with the bar's
+                # middle (a checkbox stretched to that height paints ~3 px high).
                 self._overlay_cb.setSizePolicy(QSizePolicy.Policy.Fixed,
                                                QSizePolicy.Policy.Preferred)
-                _lh.addWidget(self._overlay_cb, 0, Qt.AlignmentFlag.AlignVCenter)
+                _ov = QWidget()
+                _ov.setFixedHeight(self._fps_limiter.sizeHint().height())
+                _ovl = QHBoxLayout(_ov)
+                _ovl.setContentsMargins(0, 0, 0, 0)
+                _ovl.addWidget(self._overlay_cb, 0, Qt.AlignmentFlag.AlignVCenter)
+                _fh.addWidget(self._v2_field(" ", _ov), 0, _top)
                 # Native entries have only MangoHud, so the bar hides and the
                 # caption would name nothing; a blank one keeps the rows level.
-                _fh.addWidget(self._v2_field("Frame limiter" if is_pg else " ", _lim), 1, _top)
+                _fh.addWidget(self._v2_field("Frame limiter" if is_pg else " ",
+                                             self._fps_limiter), 1, _top)
                 # Same height as the selector, so captions and bottoms line up.
                 self._fps_limit_combo.setFixedWidth(self._V2_COMBO_W)
                 self._fps_limit_combo.setFixedHeight(self._fps_limiter.sizeHint().height())

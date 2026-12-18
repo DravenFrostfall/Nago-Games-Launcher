@@ -94,7 +94,7 @@ class EditDialogTests(cases_dialog.DialogCase):
         self.app.processEvents()
 
     def test_selector_lines_up_with_the_fps_selector(self):
-        # Frame limiter (two segments) + Overlay switch span OptiScaler's
+        # Overlay switch + Frame limiter (two segments) span OptiScaler's
         # three-segment selector: outer edges and height match.
         def check(d):
             # The real height: a shorter dialog shows a scrollbar, which takes
@@ -112,8 +112,14 @@ class EditDialogTests(cases_dialog.DialogCase):
             self.app.processEvents()
             fps, sw, opti = d._fps_limiter, d._overlay_cb, d._opti_mode
             x = lambda w: w.mapTo(d, w.rect().topLeft()).x()
-            self.assertEqual((x(fps), fps.height()), (x(opti), opti.height()))
-            self.assertEqual(x(sw) + sw.width(), x(opti) + opti.width())
+            self.assertEqual(x(sw), x(opti))
+            self.assertEqual(fps.height(), opti.height())
+            self.assertEqual(x(fps) + fps.width(), x(opti) + opti.width())
+            # The switch comes first, then the bar.
+            self.assertLess(x(sw) + sw.width(), x(fps))
+            # Switch and bar share a vertical middle.
+            y = lambda w: w.mapTo(d, w.rect().center()).y()
+            self.assertLessEqual(abs(y(sw) - y(fps)), 1)
             # "MangoHud" and "Overlay" both fit without clipping.
             for w in (fps.button(0), sw):
                 self.assertGreaterEqual(w.width(), w.sizeHint().width(), w)
