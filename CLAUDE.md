@@ -1,5 +1,6 @@
-# Notes for Claude
+# NAGO project instructions
 
-Follow [AGENTS.md](AGENTS.md). It holds all project rules (build stamp,
-branches, master plan, handoff) and is shared with the other AI tools. Read
-it in full before starting work.
+@AGENTS.md
+
+Read [HANDOFF.md](HANDOFF.md) before each task and update it with every
+change set as described in the shared instructions above.
