@@ -548,7 +548,7 @@ GAMESCOPE_MISSING = ("Install Gamescope with your distribution’s package manag
 GAMESCOPE_UPSCALER = ("Turn off AI upscaling to use Gamescope. The upscaler can’t capture "
                       "the game inside Gamescope’s window.")
 MANGOHUD = ("Cap the frame rate with MangoHud. Works on every graphics API: DirectX, "
-            "Vulkan and OpenGL. With the HUD switch off, MangoHud runs hidden just "
+            "Vulkan and OpenGL. With the Overlay switch off, MangoHud runs hidden just "
             "for the cap. Choose No FPS cap to leave the frame rate alone.")
 MANGOHUD_MISSING = ("Install MangoHud with your distribution’s package manager, then reopen "
                     "this window.\n\n"
@@ -573,7 +573,7 @@ FPS_LIMIT = ("Limit this game’s frame rate with MangoHud.\n\n"
              "Press Shift+F1 to cycle through your `fps_limit` values and 240 FPS. Your "
              "MangoHud config file stays unchanged.\n\n"
              "The limit works with the overlay off. Press Right Shift+F12 to show it. If "
-             "you set `MANGOHUD=0`, turn on the HUD switch to use the limit.")
+             "you set `MANGOHUD=0`, turn on the Overlay switch to use the limit.")
 NWJS_NO_MANGOHUD = ("MangoHud can cause NW.js to freeze at startup.\n\n"
                     "Turn off the NW.js runtime to use MangoHud. NAGO keeps your "
                     "preference.")

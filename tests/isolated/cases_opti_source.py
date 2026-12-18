@@ -114,7 +114,7 @@ class EditDialogTests(cases_dialog.DialogCase):
             x = lambda w: w.mapTo(d, w.rect().topLeft()).x()
             self.assertEqual((x(fps), fps.height()), (x(opti), opti.height()))
             self.assertEqual(x(sw) + sw.width(), x(opti) + opti.width())
-            # "MangoHud" and "HUD" both fit without clipping.
+            # "MangoHud" and "Overlay" both fit without clipping.
             for w in (fps.button(0), sw):
                 self.assertGreaterEqual(w.width(), w.sizeHint().width(), w)
             for x, y in ((d._fps_limit_combo, d._opti_dll_combo),):

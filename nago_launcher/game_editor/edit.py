@@ -241,8 +241,10 @@ class EditGameLayout:
 
     # Width of every switch-row dropdown on the Display tab: the span of the
     # two OptiScaler ini buttons below them (2 x _V2_PAIR_BTN_W + 8 px gap),
-    # so dropdowns and button pairs share one right-hand column.
-    _V2_PAIR_BTN_W = 100
+    # so dropdowns and button pairs share one right-hand column. 94, not a
+    # round 100: the narrower column is what leaves room for the "Overlay"
+    # switch beside the Frame limiter bar. Widen it and that label clips.
+    _V2_PAIR_BTN_W = 94
     _V2_COMBO_W = 2 * _V2_PAIR_BTN_W + 8
 
     def _v2_row(self, cb, combo) -> QWidget:
@@ -623,8 +625,8 @@ class EditGameLayout:
                     _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
                 v.addWidget(_pair)
                 v.addWidget(section_divider())
-                # Frame limiter picks who caps; the HUD switch beside it
-                # is only the HUD (MangoHud, whichever limiter). MangoHud
+                # Frame limiter picks who caps; the Overlay switch beside
+                # it is only the HUD (MangoHud, whichever limiter). MangoHud
                 # limiter with the overlay off still runs MangoHud hidden to
                 # enforce the cap. With no Off segment the bar is narrow
                 # enough for the switch to share its row: together they span

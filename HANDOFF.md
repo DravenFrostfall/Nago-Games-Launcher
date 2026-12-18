@@ -62,7 +62,7 @@ Committed with tests.
   version sniffing. A maxFrameRate already in your DXVK_CONFIG wins. DXVK
   reads DXVK_CONFIG after dxvk.conf, so it beats a cap in a game's dxvk.conf.
   Proton mode does nothing for Vulkan/OpenGL games, and DX12 gets no HUD.
-- Frame limiter (MangoHud | Proton: fps_limiter) and the HUD switch
+- Frame limiter (MangoHud | Proton: fps_limiter) and the Overlay switch
   (MangoHud's overlay: fps_overlay) are separate. No Off segment: "No FPS
   cap" in the dropdown is off; one build had Off (fps_limiter 0), and
   startup turns those rows into MangoHud with no cap. Only one limiter ever
@@ -73,10 +73,10 @@ Committed with tests.
   converted at startup by db._migrate_fps_split using
   game_settings.legacy_fps_settings (NAGO's front-of-field DXVK_HUD token
   is removed only where MangoHud takes over; without MangoHud it is kept).
-  Layout: bar + HUD switch share a row and together span OptiScaler's
+  Layout: bar + Overlay switch share a row and together span OptiScaler's
   selector (outer edges and dropdown column line up, inner dividers don't).
-  The switch is labelled "HUD" because "Overlay" was 8 px too wide for that
-  row in Inter. Native entries hide the bar (MangoHud is the only limiter).
+  "Overlay" only fits because the dropdown column (edit.py _V2_COMBO_W) was
+  narrowed to 196 px (pair buttons 94); widening it clips the label. Native entries hide the bar (MangoHud is the only limiter).
   Dialog height stays 840.
 - Removal safety: links ABOVE a folder are fine (~/Games on another drive),
   the folder itself being a link is not. Ownership checks compare resolved
