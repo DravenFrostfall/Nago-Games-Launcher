@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
 from ..theme import _t
 from ..icons import ph_icon
 from ..widgets import (
-    _tight_btn, _v2_segbar, seg_radios, section_divider, section_page, section_title,
+    _tight_btn, NAGOChoiceBar, section_divider, section_page, section_title,
 )
 from .. import tooltips as tips
 
@@ -69,18 +69,13 @@ class SettingsLayout:
         # ── General ──────────────────────────────────────────────────────────
         pg, v = section_page()
         v.addWidget(section_title("Appearance"))
-        self._theme_bar, _tb = _v2_segbar()
+        self._theme_bar = NAGOChoiceBar(("Dark", "Light"))
         self._theme_bar.setFixedWidth(200)
-        self._theme_dark = QPushButton("Dark")
-        self._theme_light = QPushButton("Light")
-        for _b in (self._theme_dark, self._theme_light):
-            _b.setAutoExclusive(True)
-            _b.setCheckable(True)
-            _b.setFixedHeight(28)
-            _b.setCursor(Qt.CursorShape.PointingHandCursor)
-            _tb.addWidget(_b, 1)
+        self._theme_dark = self._theme_bar.button(0)
+        self._theme_light = self._theme_bar.button(1)
+        self._theme_dark.setAutoExclusive(True)
+        self._theme_light.setAutoExclusive(True)
         self._set_theme(self.config)
-        seg_radios((self._theme_dark, self._theme_light))
         v.addWidget(self._row("Theme", self._theme_bar, None))
 
         _sw = QHBoxLayout()

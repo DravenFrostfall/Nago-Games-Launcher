@@ -11,17 +11,17 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap,
+    QPen, QPixmap, qGray,
 )
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout, QScrollArea,
-    QPushButton, QSizePolicy, QSlider, QStyle, QStyledItemDelegate, QVBoxLayout,
+    QPushButton, QSizePolicy, QSlider, QStyle, QStyledItemDelegate, QStyleOptionButton, QStylePainter, QVBoxLayout,
     QWidget,
 )
 
 from .widgets_base import _HairLine
 from .common import THUMB_CACHE
-from .theme import _current_theme, _t, _tint, DARK_TOKENS
+from .theme import _current_theme, _hex_to_rgba, _t, _tint, DARK_TOKENS
 from .icons import ph_icon
 
 
@@ -366,8 +366,17 @@ def _v2_segbar() -> "tuple[QFrame, QHBoxLayout]":
     return bar, h
 
 
+def _choice_foreground():
+    # Keep bright accents such as yellow legible on a pale selected segment.
+    color = QColor(_section_accent())
+    if _current_theme() == "light" and qGray(color.rgb()) > 100:
+        color = color.darker(qGray(color.rgb()))
+    return color.name()
+
+
 def _v2_segbar_restyle(bar: "QFrame"):
-    # Keep the selected button lighter than the surrounding bar.
+    accent = _section_accent()
+    tint = _hex_to_rgba(accent, 0.18 if _current_theme() == "dark" else 0.12)
     bar.setStyleSheet(
         "QFrame#v2SegBar { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
         f" stop:0 {_t('#26262b', '#ffffff')}, stop:1 {_t('#1f1f24', '#f4f4f7')});"
@@ -378,6 +387,9 @@ def _v2_segbar_restyle(bar: "QFrame"):
         f"QFrame#v2SegBar QPushButton:hover {{ background: {_t('#2c2c32', '#ececf1')}; }}"
         f"QFrame#v2SegBar QPushButton:checked {{ background: {_t('#3a3a43', '#e1e1e7')};"
         f" color: {_section_accent()}; }}"
+        f"QFrame#v2SegBar QPushButton#choice:checked {{ background: {tint}; color: {_choice_foreground()}; }}"
+        f"QFrame#v2SegBar QPushButton#choice:checked:disabled {{ background: {_t('#303036', '#ececf1')};"
+        f" color: {_t('#868690', '#83838d')}; }}"
         f"QFrame#v2SegBar QPushButton:disabled {{ color: {_t('#3d3d44', '#c6c6ce')}; }}")
 
 
@@ -391,54 +403,47 @@ def _tight_btn(btn, h: int):
     btn.style().polish(btn)
 
 
-_RADIO = 18          # radio dot box, logical px
-_RADIO_GAP = 6       # between the dot and a button's own icon
+class _ChoiceButton(QPushButton):
+    """Reserve room for the check even when only the centered label is drawn."""
 
+    def __init__(self, text, icon=None):
+        super().__init__(text)
+        self.setObjectName("choice")
+        self.setCheckable(True)
+        self._source = icon if isinstance(icon, QIcon) else ph_icon(icon, 18) if icon else QIcon()
+        self.restyle()
 
-def _seg_radio_paint(btn: "QPushButton"):
-    """Draw btn's icon: a radio dot (accent ring + dot when checked, grey
-    ring when not), followed by the button's own icon if it has one."""
-    on = btn.isChecked()
-    base = getattr(btn, "_radio_base", None)
-    w = _RADIO + ((_RADIO_GAP + _RADIO) if base is not None else 0)
-    dpr = 2.0
-    pm = QPixmap(int(w * dpr), int(_RADIO * dpr))
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    col = QColor(_section_accent() if on else _t("#71717a", "#a1a1aa"))
-    p.setPen(QPen(col, 1.6))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawEllipse(QRectF(2, 2, 14, 14))
-    if on:
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(col)
-        p.drawEllipse(QRectF(5.5, 5.5, 7, 7))
-    if base is not None:
-        base.paint(p, _RADIO + _RADIO_GAP, 0, _RADIO, _RADIO)
-    p.end()
-    btn.setIcon(QIcon(pm))
-    btn.setIconSize(QSize(w, _RADIO))
+    def restyle(self):
+        # Keep import-source icons alongside the checkmark.
+        width = 18 if self._source.isNull() else 42
+        pm = QPixmap(width * 2, 36)
+        pm.setDevicePixelRatio(2)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(_choice_foreground()), 2.4, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        tick = QPainterPath()
+        tick.moveTo(3, 9)
+        tick.lineTo(7, 13)
+        tick.lineTo(15, 4)
+        painter.drawPath(tick)
+        if not self._source.isNull():
+            self._source.paint(painter, 24, 0, 18, 18)
+        painter.end()
+        self.setIconSize(QSize(width, 18))
+        self.setIcon(QIcon(pm))
 
-
-def seg_radios(btns):
-    """Give a choice bar's buttons a radio dot in front of the text. Follows
-    each button's checked state by itself; call seg_radios_restyle after an
-    accent/theme change."""
-    for b in btns:
-        if not hasattr(b, "_radio_base"):
-            b._radio_base = None if b.icon().isNull() else b.icon()
-            t = b.text().strip()
-            b.setText(f"  {t}")
-            b.toggled.connect(lambda _on, b=b: _seg_radio_paint(b))
-        _seg_radio_paint(b)
-
-
-def seg_radios_restyle(btns):
-    for b in btns:
-        if hasattr(b, "_radio_base"):
-            _seg_radio_paint(b)
+    def paintEvent(self, event):
+        # Change only the paint option. Changing the actual icon on toggle
+        # would resize the segments and move the click targets.
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        if not self.isChecked():
+            opt.icon = self._source
+            opt.iconSize = QSize(18, 18)
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, opt)
 
 
 class NAGOChoiceBar(QWidget):
@@ -458,20 +463,13 @@ class NAGOChoiceBar(QWidget):
         self._btns = []
         self._cur = -1
         for i, text in enumerate(options):
-            b = QPushButton(text)
-            b.setCheckable(True)
+            b = _ChoiceButton(text, icons[i] if icons else None)
             b.setFixedHeight(height)
-            b.setMinimumWidth(0)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            if icons and icons[i]:
-                b.setText(f"  {text}")
-                b.setIcon(icons[i] if isinstance(icons[i], QIcon) else ph_icon(icons[i], 18))
-                b.setIconSize(QSize(18, 18))
             b.clicked.connect(lambda _=False, k=i: self._pick(k))
             h.addWidget(b, 1)
             self._btns.append(b)
         self.setCurrent(current)
-        seg_radios(self._btns)          # radio dot in front of each option
 
     @staticmethod
     def match(*bars: "NAGOChoiceBar") -> None:
@@ -505,7 +503,8 @@ class NAGOChoiceBar(QWidget):
 
     def restyle(self):
         _v2_segbar_restyle(self.bar)
-        seg_radios_restyle(self._btns)
+        for button in self._btns:
+            button.restyle()
 
 
 # Edit-dialog banner art, reduced to what the banner can show (with 2x zoom

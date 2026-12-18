@@ -13,7 +13,7 @@ from .logs import _NAGOLog
 from .theme import _apply_stylesheet
 from .icons import ph_icon
 from .widgets_base import NAGOCheckBox, NAGOMessageBox
-from .widgets import (_v2_segbar, _v2_segbar_restyle, seg_radios_restyle, add_section, section_pane,
+from .widgets import (_v2_segbar, _v2_segbar_restyle, add_section, section_pane,
                       NAGOChoiceBar)
 from . import tooltips as tips
 from .settings.layout import SettingsLayout
@@ -171,8 +171,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         — the page outlives a theme or accent change, the dialog does not."""
         try:
             _v2_segbar_restyle(self._v2_bar)
-            _v2_segbar_restyle(self._theme_bar)
-            seg_radios_restyle((self._theme_dark, self._theme_light))
+            self._theme_bar.restyle()
             for item in self._v2_nav.values():
                 item._repaint_icon()
             for f in self._v2_restylers:

@@ -327,7 +327,7 @@ class AddGameLayout:
         _modes = ("browse", "install")
         self._v2a_mode = NAGOChoiceBar(("Installed", "Run installer"), height=24)
         self._v2a_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._v2a_mode.setFixedWidth(260)      # room for the radio dots
+        self._v2a_mode.setFixedWidth(260)
         self._v2a_mode.changed.connect(lambda k, ms=_modes: (self._on_proton_mode_picked(ms[k]),
                                                               self._v2a_sync()))
         _hr.addWidget(self._v2a_mode)

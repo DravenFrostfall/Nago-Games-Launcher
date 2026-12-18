@@ -78,8 +78,7 @@ class GeneralSettings:
             )
 
     def _set_theme(self, cfg):
-        button = self._theme_light if get_setting("theme", cfg) == "light" else self._theme_dark
-        button.setChecked(True)
+        self._theme_bar.setCurrent(1 if get_setting("theme", cfg) == "light" else 0)
 
     def _pick_accent(self, color: str):
         """Apply accent immediately — persisted only when Save is clicked."""

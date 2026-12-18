@@ -11,6 +11,31 @@ from nago_launcher.settings import extensions, gog
 from profile_case import DesktopCase
 
 
+class ChoiceTests(DesktopCase):
+    def test_check_moves_without_resizing_segments(self):
+        from nago_launcher.widgets import NAGOChoiceBar
+        bar = NAGOChoiceBar(("Off", "NAGO", "Proton"), 1)
+        bar.resize(320, 40)
+        bar.show()
+        self.addCleanup(bar.close)
+        self.app.processEvents()
+        buttons = [bar.button(i) for i in range(3)]
+        geometry = [b.geometry() for b in buttons]
+        events = []
+        bar.changed.connect(events.append)
+        before = bar.grab().toImage()
+        buttons[2].click()
+        buttons[2].click()
+        self.app.processEvents()
+        self.assertEqual(events, [2])
+        self.assertEqual([b.isChecked() for b in buttons], [False, False, True])
+        self.assertEqual(geometry, [b.geometry() for b in buttons])
+        self.assertNotEqual(before, bar.grab().toImage())
+        bar.setCurrent(1)
+        self.assertEqual(events, [2])
+        self.assertEqual(before, bar.grab().toImage())
+
+
 class PersistenceTests(DesktopCase):
     def test_all_switches_use_the_same_keys_for_load_revert_and_save(self):
         page = settings_page.SettingsPage(profile.load_config())

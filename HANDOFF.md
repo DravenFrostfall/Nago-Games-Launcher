@@ -7,6 +7,9 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
+Option C is shared by all NAGOChoiceBar selectors, including Settings theme.
+Only the selected choice shows an accent check and tint. Reserve its width
+to prevent layout shifts. Navigation tabs keep their own icons.
 System Wine skips Proton's OptiScaler, including the fallback when NAGO's
 copy is missing. Keep the saved choice for switching back. Tools expose
 System Wine but hide Display. DXVK_CONFIG caps now respect d3d9 and dxgi
