@@ -701,6 +701,14 @@ class EditGameLayout:
                     self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
                     _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
                     v.addWidget(_orow)
+                    # Reserve two lines so warnings never displace the switches below.
+                    warning = self._opti_warn_lbl
+                    warning.ensurePolished()
+                    warning.setMinimumHeight(2 * warning.fontMetrics().lineSpacing())
+                    policy = warning.sizePolicy()
+                    policy.setRetainSizeWhenHidden(True)
+                    warning.setSizePolicy(policy)
+                    v.addWidget(warning)
                     _prow = QWidget()
                     _prh = QHBoxLayout(_prow)
                     _prh.setContentsMargins(0, 0, 0, 0)
@@ -726,8 +734,6 @@ class EditGameLayout:
                 self._upscale_cb.toggled.connect(self._upscale_config_btn.setEnabled)
                 self._upscale_config_btn.clicked.connect(self._configure_upscale)
                 v.addWidget(self._v2_row(self._upscale_cb, self._upscale_config_btn))
-                if is_pg:
-                    v.addWidget(self._opti_warn_lbl)
             v.addStretch(1)
             if is_pg or is_steam:
                 footer = self._fsr_detect_lbl

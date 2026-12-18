@@ -14,8 +14,9 @@ System Wine skips Proton's OptiScaler, including the fallback when NAGO's
 copy is missing. Keep the saved choice for switching back. Tools expose
 System Wine but hide Display. DXVK_CONFIG caps now respect d3d9 and dxgi
 overrides independently. The owner deferred backup and installer review items.
-Keep Display controls stationary with fixed spacing, room for warnings and
-two lines for game support. Configure opens rt-upscaler model and crop settings.
+Reserve two lines just below the OptiScaler load method for warnings so
+Display controls stay stationary. Keep two lines for game support.
+Configure opens rt-upscaler model and crop settings.
 Reset selects fast and clears crop. Apply stages changes until the game is saved.
 Disabling upscaling preserves both settings.
 
