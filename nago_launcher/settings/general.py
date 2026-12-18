@@ -60,6 +60,8 @@ class GeneralSettings:
         self._tray_show_on_exit.setEnabled(self._tray_on_game_run.isChecked())
         self._tray_on_game_run.toggled.connect(self._tray_show_on_exit.setEnabled)
         self._tray_on_close.setToolTip(tips.TRAY_ON_CLOSE)
+        self._tray_menu_icons = self._setting_switch("tray_menu_icons", "Show icons in tray menu")
+        self._tray_menu_icons.setToolTip(tips.TRAY_MENU_ICONS)
 
         self.key_input = QLineEdit(get_setting("sgdb_key", self.config))
         self.key_input.setObjectName("dlgInput")

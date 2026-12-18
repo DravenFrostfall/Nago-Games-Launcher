@@ -7,6 +7,10 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
+General → System tray → Show icons in tray menu defaults on. Saving updates
+recent games, Show NAGO and Quit together. Text-only entries omit the icon
+gap. The system tray icon itself stays unchanged.
+
 Save locations fits eight whole rows at standard Edit Game height with
 Ludusavi installed and bundled Inter. Keep shorter views scrolling inside
 the list. Dark tool tiles and painted game cards share DARK_CARD_BG.

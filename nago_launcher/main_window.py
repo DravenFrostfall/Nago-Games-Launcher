@@ -133,20 +133,25 @@ class MainWindow(QMainWindow):
         # Structure: [recent games] | sep | Show NAGO | Quit
         # Recent games are inserted at the top on demand via aboutToShow.
         tray_menu = QMenu()
-        show_act = tray_menu.addAction(_TRAY_GAP + "Show NAGO")
-        if LOGO_PATH.exists():
-            show_act.setIcon(QIcon(str(LOGO_PATH)))
-        show_act.triggered.connect(self._tray_restore)
-        quit_act = tray_menu.addAction(_TRAY_GAP + "Quit")
-        # Neutral grey: the desktop draws this menu, light or dark.
-        quit_act.setIcon(ph_icon("sign-out", 16, "#a1a1aa"))
-        quit_act.triggered.connect(self._tray_quit)
-
+        self._tray_show_action = tray_menu.addAction("Show NAGO")
+        self._tray_show_action.triggered.connect(self._tray_restore)
+        self._tray_quit_action = tray_menu.addAction("Quit")
+        self._tray_quit_action.triggered.connect(self._tray_quit)
+        self._refresh_tray_actions()
         self._tray_menu = tray_menu
         self._tray_recent_actions = []
         tray_menu.aboutToShow.connect(self._populate_tray_recent)
         self._tray.setContextMenu(tray_menu)
         self._tray.activated.connect(self._on_tray_activated)
+
+    def _refresh_tray_actions(self):
+        icons = get_setting("tray_menu_icons", self.config)
+        gap = _TRAY_GAP if icons else ""
+        self._tray_show_action.setText(gap + "Show NAGO")
+        self._tray_quit_action.setText(gap + "Quit")
+        self._tray_show_action.setIcon(QIcon(str(LOGO_PATH)) if icons and LOGO_PATH.exists() else QIcon())
+        # Neutral grey: the desktop draws this menu, light or dark.
+        self._tray_quit_action.setIcon(ph_icon("sign-out", 16, "#a1a1aa") if icons else QIcon())
 
     def _raise_window(self):
         """Bring window to front — called when a second instance is launched."""
@@ -207,6 +212,7 @@ class MainWindow(QMainWindow):
         # Remove previous recent actions + separator
         for act in self._tray_recent_actions:
             self._tray_menu.removeAction(act)
+            act.deleteLater()
         self._tray_recent_actions = []
 
         try:
@@ -221,23 +227,23 @@ class MainWindow(QMainWindow):
         except Exception as e:
             _NAGOLog.session(f"[warn] _populate_tray_recent: DB read failed: {e}")
             return
-        # Find Show NAGO action to insert before it.
-        show_act = next((a for a in self._tray_menu.actions()
-                         if a.text() == _TRAY_GAP + "Show NAGO"), None)
-        if show_act is None:
+        if not rows:
             return
+        icons = get_setting("tray_menu_icons", self.config)
+        gap = _TRAY_GAP if icons else ""
 
         # Insert separator first (will sit just above Show NAGO)
         sep = QAction(self._tray_menu)
         sep.setSeparator(True)
-        self._tray_menu.insertAction(show_act, sep)
+        self._tray_menu.insertAction(self._tray_show_action, sep)
         self._tray_recent_actions.append(sep)
 
         # Insert recent games above the separator, newest first
         for row in rows:
             game = dict(zip(cols_desc, row))
-            act = QAction(_TRAY_GAP + game["name"], self._tray_menu)
-            act.setIcon(self._tray_game_icon(game))
+            act = QAction(gap + game["name"], self._tray_menu)
+            if icons:
+                act.setIcon(self._tray_game_icon(game))
             act.triggered.connect(lambda checked, g=game: self._tray_launch(g))
             self._tray_menu.insertAction(sep, act)
             self._tray_recent_actions.insert(0, act)
@@ -2299,7 +2305,12 @@ class MainWindow(QMainWindow):
         old_theme  = get_setting("theme", self.config)
         old_pfx    = (get_setting("prefixes_path", self.config) or "").strip()
         old_hover_details = bool(get_setting("card_hover_details", self.config))
+        tray_changed = get_setting("tray_menu_icons", cfg) != get_setting("tray_menu_icons", self.config)
         self.config = cfg
+        if tray_changed:
+            self._refresh_tray_actions()
+            if self._tray_recent_actions:
+                self._populate_tray_recent()
         if (get_setting("prefixes_path", cfg) or "").strip() != old_pfx:
             # New prefixes folder: re-read the list (measures what's new).
             self._prefix_stats.refresh_list()

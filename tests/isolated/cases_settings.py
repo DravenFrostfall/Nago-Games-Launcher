@@ -47,6 +47,7 @@ class PersistenceTests(DesktopCase):
             "tray_on_game_run": page._tray_on_game_run,
             "tray_on_close": page._tray_on_close,
             "tray_show_on_exit": page._tray_show_on_exit,
+            "tray_menu_icons": page._tray_menu_icons,
             "per_game_shader_cache": page._pg_shader_cache_chk,
         }
         for key, switch in controls.items():
@@ -61,6 +62,52 @@ class PersistenceTests(DesktopCase):
         page.revert()
         for key, switch in controls.items():
             self.assertEqual(switch.isChecked(), saved[key])
+
+    def test_tray_menu_icons_change_on_save_without_restarting(self):
+        from unittest.mock import Mock
+        from PyQt6.QtWidgets import QMainWindow
+        from nago_launcher import main_window
+
+        class TrayWindow(main_window.MainWindow):
+            def __init__(self):
+                QMainWindow.__init__(self)
+                self.config = profile.load_config()
+                self.library_page = Mock(_cards={})
+                self.tools_page = Mock(_cards={})
+                self._set_status = Mock()
+                self._tray_launch = Mock()
+                self._setup_tray()
+
+        win = TrayWindow()
+        self.addCleanup(win.deleteLater)
+        page = settings_page.SettingsPage(win.config)
+        page.config_saved.connect(win._on_config_saved)
+        menu = win._tray_menu
+        menu.aboutToShow.emit()
+        self.assertEqual(len(menu.actions()), 2)
+        con = self.connect()
+        con.execute("INSERT INTO games(name, exe_path, last_played) VALUES ('Demo', '/demo', 1)")
+        con.commit()
+        menu.aboutToShow.emit()
+        self.assertTrue(page._tray_menu_icons.isChecked())
+        icon = self.replace(win, "_tray_game_icon", wraps=win._tray_game_icon)
+        page._tray_menu_icons.setChecked(False)
+        page._save()
+        for _ in range(2):
+            actions = menu.actions()
+            self.assertEqual([a.text() for a in actions], ["Demo", "", "Show NAGO", "Quit"])
+            self.assertTrue(actions[1].isSeparator())
+            self.assertTrue(all(a.icon().isNull() for a in actions))
+            menu.aboutToShow.emit()
+        icon.assert_not_called()
+        menu.actions()[0].trigger()
+        self.assertEqual(win._tray_launch.call_args.args[0]["name"], "Demo")
+        page._tray_menu_icons.setChecked(True)
+        page._save()
+        icon.assert_called_once()
+        entries = [a for a in menu.actions() if not a.isSeparator()]
+        self.assertTrue(all(a.text().startswith(main_window._TRAY_GAP) for a in entries))
+        self.assertTrue(all(not a.icon().isNull() for a in entries))
 
     def test_cancel_restores_channel_and_disabled_tray_choice(self):
         cfg = profile.merge_save_config({"optiscaler_channel": "nightly",
