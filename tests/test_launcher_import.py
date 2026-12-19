@@ -1,4 +1,5 @@
 """Importing games from store launchers installed as Utilities (launcher_import.py)."""
+import os
 import sys
 import tempfile
 import unittest
@@ -56,6 +57,54 @@ class LauncherImportTests(unittest.TestCase):
             self.assertEqual(game["utility_prefix"], str(self.pfx))
             self.assertEqual(game["utility_proton"], "GE-Proton10")
             self.assertEqual(game["utility_id"], 3)
+
+    def test_import_to_umu_keeps_store_game_entry_points(self):
+        """A store Utility supplies the prefix and runner, never an extra command."""
+        from unittest.mock import Mock, patch
+        from nago_launcher import launch_build, runners
+
+        # EA and Battle.net use the generic uninstall registry fallback.
+        # Give each a small registered starter and a larger competing exe.
+        with (self.pfx / "system.reg").open("a") as reg:
+            for title in ("EA Fixture", "Battle Fixture"):
+                folder = self.pfx / "drive_c" / "Games" / title
+                folder.mkdir(parents=True)
+                (folder / "Start.exe").touch()
+                (folder / "Other.exe").write_bytes(b"larger")
+                reg.write(f'\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\{title}]\n'
+                          f'"DisplayName"="{title}"\n'
+                          f'"InstallLocation"="C:\\\\Games\\\\{title}"\n'
+                          f'"DisplayIcon"="C:\\\\Games\\\\{title}\\\\Start.exe,0"\n')
+
+        cases = [
+            (ROCKSTAR_EXE, "Red Dead Redemption 2", "RDR2.exe"),
+            (ROCKSTAR_EXE, "Grand Theft Auto V", "PlayGTAV.exe"),
+            (UBISOFT_EXE, "Far Cry 5", "FarCry5.exe"),
+            ("drive_c/GOG Galaxy/GalaxyClient.exe", "The Witcher 3: Wild Hunt", "witcher3.exe"),
+            ("drive_c/EA Desktop/EADesktop.exe", "EA Fixture", "Start.exe"),
+            ("drive_c/Battle.net/Battle.net.exe", "Battle Fixture", "Start.exe"),
+        ]
+        host = Mock(config={})
+        host._prefix_peers_running.return_value = []
+        prep = dict(gamescope_active=False)
+        with (patch.dict(os.environ, {"HOME": str(self.pfx.parent), "PATH": "",
+                                      "STORE": "ea", "GAMEID": "umu-999"}, clear=True),
+              patch.object(runners, "find_umu_run", return_value="/umu-run"),
+              patch.object(launch_build, "_per_game_shader_cache_on", return_value=False),
+              patch.object(launch_build, "_umu_since", return_value=None)):
+            for utility, title, expected in cases:
+                with self.subTest(title=title):
+                    entry = self.games(utility)[title]
+                    game = dict(entry, id=100, prefix_path=entry["utility_prefix"],
+                                proton_path=entry["utility_proton"], launch_args='--test "two words"')
+                    plan = launch_build.new_plan(host, game, prep)
+                    launch_build.fill_plan(host, plan)
+                    self.assertEqual(Path(entry["exe_path"]).name, expected)
+                    self.assertEqual(plan.cmd, ["/umu-run", entry["exe_path"], "--test", "two words"])
+                    self.assertEqual(plan.env["WINEPREFIX"], str(self.pfx))
+                    self.assertEqual(plan.env["PROTONPATH"], "GE-Proton10")
+                    for key in ("STORE", "GAMEID", "PROTON_VERB"):
+                        self.assertNotIn(key, plan.env)
 
     def test_launcher_parts_redists_and_dlc_are_not_games(self):
         names = " ".join(self.games(UBISOFT_EXE)).lower()

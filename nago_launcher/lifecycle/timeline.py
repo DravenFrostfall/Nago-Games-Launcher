@@ -13,6 +13,7 @@ import threading
 import time
 
 from ..logs import _NAGOLog
+from ..programs import launcher_label
 from ..prefix import _norm_prefix_path
 from ..processes import _DX_APIS, _dx_scan_maps, _proc_tree_pids
 from ..wine_reg import _wine_procs_by_prefix
@@ -20,15 +21,20 @@ from .windows import WindowsSession
 
 # Give up after this long: a sign-in window can wait for the player forever.
 TIMELINE_MAX_S = 240.0
-# After the renderer is seen, keep watching briefly for late helpers.
+# After this initial burst, use the existing two-second session checks.
 TIMELINE_SETTLE_S = 10.0
-# Mark the longest wait only when it stands out.
+# Time between samples is not proof of what caused a delay.
 TIMELINE_GAP_MIN_S = 3.0
 
 
 def _program(path: str) -> str:
     """Windows path from /proc ('c:\\...\\launcher.exe') → 'launcher.exe'."""
     return re.split(r"[\\/]", path)[-1]
+
+
+def _display(path: str) -> str:
+    family = launcher_label(path)
+    return _program(path) + (f" [{family}]" if family else "")
 
 
 class LaunchTimeline:
@@ -41,7 +47,11 @@ class LaunchTimeline:
         self.events: list[tuple[float, str]] = [(spawned, "NAGO started the runner")]
         self.warm: list[str] = []
         self.graphics_at = None
-        self.ended = ""
+        self._reported = 0
+        self._game_visible = False
+        self.store_seen = False
+        self._renderer = None
+        self._longest_gap = 0.0
         self._known: set = set()      # pids already counted (or there before Play)
         self._names: set = set()
 
@@ -49,7 +59,7 @@ class LaunchTimeline:
         """Programs already in the prefix when the watch began."""
         for pid, path in procs:
             self._known.add(pid)
-            name = _program(path)
+            name = _display(path)
             if name not in self.warm:
                 self.warm.append(name)
 
@@ -58,39 +68,74 @@ class LaunchTimeline:
         Repeats of a helper (browser subprocesses) are left out, but a second
         start of the game's own exe is the launcher's hand-off, so it shows."""
         fresh = []
+        visible = False
         for pid, path in procs:
+            name = _program(path).lower()
+            visible |= name == self.exe
             if pid in self._known:
                 continue
             self._known.add(pid)
             fresh.append(pid)
-            name = _program(path)
+            self.store_seen |= bool(launcher_label(path))
             if name not in self._names:
                 self._names.add(name)
-                self.events.append((now, name))
+                self.events.append((now, _display(path)))
             elif name == self.exe:
                 self.events.append((now, f"{name} (started again)"))
+        if self._game_visible and not visible:
+            self.events.append((now, f"{self.exe} no longer seen in prefix"))
+        self._game_visible = visible
         return fresh
 
-    def graphics(self, now: float, program: str, api: str) -> None:
+    def record(self, now, rows, roles, session, sample=None):
+        exact, _, helpers = roles
+        visible = exact | helpers | session.alive()
+        self.observe(now, [(p, path) for p, path in rows if p in visible])
+        if sample:
+            self.graphics(now, sample.name.decode("utf-8", "replace"), sample.api,
+                          session.targets)
+
+    def probe(self, now, session):
+        """Read-only follow-up when session tracking only checks PID liveness."""
+        rows = _wine_procs_by_prefix({session.prefix}, strict=True).get(session.prefix, [])
+        sample = None
+        # A new game PID may take several seconds to load graphics libraries.
+        # Avoid rescanning maps and threads once this process has reported.
+        if self._renderer and self._renderer[1] != session.targets and not session.tool:
+            sample = _dx_scan_maps(session.alive(), session.base.encode())
+            if sample and (sample.launcher or not sample.api):
+                sample = None
+        self.record(now, rows, session.classify(rows), session, sample)
+
+    def graphics(self, now: float, program: str, api: str, targets=()) -> None:
+        renderer = (program.lower(), targets)
+        if renderer == self._renderer:
+            return
+        self._renderer = renderer
         if self.graphics_at is None:
             self.graphics_at = now
-            label = dict(_DX_APIS).get(api, api)
-            self.events.append((now, f"graphics up: {program} · {label} (API detected, gameplay readiness unknown)"))
+        label = dict(_DX_APIS).get(api, api)
+        self.events.append((now, f"graphics up: {program} · {label} (API detected, gameplay readiness unknown)"))
 
     def lines(self, name: str) -> list:
-        """The launch-log lines: one per event, longest wait marked."""
-        out = [f"timeline       {name}, seconds after Play:"]
-        gaps = [(b[0] - a[0], i + 1) for i, (a, b) in enumerate(zip(self.events, self.events[1:]))]
-        longest = max(gaps, default=(0.0, -1))
-        for i, (t, what) in enumerate(self.events):
-            mark = (f"   ← longest wait, {longest[0]:.1f} s"
-                    if i == longest[1] and longest[0] >= TIMELINE_GAP_MIN_S else "")
+        """Drain new events only. A late handoff can follow the first report."""
+        if self._reported == len(self.events):
+            return []
+        title = "timeline update  " if self._reported else "timeline       "
+        out = [f"{title}{name}, seconds after Play:"]
+        for i in range(self._reported, len(self.events)):
+            t, what = self.events[i]
+            gap = t - self.events[i - 1][0] if i else 0
+            mark = ""
+            if gap >= TIMELINE_GAP_MIN_S and "runner exited" not in what:
+                longest = ", longest so far" if gap > self._longest_gap else ""
+                mark = f"   ({gap:.1f} s since previous event{longest})"
+                self._longest_gap = max(gap, self._longest_gap)
             stamp = f"+{t - self.clicked:.1f} s"
             out.append(f"  {stamp:>9}   {what}{mark}")
-        if self.warm:
+        if not self._reported and self.warm:
             out.append("  already running in the prefix: " + ", ".join(self.warm))
-        if self.ended:
-            out.append(f"  {self.ended}")
+        self._reported = len(self.events)
         return out
 
 
@@ -119,40 +164,63 @@ class LaunchTimelineWatch:
             self._dx_watch[gid]["session"] = session
 
         def run():
-            logged = False
-            runner_exit = None
+            settled = False
+            collecting = True
+            next_probe = 0.0
+
+            def report():
+                nonlocal collecting
+                lines = tl.lines(name)
+                if lines:
+                    try:
+                        self._timeline_result.emit(token, lines)
+                    except RuntimeError:
+                        collecting = False  # Qt receiver was destroyed
+
             try:
                 session.check_installation()
                 while not session.stop.is_set():
                     now = time.monotonic()
                     code = proc.poll()
-                    if code is not None and runner_exit is None:
-                        runner_exit = now
-                        tl.events.append((now, f"runner exited after {now - clicked:.1f} s"))
-                    # Once identified, a live game needs only a stat check.
-                    # Resume discovery on disappearance, including rapid restarts.
-                    if logged and session.alive() and not session.forced:
+                    if collecting and now - clicked >= TIMELINE_MAX_S:
+                        collecting = False
+                        if tl.graphics_at is None:
+                            tl.events.append((now, "timing window ended without a confirmed game renderer"))
+                        report()
+                    # Keep session decisions on the original schedule. Extra
+                    # prefix samples below never update targets or API state.
+                    passive = settled and session.alive() and not session.forced
+                    if passive:
+                        # Only store launches need extra scans beyond the first minute.
+                        store = session.launcher or session.store_installed or tl.store_seen
+                        if collecting and now >= next_probe and (store or now - spawned < 60):
+                            try:
+                                tl.probe(now, session)
+                                report()
+                            except Exception as exc:
+                                # Diagnostic failures must not disable verified termination.
+                                _NAGOLog.session(f"[warn] Timeline sample skipped for {name}: {exc}")
+                            next_probe = now + (4 if now - spawned < 60 else 10)
                         session.stop.wait(2)
                         continue
                     rows = _wine_procs_by_prefix({pfx}, strict=True).get(pfx, [])
                     roles = session.classify(rows)
-                    exact, related, helpers = roles
+                    _, related, _ = roles
                     tree = _proc_tree_pids(session.runner_pid) if related and code is None else set()
                     sample = session.observe(now, rows, tree, _dx_scan_maps, roles)
-                    if not logged:
-                        visible = exact | helpers | session.alive()
-                        tl.observe(now, [(p, path) for p, path in rows if p in visible])
-                        if sample:
-                            tl.graphics(now, sample.name.decode("utf-8", "replace"), sample.api)
-                        settled = tl.graphics_at is not None and now - tl.graphics_at >= TIMELINE_SETTLE_S
-                        if settled or runner_exit is not None or now - clicked >= TIMELINE_MAX_S:
-                            if runner_exit is None and tl.graphics_at is None:
-                                tl.ended = "timing window ended without a confirmed game renderer"
-                            self._timeline_result.emit(token, tl.lines(name))
-                            logged = True
-                    if runner_exit is not None:
+                    if collecting:
+                        tl.record(now, rows, roles, session, sample)
+                        if code is not None:
+                            tl.events.append((now, f"runner exited after {now - clicked:.1f} s"))
+                        if tl.graphics_at is not None or now - spawned >= 10 or code is not None:
+                            report()
+                    settled = (not collecting or
+                               (tl.graphics_at is not None and now - tl.graphics_at >= TIMELINE_SETTLE_S))
+                    if code is not None:
                         return
-                    session.stop.wait(2 if logged else (0.5 if now - spawned < 15 else 1.0))
+                    session.stop.wait(2 if settled else (0.5 if now - spawned < 15 else 1.0))
+                if collecting:
+                    report()
             except Exception as exc:
                 session.failed = True
                 _NAGOLog.session(f"[warn] Windows monitoring failed for {name}: {exc}")

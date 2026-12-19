@@ -343,6 +343,8 @@ class LaunchTests(unittest.TestCase):
     def test_independent_probes_overlap_but_hook_precedes_comet(self):
         game = dict(self.game, game_type="gog", use_comet=1, gamescope_enabled=1, hdr_enabled=1)
         self.mock(patch.object(launch, "COMET_BIN", self.exe))
+        self.mock(patch.object(launch, "gog_refresh_due", return_value=True))
+        self.mock(patch.object(launch, "gamescope_hdr_cached", return_value=False))
         self.mock(patch("shutil.which", return_value="/gamescope"))
         self.mock(patch.object(launch, "_hdr_tool_choice", return_value=(False, False)))
         for hook in ("", "user-command"):
@@ -415,7 +417,7 @@ class LaunchTests(unittest.TestCase):
 class LaunchTimelineTests(unittest.TestCase):
     """The per-launch timeline of Windows programs (lifecycle/timeline.py)."""
 
-    def test_store_launcher_chain_marks_the_longest_wait(self):
+    def test_store_launcher_chain_marks_observed_gaps(self):
         from nago_launcher.lifecycle.timeline import LaunchTimeline
         tl = LaunchTimeline(100.0, 100.1, "RDR2.exe")
         tl.snapshot([(5, "c:\\program files\\rockstar games\\launcher\\launcherpatcher.exe")])
@@ -434,11 +436,9 @@ class LaunchTimelineTests(unittest.TestCase):
         self.assertIn("rdr2.exe (started again)", body)
         self.assertIn("graphics up: rdr2.exe · DirectX 12", body)
         self.assertNotIn("Vulkan", body)
-        longest = [l for l in lines if "longest wait" in l]
-        self.assertEqual(len(longest), 1)
-        self.assertIn("launcher.exe   ← longest wait, 18.0 s", longest[0])
-        self.assertIn("   +20.0 s   launcher.exe", longest[0])
-        self.assertEqual(lines[-1], "  already running in the prefix: launcherpatcher.exe")
+        self.assertIn("+20.0 s   launcher.exe [Rockstar]   (18.0 s since previous event, longest so far)", body)
+        self.assertEqual(lines[-1], "  already running in the prefix: launcherpatcher.exe [Rockstar]")
+        self.assertEqual(tl.lines("Game"), [])
 
     def test_no_mark_when_every_step_is_quick(self):
         from nago_launcher.lifecycle.timeline import LaunchTimeline
@@ -446,6 +446,98 @@ class LaunchTimelineTests(unittest.TestCase):
         tl.observe(1.5, [(1, "c:\\g\\game.exe")])
         tl.graphics(3.0, "game.exe", "dx11")
         self.assertFalse(any("longest" in l for l in tl.lines("G")))
+
+    def test_late_rockstar_handoff_does_not_change_session_targets(self):
+        from nago_launcher.lifecycle import timeline, windows
+        page = Mock(_windows={}, _dx_watch={})
+        plan = Mock(pfx="/test-prefix", prep={"wine_before": ("/test-prefix", [])},
+                    game={"id": 1, "name": "RDR2", "exe_path": "/games/RDR2.exe"})
+        proc = Mock(pid=999)
+        proc.poll.return_value = None
+        game = (40, r"z:\games\rdr2.exe")
+        client = (30, r"c:\program files\rockstar games\launcher\launcher.exe")
+        helper = (31, r"c:\rockstar games\social club\socialclubhelper.exe")
+        other = (50, r"z:\games\editor.exe")
+        # A late helper appears while the original exe is still running.
+        # The old watcher stopped reporting at +13 s.
+        clock = [2.6, 13, 16, 21, 26, 32, 90, 150, 166, 242]
+        snapshots = [[game], [game], OSError("transient"), [game, client, other],
+                     [game, client, helper], [client, helper], [client, helper],
+                     [client, (42, game[1])], [client, (42, game[1])]]
+        live = {40, 42}
+        targets = []
+
+        def step(_):
+            session = page._windows[1]
+            targets.append(session.targets)
+            if len(targets) == 5:
+                live.remove(40)
+            if len(targets) == len(clock):
+                session.stop.set()
+
+        def run(*, target, **kwargs):
+            page._windows[1].stop.wait = step
+            return Mock(start=target)
+
+        sample = Mock(api="vk", launcher=False)
+        sample.name = b"rdr2.exe"
+        with (patch.object(timeline.threading, "Thread", side_effect=run),
+              patch.object(timeline, "time") as timer,
+              patch.object(timeline, "_NAGOLog"),
+              patch.object(windows, "birth", side_effect=lambda pid: pid if pid in live else None),
+              patch.object(windows, "mangohud_launchers_in_prefix", return_value=["Rockstar"]),
+              patch.object(timeline, "_dx_scan_maps", side_effect=[sample, sample, None, sample]) as maps,
+              patch.object(timeline, "_wine_procs_by_prefix",
+                           side_effect=[v if isinstance(v, OSError) else {"/test-prefix": v}
+                                        for v in snapshots]) as scans):
+            timer.monotonic.side_effect = clock
+            timeline.LaunchTimelineWatch._observe_timeline(page, plan, proc, 0, 0.1)
+        self.assertFalse(page._windows[1].failed)
+        self.assertEqual(len(targets), len(clock))
+        self.assertEqual(targets[:5], [((40, 40),)] * 5)
+        self.assertEqual(targets[-1], ((42, 42),))
+        self.assertEqual(scans.call_count, len(snapshots))
+        self.assertEqual(maps.call_count, 4)
+        body = "\n".join(line for call in page._timeline_result.emit.call_args_list
+                         for line in call.args[1])
+        self.assertEqual(body.count("NAGO started"), 1)
+        self.assertEqual(body.count("graphics up: rdr2.exe · Vulkan"), 2)
+        self.assertIn("+21.0 s   launcher.exe [Rockstar]", body)
+        self.assertIn("+26.0 s   socialclubhelper.exe [Rockstar]", body)
+        self.assertIn("+32.0 s   rdr2.exe no longer seen", body)
+        self.assertIn("+150.0 s   rdr2.exe (started again)", body)
+        self.assertIn("+166.0 s   graphics up: rdr2.exe", body)
+        self.assertNotIn("editor.exe", body)
+        self.assertNotIn("runner exited", body)
+
+    def test_startup_milestones_all_measure_from_play(self):
+        page = Mock()
+        plan = Mock(gtype="proton", game={"exe_path": "/games/RDR2.exe"},
+                    umu_bin="umu-run", umu_checks=[], pfx=None)
+        proc = Mock(pid=999)
+        proc.poll.return_value = None
+        with (patch.object(controller.threading, "Thread",
+                           side_effect=lambda **kw: Mock(start=kw["target"])),
+              patch.object(controller, "time") as clock,
+              patch.object(controller, "_proc_tree_pids", return_value=[10, 11, 12]),
+              patch.object(controller, "open") as comm):
+            clock.monotonic.side_effect = [101, 102, 103, 104]
+            comm.return_value.__enter__.return_value.read.side_effect = [
+                b"bwrap", b"wine64", b"RDR2.exe"]
+            LaunchController._observe_startup(page, plan, proc, 100, 101)
+        summary = page._timing_result.emit.call_args.args[1]
+        self.assertIn("after Play: runner +1.000s", summary)
+        self.assertIn("container +2.00s · Wine +3.00s · executable +4.00s", summary)
+
+    def test_timeline_labels_are_diagnostic_only(self):
+        from nago_launcher.programs import launcher_kind, launcher_label
+        for path, label in ((r"c:\games\launcher.exe", ""), ("Agent.exe", ""),
+                            (r"C:\Battle.net\Agent\Agent.exe", "Battle.net"),
+                            ("UbisoftConnect.exe", "Ubisoft"), ("EAApp.exe", ""),
+                            ("EADesktop.exe", "EA"), ("GalaxyClient.exe", "GOG"),
+                            ("EpicWebHelper.exe", "Epic"), ("SocialClubHelper.exe", "Rockstar")):
+            self.assertEqual(launcher_label(path), label)
+        self.assertFalse(launcher_kind("SocialClubHelper.exe"))
 
     def test_watch_logs_once_renderer_is_up(self):
         from nago_launcher.lifecycle import timeline

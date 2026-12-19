@@ -404,6 +404,8 @@ def iter_wine_prefixes(*, skip_pid=None):
     Propagate failure to list /proc so registry edits can fail closed. Individual
     processes may exit mid-scan or be inaccessible to the current user.
     """
+    key = b"WINEPREFIX="
+    marker = b"\0" + key
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit() or proc.name == skip_pid:
             continue
@@ -411,12 +413,19 @@ def iter_wine_prefixes(*, skip_pid=None):
             raw = (proc / "environ").read_bytes()
         except OSError:
             continue
-        for item in raw.split(b"\x00"):
-            if item.startswith(b"WINEPREFIX="):
-                value = item[11:].decode("utf-8", "surrogateescape")
-                if value:
-                    yield proc, _norm_prefix_path(value)
-                break
+        # Avoid allocating every environment variable for every Linux PID.
+        # Only match a complete key, including at the first byte.
+        if raw.startswith(key):
+            start = len(key)
+        else:
+            pos = raw.find(marker)
+            if pos < 0:
+                continue
+            start = pos + len(marker)
+        end = raw.find(b"\0", start)
+        value = raw[start:end if end >= 0 else None]
+        if value:
+            yield proc, _norm_prefix_path(value.decode("utf-8", "surrogateescape"))
 
 
 def _path_within(path: str, root: str) -> bool:
@@ -593,31 +602,31 @@ def mangohud_fps_cycle(exe_path: str = "", game_type: str = "",
 MANGOHUD_VALUE_MAX = 255
 
 
-def _ci_exists(base: str, rel: str) -> bool:
-    """base/rel exists, each part of rel matched ignoring case (an installer
-    may spell 'Program Files (x86)/ubisoft' its own way). Every spelling is
-    tried: on Linux 'Program Files' and 'program files' can both exist."""
-    parts = rel.split("/")
-    if not parts or parts == [""]:
-        return os.path.isdir(base)
-    low = parts[0].lower()
-    try:
-        hits = [e for e in os.listdir(base) if e.lower() == low]
-    except OSError:
-        return False
-    rest = "/".join(parts[1:])
-    return any(os.path.isdir(os.path.join(base, h))
-               and (not rest or _ci_exists(os.path.join(base, h), rest))
-               for h in hits)
-
-
 def mangohud_launchers_in_prefix(pfx: str) -> list:
     """[(label, names)] for the store launchers installed in this prefix."""
     drive_c = wine_data_root(pfx) / "drive_c" if pfx else None
     if not drive_c or not drive_c.is_dir():
         return []
+
+    # Store installers may use different casing, even in the same prefix.
+    # Share directory listings within this probe only, never across launches.
+    listings = {}
+
+    def installed(base, parts):
+        if base not in listings:
+            try:
+                listings[base] = [(n.lower(), n) for n in os.listdir(base)]
+            except OSError:
+                listings[base] = []
+        for lower, name in listings[base]:
+            if lower == parts[0]:
+                child = base / name
+                if child.is_dir() and (len(parts) == 1 or installed(child, parts[1:])):
+                    return True
+        return False
+
     found = [(label, names) for label, rel, names in _MH_LAUNCHER_GROUPS
-             if _ci_exists(drive_c, rel)]
+             if installed(drive_c, rel.lower().split("/"))]
     if found:
         found.append(("web views", _MH_WEBVIEWS))
     return found

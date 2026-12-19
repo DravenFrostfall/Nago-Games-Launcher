@@ -22,11 +22,11 @@ from .common import (
     PREFIXES_PATH, VERSION, XDG_DATA,
 )
 from .logs import _NAGOLog, log_command, log_env
-from .gog import comet_port_in_use, COMET_BIN, gog_tokens, spawn_comet, UMU_DEFAULT_SENTINEL
+from .gog import comet_port_in_use, COMET_BIN, gog_refresh_due, gog_tokens, spawn_comet, UMU_DEFAULT_SENTINEL
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
 from .prefix_paths import PENDING, has_wine_layout, prefix_directories
 from .display import (
-    _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
+    gamescope_hdr_cached, _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
     _hdr_connector_states, _hdr_tool_choice, invalidate_display_probe,
 )
 from .threads import _NAGOThread
@@ -514,10 +514,11 @@ class _LaunchPrepWorker(_NAGOThread):
             # Only independent probes overlap. Keep the two display reads
             # together (shared cache), and never get ahead of a user hook
             # that could change the GOG login. No pool on ordinary launches.
-            probe_hdr = _gamescope_active and _hdr_will_fire
+            need_hdr = _gamescope_active and _hdr_will_fire
+            probe_hdr = need_hdr and not gamescope_hdr_cached()
             probe_login = (comet and not pre_cmd and (_gamescope_active or _hdr_will_fire)
                            and COMET_BIN.exists() and (get_setting("comet_username", self._config) or "").strip()
-                           and not comet_port_in_use())
+                           and gog_refresh_due() and not comet_port_in_use())
             hdr_future = login_future = None
             if probe_hdr or probe_login:
                 from concurrent.futures import ThreadPoolExecutor
@@ -552,7 +553,7 @@ class _LaunchPrepWorker(_NAGOThread):
                 # while upscaling greys it out, so the DB can hold both flags.
                 if _gamescope_active:
                     prep["gamescope_res"] = _gamescope_resolution()
-                    if probe_hdr:
+                    if need_hdr:
                         prep["gamescope_hdr_ok"] = (hdr_future.result() if hdr_future is not None
                                                     else _gamescope_supports_hdr())
             except Exception as exc:

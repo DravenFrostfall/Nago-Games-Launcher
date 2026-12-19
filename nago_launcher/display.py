@@ -168,11 +168,9 @@ def _hdr_tool_choice() -> tuple[bool, bool]:
     desktop  = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
     is_kde   = "kde" in desktop or "plasma" in desktop
     is_gnome = "gnome" in desktop or "unity" in desktop
-    has_ksd  = bool(shutil.which("kscreen-doctor"))
-    has_gdct = bool(shutil.which("gdctl"))
-
-    use_ksd  = (is_kde and has_ksd) or (not is_kde and not is_gnome and has_ksd)
-    use_gdct = (is_gnome and has_gdct) or (not is_kde and not is_gnome and not has_ksd and has_gdct)
+    # Don't search the whole PATH for a tool this desktop won't use.
+    use_ksd = (is_kde or not is_gnome) and bool(shutil.which("kscreen-doctor"))
+    use_gdct = (is_gnome or (not is_kde and not use_ksd)) and bool(shutil.which("gdctl"))
     return use_ksd, use_gdct
 
 
@@ -373,6 +371,11 @@ _HDR_HOLDERS: "dict[int, str]" = {}
 # gamescope added the flag in v3.13; older builds error out with "unrecognised
 # option" and refuse to start. None = not probed yet; True/False = result.
 _GAMESCOPE_HDR_SUPPORT_CACHE: bool | None = None
+
+
+def gamescope_hdr_cached() -> bool:
+    """A cached True or False needs no background probe."""
+    return _GAMESCOPE_HDR_SUPPORT_CACHE is not None
 
 
 def _gamescope_supports_hdr() -> bool:

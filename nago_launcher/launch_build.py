@@ -347,7 +347,7 @@ def resolve_cwd(plan: LaunchPlan) -> None:
         return
     exe = Path(plan.game.get("exe_path") or "")
     parent = exe.parent
-    if exe.exists() and exe.is_file():
+    if exe.is_file():
         plan.cwd = str(parent)
     elif str(parent) not in ("", ".") and parent.is_dir():
         plan.cwd = str(parent)

@@ -46,6 +46,11 @@ The GOG comet header shows the sign-in link only while signed out. It
 opens the browser and arms clipboard detection for two minutes.
 Hide the idle GOG note once comet is installed. Keep progress and errors
 visible. NAGO skips comet when the saved player name is blank.
+Stage 4 skips worker pools for cached Gamescope support and fresh GOG
+credentials. Overlap only a due refresh with display setup, never a user
+hook. Keep the final credential and port checks. Test real GOG launches
+with comet already running, signed out and after expiry. Wine scans match
+whole environment keys. Keep store directory listings local to each probe.
 
 Option C is shared by all NAGOChoiceBar selectors, including Settings theme.
 Only the selected choice shows an accent check and tint. Reserve its width
@@ -68,8 +73,14 @@ Disabling upscaling preserves both settings.
 - RDR2 FSR 4 works since 88c0075. Test Insert with OptiScaler v10 Nightly
   and frame generation off (#1372/#1373 upstream). On 0.9.5 the menu hooks
   vulkan-1.dll, which VKD3D-Proton bypasses via winevulkan.dll.
-- Launch RDR2 (and a Ubisoft/EA game if any) and read the timeline in the
-  game log: which step is the long wait, and is "graphics up" the real game?
+- Stage 3 launch diagnostics use seconds from Play. Check RDR2 and Ubisoft/EA
+  in Game Log. Compare timeline updates for helpers, game restarts and API
+  detection with the actual menu time. Graphics can appear before sign-in.
+  Extra read-only probes back off after 60 s and stop by 240 s. Keep these
+  observations separate from termination, HDR and backup decisions.
+- [Stage 5 findings](docs/launcher-startup.md) cover five stores. Direct
+  launches verified in fixtures. Collect three RDR2 Play-to-menu timings
+  before changing launch options. Session reuse remains deferred.
 - Launcher import was tested only on a fake prefix (tests/isolated/
   launcher_fixture.py). Check real Rockstar, Ubisoft and Galaxy prefixes:
   names, chosen exes, and that the imported games launch.

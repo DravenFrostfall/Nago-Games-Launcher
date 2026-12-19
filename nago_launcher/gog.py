@@ -83,6 +83,11 @@ def gog_extract_code(text: str):
     return m.group(1) if m else None
 
 
+# Concurrent Play clicks can share a refresh. Sign-out must never wait on HTTP.
+_refresh_lock = threading.Lock()
+_credentials_lock = threading.Lock()
+
+
 def _gog_write_creds(data: dict) -> dict:
     """Stamp, persist and lock down a token response.
 
@@ -119,16 +124,41 @@ def _gog_token_request(**params) -> dict:
         raise GOGAuthError("GOG returned a malformed response.")
     if "refresh_token" not in data:
         raise GOGAuthError("GOG's response contained no refresh token.")
-    return _gog_write_creds(data)
+    return data
 
 
 def gog_login(code: str) -> dict:
     """Exchange a one-time authorization code for tokens and persist them."""
-    return _gog_token_request(
+    data = _gog_token_request(
         grant_type="authorization_code",
         code=code,
         redirect_uri=GOG_REDIRECT_URI,
     )
+    with _credentials_lock:
+        return _gog_write_creds(data)
+
+
+def _stored_tokens():
+    try:
+        data = json.loads(COMET_CREDS.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and "refresh_token" in data else None
+
+
+def _needs_refresh(data):
+    # Leave enough time for comet to use the access token.
+    return time.time() >= data.get("loginTime", 0) + data.get("expires_in", 3600) - 60
+
+
+def gog_refresh_due() -> bool:
+    """Only overlap login with display setup if it would require HTTP."""
+    with _credentials_lock:
+        data = _stored_tokens()
+    try:
+        return bool(data and _needs_refresh(data))
+    except (TypeError, ValueError):
+        return False  # spawn_comet handles malformed credentials after the hook
 
 
 def gog_tokens():
@@ -146,38 +176,34 @@ def gog_tokens():
     Note the refresh deliberately omits without_new_session=1. gogdl only sends
     that when minting a game-scoped token, never for the Galaxy client itself.
     """
-    if not COMET_CREDS.exists():
-        return None
-    try:
-        data = json.loads(COMET_CREDS.read_text())
-    except (OSError, ValueError):
-        return None
-    if "refresh_token" not in data:
-        return None
-    # 60s of slack so a token can't expire between this check and comet's use.
-    if time.time() >= data.get("loginTime", 0) + data.get("expires_in", 3600) - 60:
-        data = _gog_token_request(
+    with _refresh_lock:
+        with _credentials_lock:
+            data = _stored_tokens()
+        if not data or not _needs_refresh(data):
+            return data
+        fresh = _gog_token_request(
             grant_type="refresh_token",
             refresh_token=data["refresh_token"],
         )
-    return data
+        with _credentials_lock:
+            # Settings may have signed out or switched accounts during HTTP.
+            if _stored_tokens() != data:
+                return None
+            return _gog_write_creds(fresh)
 
 
 def gog_is_logged_in() -> bool:
     """Cheap presence check for UI state. Does not validate against GOG."""
-    if not COMET_CREDS.exists():
-        return False
-    try:
-        return "refresh_token" in json.loads(COMET_CREDS.read_text())
-    except (OSError, ValueError):
-        return False
+    with _credentials_lock:
+        return _stored_tokens() is not None
 
 
 def gog_logout() -> None:
     """Drop stored credentials. Does not revoke server-side — that is done from
     GOG's account page."""
     try:
-        COMET_CREDS.unlink()
+        with _credentials_lock:
+            COMET_CREDS.unlink()
     except OSError:
         pass
 

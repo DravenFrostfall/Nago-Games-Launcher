@@ -794,7 +794,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
     def _observe_startup(self, plan, proc, clicked: float, spawned: float) -> None:
         """Observe milestones, without making the game wait for monitoring.
 
-        These are first sightings relative to spawn. A short-lived stage may
+        These are first sightings relative to Play. A short-lived stage may
         escape sampling, so don't assign its duration to the next stage.
         """
         started = threading.Event()
@@ -827,7 +827,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
                                 continue
                             now = time.monotonic()
                             if comm == target and (pid != proc.pid or runner == "System Wine"):
-                                seen.setdefault("game", now)
+                                seen.setdefault("executable", now)
                             elif comm in (b"pv-adverb", b"srt-bwrap", b"bwrap"):
                                 seen.setdefault("container", now)
                             elif comm.startswith(b"wine"):
@@ -838,14 +838,14 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
                     if pending and (seen or rc == 0):
                         self._umu_started.emit(pending)
                         pending = []
-                    if rc is not None or "game" in seen:
+                    if rc is not None or "executable" in seen:
                         break
                     # Back off full /proc walks for long downloads and handoffs.
                     time.sleep(0.25 if time.monotonic() - spawned < 10 else 1.0)
-                parts = [f"NAGO {spawned - clicked:.3f}s"]
-                parts.extend(f"{label} +{t - spawned:.2f}s" for label, t in seen.items())
-                outcome = (f"first executable seen after {seen['game'] - clicked:.2f}s"
-                           if "game" in seen else "initial executable not seen in runner tree")
+                parts = [f"after Play: runner +{spawned - clicked:.3f}s"]
+                parts.extend(f"{label} +{t - clicked:.2f}s" for label, t in seen.items())
+                outcome = (f"first sighting of {exe}"
+                           if "executable" in seen else "initial executable not seen in runner tree")
                 msg = f"[launch time] {name}: {outcome} ({runner} · {' · '.join(parts)})"
                 self._timing_result.emit(token, msg)
             except RuntimeError:

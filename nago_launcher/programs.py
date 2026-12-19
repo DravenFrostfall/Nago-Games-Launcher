@@ -79,3 +79,27 @@ def windows_image(cmdline: bytes) -> str:
         return ""
     index = image.rfind(".exe")
     return image[:index + 4] if index >= 0 else image
+
+
+# Diagnostic labels only. Recognising a helper must never turn it into a
+# selectable Utility or an eligible termination target.
+_LOG_FAMILIES = {exe.lower(): family for family, _, names in _MH_LAUNCHER_GROUPS
+                 for exe in names if exe != "Launcher.exe"}
+_LOG_FAMILIES.update({
+    "socialclubhelper.exe": "Rockstar", "uplaywebcore.exe": "Ubisoft",
+    "epicgameslauncher.exe": "Epic", "epicwebhelper.exe": "Epic",
+    "steamwebhelper.exe": "Steam", "gameoverlayui.exe": "Steam",
+})
+
+
+def launcher_label(path: str) -> str:
+    """Identify a store client or helper without guessing from generic names."""
+    kind = launcher_kind(path)
+    if kind:
+        return {"rockstar": "Rockstar", "ubisoft": "Ubisoft", "ea": "EA",
+                "battlenet": "Battle.net", "gog": "GOG"}.get(kind, kind)
+    path = path.replace("\\", "/").lower()
+    name = path.rsplit("/", 1)[-1]
+    if name == "agent.exe" and "/battle.net/" in path:
+        return "Battle.net"
+    return _LOG_FAMILIES.get(name, "")
