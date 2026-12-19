@@ -46,6 +46,7 @@ from .run_in_prefix import _RunInPrefixWorker
 from .library_grid import _LibraryGrid
 from .removal import (
     _install_delete_target, _move_to_trash, _identity, prefix_delete_plan, _rmtree_checked,
+    _safe_prefix_folder,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
 from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
@@ -65,6 +66,9 @@ class LibraryPage(QWidget):
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
     running_changed = pyqtSignal()     # the set from running_ids() changed (sidebar dots)
     prefixes_changed = pyqtSignal()
+    # (name, job): folders the Trash refused after Remove; asks about a
+    # permanent delete on the UI thread (_offer_permanent_delete).
+    trash_refused = pyqtSignal(str, object)
     view_count = pyqtSignal(int)      # entries in this view, search ignored (-1 = loading)
     history_changed  = pyqtSignal()    # a game moved to History from here
 
@@ -73,6 +77,7 @@ class LibraryPage(QWidget):
     def __init__(self, config: dict, parent=None, is_tool: int = 0):
         super().__init__(parent)
         self.config = config
+        self.trash_refused.connect(self._offer_permanent_delete)
         _set_card_style_flags(config)
         # is_tool=0 → Library grid (games); is_tool=1 → Tools grid (Windows
         # launchers/mod managers, game_type='proton' + is_tool=1). Same class,
@@ -708,6 +713,7 @@ class LibraryPage(QWidget):
         # a bare path after restart, when it may belong to another entry.
         def _work():
             notes = []
+            refused_install = None
             # The install folder may itself be inside the prefix.
             if install is not None:
                 tgt, why = _install_delete_target(game)
@@ -720,16 +726,24 @@ class LibraryPage(QWidget):
                         notes.append("game folder moved to Trash")
                         _NAGOLog.session(f"[remove] trashed game folder {tgt}")
                     else:
-                        notes.append("game folder couldn't go to Trash — left in place")
+                        refused_install = tgt
                 else:
                     if _rmtree_checked(tgt, lambda rp: _identity(tgt) == identities[str(tgt)]):
                         notes.append("game folder deleted")
                         _NAGOLog.session(f"[remove] deleted game folder {tgt}")
                     else:
                         notes.append("game folder couldn't be deleted")
-            left = _wipe_paths(heavy, game, identities)
-            if left:
+            no_trash = []
+            left = _wipe_paths(heavy, game, identities, no_trash=no_trash)
+            if [p for p in left if p not in no_trash]:
                 notes.append("some folders were kept because deletion was unsafe or failed")
+            if no_trash or refused_install is not None:
+                try:
+                    self.trash_refused.emit(name, dict(
+                        paths=no_trash, install=refused_install,
+                        game=game, identities=identities))
+                except RuntimeError:
+                    pass
             if notes:
                 try:
                     self.status_message.emit(f"Removed {name} — " + "; ".join(notes))
@@ -740,6 +754,47 @@ class LibraryPage(QWidget):
             except RuntimeError:
                 pass
 
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _offer_permanent_delete(self, name, job):
+        """The Trash refused folders the user chose to delete (Remove). Ask
+        once about deleting them for good rather than leaving orphans."""
+        import html
+        install, paths = job.get("install"), list(job.get("paths") or [])
+        listed = ([install] if install is not None else []) + paths
+        if not listed:
+            return
+        where = "<br>".join(f"<code>{html.escape(str(p))}</code>" for p in listed)
+        box = NAGOMessageBox(
+            "warning", "Trash Unavailable",
+            f"These couldn't be moved to the Trash:<br><br>{where}"
+            "<br><br>Delete them permanently instead? This can't be undone.",
+            parent=self, buttons=("Delete Permanently", "Keep"), default_button="Keep")
+        box.exec()
+        if box.result_label() != "Delete Permanently":
+            self.status_message.emit(f"Removed {name} — kept what the Trash refused")
+            return
+        game, ids = job["game"], job["identities"]
+
+        def _work():
+            kept = []
+            if install is not None:
+                ok = (_install_delete_target(game)[0] == install
+                      and _identity(install) == ids.get(str(install))
+                      and _rmtree_checked(install, lambda rp: _identity(install) == ids.get(str(install))))
+                if not ok:
+                    kept.append(install)
+            kept += _wipe_paths(paths, game, ids, permanent=True)
+            for p in listed:
+                if p not in kept:
+                    _NAGOLog.session(f"[remove] deleted permanently (Trash refused) {p}")
+            msg = (f"Removed {name} — deleted permanently" if not kept else
+                   f"Removed {name} — {len(kept)} folder(s) couldn't be deleted")
+            try:
+                self.status_message.emit(msg)
+                self.prefixes_changed.emit()
+            except RuntimeError:
+                pass
         threading.Thread(target=_work, daemon=True).start()
 
     def _delete_game(self, gid: int):
@@ -1020,8 +1075,7 @@ class LibraryPage(QWidget):
             f"Move the Wine prefix for <b>{html.escape(gname)}</b> to the Trash?"
             "<br><br>This includes any installed games and saves inside it."
             f"{shared_html}"
-            f"<br><br><code>{html.escape(pfx_str)}</code>"
-            "<br><br>NAGO will keep it if Trash is unavailable.")
+            f"<br><br><code>{html.escape(pfx_str)}</code>")
         box = NAGOMessageBox(
             "warning", "Delete Prefix", warn_html,
             parent=self, buttons=("Delete", "Cancel"), default_button="Cancel",
@@ -1044,7 +1098,26 @@ class LibraryPage(QWidget):
                 raise RuntimeError(html.escape(reason))
             _how = _trash_or_delete_path(pfx, exclude_id=gid, confirmed=plan["confirmed"])
             if _how == "failed":
-                raise RuntimeError("Could not move the prefix to the Trash. The folder was kept.")
+                # Unsafe now (in use, changed, new sharer) → refuse as before.
+                # Safe but the Trash said no → ask about deleting for good
+                # instead of keeping it: kept prefixes became orphans.
+                def _safe(rp=None):
+                    return (_identity(pfx) == identity and not prefix_in_use_reason(pfx)
+                            and _safe_prefix_folder(pfx, gid, confirmed=plan["confirmed"]))
+                if not _safe():
+                    raise RuntimeError("The prefix is in use or changed. The folder was kept.")
+                ask = NAGOMessageBox(
+                    "warning", "Trash Unavailable",
+                    "The prefix couldn't be moved to the Trash.<br><br>"
+                    f"<code>{html.escape(pfx_str)}</code><br><br>"
+                    "Delete it permanently instead? This can't be undone.",
+                    parent=self, buttons=("Delete Permanently", "Keep"), default_button="Keep")
+                ask.exec()
+                if ask.result_label() != "Delete Permanently":
+                    return
+                if not _rmtree_checked(pfx, lambda rp: _safe()):
+                    raise RuntimeError("The prefix couldn't be deleted. See the session log.")
+                _NAGOLog.session(f"[prefix] deleted permanently (Trash refused) {pfx}")
             self.status_message.emit(f"Prefix deleted: {gname}")
             self.prefixes_changed.emit()
         except Exception as e:

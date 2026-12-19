@@ -57,6 +57,44 @@ class RemovalSafety(DesktopCase):
             self.page._delete_prefix(game)
         trash.assert_not_called()
 
+    def test_trash_refused_prefix_asks_then_deletes_permanently(self):
+        # Kept prefixes became orphans: when only the Trash says no, ask.
+        self.con.execute("UPDATE games SET prefix_owned=1")
+        self.con.commit()
+        game = self.page._entry_row(1)
+        self.replace(library_page, "_trash_or_delete_path", return_value="failed")
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.box.return_value.result_label.side_effect = ["Delete", "Keep"]
+            self.page._delete_prefix(game)
+            self.assertEqual(self.box.call_args_list[-1].args[1], "Trash Unavailable")
+            self.assertTrue(self.pfx.exists())          # Keep keeps it
+            self.box.return_value.result_label.side_effect = ["Delete", "Delete Permanently"]
+            self.page._delete_prefix(game)
+        self.assertFalse(self.pfx.exists())
+
+    def test_remove_collects_trash_refusals_for_a_permanent_delete(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        self.replace(removal, "_trash_or_delete_path", return_value="failed")
+        game = dict(self.game, prefix_owned=1)
+        ids = {str(self.pfx): removal._identity(self.pfx)}
+        removal.remove_row(game)
+        no_trash = []
+        self.assertEqual(removal._wipe_paths([self.pfx], game, ids, no_trash=no_trash), [self.pfx])
+        self.assertEqual(no_trash, [self.pfx])
+        self.assertTrue(self.pfx.exists())
+        self.assertEqual(removal._wipe_paths([self.pfx], game, ids, permanent=True), [])
+        self.assertFalse(self.pfx.exists())
+
+    def test_permanent_delete_clears_write_protected_folders(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        locked = self.pfx / "drive_c" / "Locked"
+        locked.mkdir()
+        (locked / "file").write_text("x")
+        locked.chmod(0o500)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o700))
+        self.assertTrue(removal._rmtree_checked(self.pfx))
+        self.assertFalse(self.pfx.exists())
+
     def test_prefix_becomes_busy_while_confirmation_is_open(self):
         self.replace(removal, "_unsafe_delete_target", return_value="")
         self.replace(prefix.shutil, "which", return_value="gio")

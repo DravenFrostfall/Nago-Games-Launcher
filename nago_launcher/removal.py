@@ -649,9 +649,21 @@ def _rmtree_checked(path, also_ok=None) -> bool:
     if why or (also_ok is not None and not also_ok(rp)):
         _NAGOLog.session(f"[wipe] refused {rp}: {why or 'failed ownership check'}")
         return False
+    def _unlock(func, p, exc):
+        # A write-protected folder (store launchers leave some) blocks the
+        # delete of everything in it. Ours to delete was checked above, so
+        # give the owner write access and retry once; else re-raise.
+        if not isinstance(exc, PermissionError):
+            raise exc
+        parent = os.path.dirname(p)
+        os.chmod(parent, os.stat(parent).st_mode | 0o700)
+        if os.path.isdir(p) and not os.path.islink(p):
+            os.chmod(p, os.stat(p).st_mode | 0o700)
+        func(p)
+
     try:
         if os.path.isdir(rp) and not os.path.islink(rp):
-            shutil.rmtree(rp)
+            shutil.rmtree(rp, onexc=_unlock)
         else:
             os.unlink(rp)
         return True
@@ -763,9 +775,17 @@ def _finish_pending_wipes():
         _NAGOLog.session("[wipe] Interrupted deletions preserved for manual review.")
 
 
-def _wipe_paths(paths, game=None, identities=None):
-    """Revalidate each approved resource. Never replay bare paths."""
+def _wipe_paths(paths, game=None, identities=None, *, permanent=False, no_trash=None):
+    """Revalidate each approved resource. Never replay bare paths.
+
+    Trash first: the dialog promises everything goes to the Trash. A folder
+    that passed every safety check but that the Trash refused goes into
+    `no_trash` (when given), so the caller can ask the user about deleting
+    it for good; quietly keeping it is how orphaned prefixes piled up.
+    permanent=True is that second step, after the user said yes: the same
+    checks again, then a real delete."""
     from .backup_engine import _lock_for
+    from .prefix import prefix_in_use_reason
 
     def remove_one(p, expected):
         if not expected or _identity(p) != expected:
@@ -776,13 +796,27 @@ def _wipe_paths(paths, game=None, identities=None):
         allowed = _game_backup_dirs(game, rows)
         if game.get("id"):
             if p == _prefix_wipe_target(game):
-                return _identity(p) == expected and _trash_or_delete_path(p) != "failed"
+                def safe(rp=None):
+                    return (_identity(p) == expected and _safe_prefix_folder(p)
+                            and not prefix_in_use_reason(p))
+                if permanent:
+                    return safe() and _rmtree_checked(p, lambda rp: safe())
+                if _trash_or_delete_path(p) != "failed":
+                    return True
+                if no_trash is not None and safe():
+                    no_trash.append(p)
+                return False
             allowed.extend(_comet_gameplay_dirs(game, rows))
             allowed.append(_shader_cache_target(game))
-        # Trash, never a permanent delete: the dialog promises everything
-        # goes to the Trash, and save backups may be the only copy left.
-        # If the Trash fails the folder stays (reported as kept).
-        return p in allowed and _identity(p) == expected and _move_to_trash(p)
+        if p not in allowed or _identity(p) != expected:
+            return False
+        if permanent:
+            return _rmtree_checked(p, lambda rp: _identity(p) == expected)
+        if _move_to_trash(p):
+            return True
+        if no_trash is not None and _identity(p) == expected:
+            no_trash.append(p)
+        return False
 
     if not game or not identities:
         return list(paths)
