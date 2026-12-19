@@ -18,7 +18,7 @@ from ..display import invalidate_display_probe
 from ..tools import SteamPlaytimeWorker
 from ..processes import _any_pid_alive, _steam_app_busy, _steam_running_pid_map
 from ..wine_reg import (
-    _prefix_service_images, _restore_tool_dpi, _SVC_GRACE_S, _SVC_KILL_AFTER_S,
+    _prefix_service_images, _restore_tool_dpi, _SVC_GRACE_S, _SVC_HANDOFF_GRACE_S, _SVC_KILL_AFTER_S,
     _wine_procs_by_prefix,
 )
 from ..run_in_prefix import _fire_steam_exit_post_cmd_async
@@ -136,7 +136,13 @@ class SessionMonitor:
                 continue
             names = ", ".join(sorted({p.rsplit("\\", 1)[-1] for _, p in svcs}))
             if w["termed"] is None:
-                if now - w["idle_since"] < _SVC_GRACE_S:
+                session = self._windows.get(gid)
+                # A store stub may still be handing off to its client. Wait
+                # longer, but never forever: a cancelled sign-in leaves only
+                # services, which keep the runner (and the card) alive.
+                grace = (_SVC_HANDOFF_GRACE_S if session and session.awaiting_client()
+                         else _SVC_GRACE_S)
+                if now - w["idle_since"] < grace:
                     continue
                 sig, w["termed"] = signal.SIGTERM, now
                 _NAGOLog.launch(f"leftover svc   {w['name']}: app closed, only services "

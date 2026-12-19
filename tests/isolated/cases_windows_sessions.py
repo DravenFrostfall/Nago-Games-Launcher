@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from nago_launcher import config, gog, launch, launch_build, processes, programs, runners
-from nago_launcher.lifecycle import termination, windows
+from nago_launcher.lifecycle import monitor, termination, windows
 from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
 
@@ -14,7 +14,7 @@ GAME = (40, r"z:\games\rdr2\rdr2.exe")
 OTHER = (50, r"z:\games\rdr2\editor.exe")
 
 
-class WindowsSessionTests(DesktopCase):
+class SessionCase(DesktopCase):
     def setUp(self):
         super().setUp()
         self.page = LibraryPage(config.load_config())
@@ -39,6 +39,8 @@ class WindowsSessionTests(DesktopCase):
         self.session.observe(now, rows, set(tree), self.graphics)
         self.host._poll_running_games()
 
+
+class WindowsSessionTests(SessionCase):
     def test_rdr2_rockstar_sign_in_cannot_trigger_exit_actions(self):
         self.graphics.return_value.api = "vulkan"
         self.observe(2.6, [GAME])
@@ -236,3 +238,120 @@ class WindowsSessionTests(DesktopCase):
         self.observe(10, [])
         self.observe(200, [])
         self.finish.assert_not_called()
+
+
+SERVICE = (80, r"c:\program files\rockstar games\launcher\rockstarservice.exe")
+
+
+class _SyncThread:
+    def __init__(self, target, **_):
+        self.target = target
+
+    def start(self):
+        self.target()
+
+
+class StuckSessionTests(SessionCase):
+    """Force Terminate and leftover services must always be able to end a session."""
+
+    def force(self, peers=()):
+        warn = []
+        self.host.status_warning.connect(warn.append)
+        self.replace(self.host, "_prefix_peers_running", return_value=list(peers))
+        self.replace(termination.threading, "Thread", _SyncThread)
+        sweep = self.replace(termination, "_kill_wineserver_for_prefix")
+        with (patch.object(termination, "NAGOMessageBox") as prompt,
+              patch.object(os, "getpgid", return_value=999),
+              patch.object(os, "killpg") as group,
+              patch.object(termination, "stop_verified", return_value=1) as stop):
+            prompt.return_value.result_label.return_value = "Force Terminate"
+            self.host.terminate(self.game)
+        return warn, group, sweep, stop
+
+    def assert_whole_launch_stopped(self, warn, group, sweep, stop):
+        self.assertEqual(warn, [])
+        group.assert_called_once_with(999, termination.signal.SIGKILL)
+        self.assertEqual(sweep.call_args.args[0], self.session.prefix)
+        stop.assert_not_called()
+
+    def test_launcher_left_open_after_game_quits(self):
+        self.observe(1, [CLIENT, GAME])
+        self.observe(60, [CLIENT])
+        self.assert_whole_launch_stopped(*self.force())
+        self.assertTrue(self.session.forced)
+
+    def test_crash_reporter_left_after_game(self):
+        self.observe(1, [GAME])
+        self.observe(60, [(71, r"z:\games\rdr2\crashreporter.exe")])
+        self.assert_whole_launch_stopped(*self.force())
+
+    def test_unrecognised_game_exe_stops_runner_group(self):
+        self.observe(1, [(70, r"z:\elsewhere\realgame.exe")])
+        self.assert_whole_launch_stopped(*self.force())
+
+    def test_missing_snapshot_still_stops_launch(self):
+        self.host._windows.pop(1)
+        warn, group, sweep, stop = self.force()
+        self.assertEqual(warn, [])
+        group.assert_called_once()
+        self.assertEqual(sweep.call_args.args[0], self.session.prefix)
+
+    def test_shared_prefix_keeps_other_programs(self):
+        self.observe(1, [CLIENT, GAME])
+        self.observe(60, [CLIENT])
+        warn, group, sweep, stop = self.force(peers=["Rockstar Launcher"])
+        group.assert_not_called()
+        sweep.assert_not_called()
+        self.assertIn("Rockstar Launcher", warn[0])
+
+    def test_program_running_before_launch_blocks_sweep(self):
+        self.session = windows.WindowsSession(self.game, self.root, [OTHER], self.proc)
+        self.host._windows[1] = self.session
+        self.observe(1, [OTHER, CLIENT])
+        self.replace(termination, "snapshot", return_value=(self.session.prefix, [OTHER, CLIENT]))
+        warn, group, sweep, _ = self.force()
+        group.assert_not_called()
+        sweep.assert_not_called()
+        self.assertIn("already running", warn[0])
+
+    def test_verified_game_still_only_stops_targets(self):
+        self.observe(1, [CLIENT, GAME])
+        warn, group, sweep, stop = self.force()
+        stop.assert_called_once_with(((40, 140),), self.session)
+        group.assert_not_called()
+        sweep.assert_not_called()
+
+    def services_end_after(self, seconds):
+        self.host._svc_watch[1] = dict(pfx=str(self.root), name="Game", armed=False,
+                                       idle_since=None, termed=None, live=())
+        self.replace(monitor, "_wine_procs_by_prefix",
+                     return_value={self.session.prefix: [SERVICE]})
+        self.replace(monitor, "_prefix_service_images", return_value=frozenset({SERVICE[1]}))
+        kill = self.replace(monitor.os, "kill")
+        clock = self.replace(monitor.time, "monotonic", return_value=100)
+        self.host._watch_leftover_services()
+        clock.return_value = 100 + seconds - 1
+        self.host._watch_leftover_services()
+        kill.assert_not_called()
+        clock.return_value = 100 + seconds
+        self.host._watch_leftover_services()
+        kill.assert_called_once_with(SERVICE[0], monitor.signal.SIGTERM)
+
+    def test_cancelled_sign_in_ends_leftover_services(self):
+        self.graphics.return_value = None
+        self.observe(1, [GAME])
+        self.observe(5, [CLIENT])
+        self.assertTrue(self.session.protect_services())
+        self.observe(30, [SERVICE])
+        self.assertFalse(self.session.protect_services())
+        self.assertFalse(self.session.awaiting_client())
+        self.services_end_after(monitor._SVC_GRACE_S)
+
+    def test_store_prefix_without_client_waits_longer_but_not_forever(self):
+        self.session.store_installed = True
+        self.graphics.return_value = None
+        self.observe(1, [GAME])
+        self.observe(60, [SERVICE])
+        self.assertFalse(self.session.protect_services())
+        self.assertTrue(self.session.awaiting_client())
+        self.services_end_after(monitor._SVC_HANDOFF_GRACE_S)

@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 19 Dec 2026 by Codex on `develop`._
+_Last updated 19 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -155,7 +155,14 @@ Disabling upscaling preserves both settings.
   game PID may delay cleanup after runner exit. No handoff timers. Retest
   through the main menu and quit. Check HDR, playtime and backup timing.
   Card Force Terminate verifies Wine process identities with pidfds.
-  Never sweep a whole prefix from the card. Test sign-in, playtime, HDR,
+  With no identified game process (launcher or helper left open, exe not
+  recognised, no snapshot, failed watch) it kills the runner's group and
+  sweeps the prefix, but only when no other entry or pre-launch program
+  uses it; otherwise it names them and refuses. Shared prefixes never get
+  killpg: the runner's group can hold the wineserver's helpers.
+  awaiting_client only lengthens the leftover-service grace (45 s), and
+  ends once a client came and went (cancelled sign-in): protecting
+  services forever left the card on Running. Test sign-in, playtime, HDR,
   backups, upscaling and termination beside a second live Utility.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like

@@ -870,6 +870,7 @@ def _restore_tool_dpi(reg_bin: str, env: dict, win_exe_path: str = "",
 # registered services (and Wine's own C:\windows processes) is left.
 # Opt-out: NAGO_KEEP_SERVICES=1 in the entry's or the global env vars.
 _SVC_GRACE_S = 6      # app gone, only services left for this long → end them
+_SVC_HANDOFF_GRACE_S = 45  # same, while a store stub's client may still appear
 _SVC_KILL_AFTER_S = 4  # still alive this long after SIGTERM → SIGKILL
 _SVC_IMAGEPATH_RE = re.compile(r'^"ImagePath"=(?:str\(2\):)?"(.*)"\s*$', re.IGNORECASE)
 _svc_imagepath_cache: dict = {}   # system.reg path -> (mtime, frozenset)

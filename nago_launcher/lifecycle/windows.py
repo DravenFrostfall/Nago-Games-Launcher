@@ -78,6 +78,7 @@ class WindowsSession:
         self.stop = threading.Event()
         self.images = {}
         self.clients = set()
+        self.clients_seen = False
         self.store_installed = False
 
     def _host_path(self, path):
@@ -119,6 +120,7 @@ class WindowsSession:
         exact, related, helpers = roles or self.classify(rows)
         self.clients = {pid for pid, path in rows if launcher_kind(path)}
         self.launcher |= bool(self.clients)
+        self.clients_seen |= bool(self.clients)
         # A bootstrapper can start a differently named game in its install
         # directory. Only accept that child with lineage or graphics evidence.
         # A confirmed child may be reparented when the runner exits.
@@ -162,7 +164,18 @@ class WindowsSession:
         # Runs in the watcher, outside the UI and launch preparation.
         self.store_installed = bool(mangohud_launchers_in_prefix(self.prefix))
 
+    def awaiting_client(self):
+        """A store stub has gone and its client may still be on the way.
+
+        Once a client has come and gone (sign-in cancelled, launcher closed)
+        nothing else is coming: leftover services must be ended again or the
+        runner never exits and the card is stuck on Running. The monitor gives
+        this state a longer grace instead of protecting services forever."""
+        return bool((self.launcher or self.store_installed) and not self.tool
+                    and self.rendered is None and not self.targets
+                    and not (self.clients_seen and not self.clients))
+
     def protect_services(self):
-        awaiting_client = ((self.launcher or self.store_installed) and not self.tool
-                           and self.rendered is None and not self.targets)
-        return bool(self.before or self.failed or self.clients or awaiting_client)
+        # awaiting_client() is deliberately not here: it only lengthens the
+        # leftover-service grace (monitor.py), it never blocks it.
+        return bool(self.before or self.failed or self.clients)
