@@ -41,7 +41,7 @@ from .prefix_paths import wine_data_root
 from .prefix import (
     mangohud_add_launcher_blacklist, mangohud_fps_cycle,
     no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
-    PrefixLookupError, prefix_location_error, resolve_prefix,
+    PrefixLookupError, prefix_location_error, resolve_prefix, writecopy_stores,
 )
 from .game_settings import FpsLimiter, fps_choice
 from .launch_options import (
@@ -241,6 +241,14 @@ def _windows_command(host, plan: LaunchPlan) -> None:
             _NAGOLog.launch(
                 f"shared prefix    RUNNER MISMATCH vs {', '.join(mismatch)} "
                 f"(this launch: {proton_arg})")
+
+    # Store launchers' copy protection checks memory behaviour that GE-Proton
+    # only matches with writecopy. Through auto_env, so your own value wins.
+    stores = writecopy_stores(pfx, game.get("exe_path", ""))
+    if stores:
+        plan.auto_env["PROTON_USE_WRITECOPY"] = "1"
+        _NAGOLog.launch(f"writecopy        on ({', '.join(stores)}) — PROTON_USE_WRITECOPY=1, "
+                        "read by GE-Proton only")
 
     # Launch speed: umu's runtime update check and the auto runners' GitHub
     # check run at most once a day (_UMU_CHECK_EVERY_S). Through auto_env, so

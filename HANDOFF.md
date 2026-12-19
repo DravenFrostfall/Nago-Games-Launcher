@@ -169,6 +169,11 @@ Disabling upscaling preserves both settings.
   ends once a client came and went (cancelled sign-in): protecting
   services forever left the card on Running. Test sign-in, playtime, HDR,
   backups, upscaling and termination beside a second live Utility.
+- **Writecopy.** GE-Proton enables writecopy for STORE=ubisoft/ea/battlenet.
+  NAGO sets PROTON_USE_WRITECOPY=1 via auto_env instead (STORE feeds umu
+  protonfixes, which NAGO keeps off) when the exe is one of those launchers
+  or one is installed in the prefix. User env wins. Valve Proton ignores it.
+  Untested on real launchers; check the launch log's writecopy line.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like
   winedmo → Force GStreamer on Proton-CachyOS.

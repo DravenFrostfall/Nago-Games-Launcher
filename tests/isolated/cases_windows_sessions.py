@@ -3,7 +3,7 @@ import os
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from nago_launcher import config, gog, launch, launch_build, processes, programs, runners
+from nago_launcher import config, gog, launch, launch_build, prefix, processes, programs, runners
 from nago_launcher.lifecycle import monitor, termination, windows
 from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
@@ -12,6 +12,7 @@ from profile_case import DesktopCase
 CLIENT = (30, r"c:\program files\rockstar games\launcher\launcher.exe")
 GAME = (40, r"z:\games\rdr2\rdr2.exe")
 OTHER = (50, r"z:\games\rdr2\editor.exe")
+UBISOFT_LAUNCHER = r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\upc.exe"
 
 
 class SessionCase(DesktopCase):
@@ -420,3 +421,32 @@ class StuckSessionTests(SessionCase):
         self.assertFalse(self.session.warm)
         self.session = windows.WindowsSession(self.game, self.root, [svc, OTHER], self.proc)
         self.assertTrue(self.session.warm)
+
+
+class WritecopyTests(SessionCase):
+    def plan_env(self, env_vars=""):
+        exe = self.root / "Game.exe"
+        exe.touch()
+        game = dict(self.game, exe_path=str(exe), env_vars=env_vars)
+        self.replace(runners, "find_umu_run", return_value="/fixture/umu-run")
+        self.replace(launch_build, "_per_game_shader_cache_on", return_value=False)
+        self.replace(self.host, "_prefix_peers_running", return_value=[])
+        prep = dict(gamescope_active=False, gamescope_res=(1920, 1080, 60), gamescope_hdr_ok=True)
+        plan = launch_build.new_plan(self.host, game, prep)
+        launch_build.fill_plan(self.host, plan)
+        return plan.env
+
+    def test_store_launchers_turn_on_writecopy(self):
+        self.assertEqual(prefix.writecopy_stores(str(self.root)), [])
+        self.assertNotIn("PROTON_USE_WRITECOPY", self.plan_env())
+        (self.root / "drive_c/program files (x86)/ubisoft/Ubisoft Game Launcher").mkdir(parents=True)
+        (self.root / "drive_c/Program Files (x86)/Battle.net").mkdir(parents=True)
+        self.assertEqual(prefix.writecopy_stores(str(self.root)), ["Ubisoft", "Battle.net"])
+        self.assertEqual(self.plan_env().get("PROTON_USE_WRITECOPY"), "1")
+        # Your own value always wins.
+        self.assertEqual(self.plan_env("PROTON_USE_WRITECOPY=0").get("PROTON_USE_WRITECOPY"), "0")
+
+    def test_launcher_exe_itself_counts(self):
+        self.assertEqual(prefix.writecopy_stores(str(self.root), r"C:\EA\EADesktop.exe"), ["EA"])
+        self.assertEqual(prefix.writecopy_stores(str(self.root), UBISOFT_LAUNCHER), ["Ubisoft"])
+        self.assertEqual(prefix.writecopy_stores(str(self.root), CLIENT[1]), [])

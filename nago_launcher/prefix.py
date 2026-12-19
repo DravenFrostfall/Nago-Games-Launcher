@@ -13,7 +13,7 @@ from .config import get_setting, merge_save_config, read_config
 from .common import OPTISCALER_HOME, PREFIXES_PATH, UMU_BIN, UMU_HOME
 from .logs import _NAGOLog
 from .db import db_con
-from .programs import MANGOHUD_LAUNCHER_BLACKLIST, _MH_LAUNCHER_GROUPS, _MH_WEBVIEWS
+from .programs import MANGOHUD_LAUNCHER_BLACKLIST, _MH_LAUNCHER_GROUPS, _MH_WEBVIEWS, launcher_kind
 from .prefix_paths import PENDING, PENDING_NAME, directory_identity, wine_data_root
 
 
@@ -602,14 +602,14 @@ def mangohud_fps_cycle(exe_path: str = "", game_type: str = "",
 MANGOHUD_VALUE_MAX = 255
 
 
-def mangohud_launchers_in_prefix(pfx: str) -> list:
-    """[(label, names)] for the store launchers installed in this prefix."""
+def _installed_dirs(pfx: str, rels) -> set:
+    """Which of these drive_c-relative folders exist in the prefix.
+
+    Store installers may use different casing, even in the same prefix.
+    Share directory listings within this probe only, never across launches."""
     drive_c = wine_data_root(pfx) / "drive_c" if pfx else None
     if not drive_c or not drive_c.is_dir():
-        return []
-
-    # Store installers may use different casing, even in the same prefix.
-    # Share directory listings within this probe only, never across launches.
+        return set()
     listings = {}
 
     def installed(base, parts):
@@ -625,10 +625,39 @@ def mangohud_launchers_in_prefix(pfx: str) -> list:
                     return True
         return False
 
-    found = [(label, names) for label, rel, names in _MH_LAUNCHER_GROUPS
-             if installed(drive_c, rel.lower().split("/"))]
+    return {rel for rel in rels if installed(drive_c, rel.lower().split("/"))}
+
+
+def mangohud_launchers_in_prefix(pfx: str) -> list:
+    """[(label, names)] for the store launchers installed in this prefix."""
+    present = _installed_dirs(pfx, [rel for _, rel, _ in _MH_LAUNCHER_GROUPS])
+    found = [(label, names) for label, rel, names in _MH_LAUNCHER_GROUPS if rel in present]
     if found:
         found.append(("web views", _MH_WEBVIEWS))
+    return found
+
+
+# GE-Proton turns on its "writecopy" memory fix (WINE_SIMULATE_WRITECOPY) for
+# STORE=ubisoft/ea/battlenet. NAGO sets PROTON_USE_WRITECOPY=1 instead of
+# STORE: STORE is umu's protonfixes key, and NAGO keeps protonfixes off.
+# Valve's Proton has no such option; builds that don't read it ignore it.
+_WRITECOPY_STORES = (
+    ("Ubisoft", "Program Files (x86)/Ubisoft/Ubisoft Game Launcher"),
+    ("EA", "Program Files/Electronic Arts"),
+    ("Battle.net", "Program Files (x86)/Battle.net"),
+)
+_WRITECOPY_KINDS = {"ubisoft": "Ubisoft", "ea": "EA", "battlenet": "Battle.net"}
+
+
+def writecopy_stores(pfx: str, exe_path: str = "") -> list:
+    """Store labels that call for writecopy: the launched exe is one of those
+    launchers, or one is installed in the prefix the game runs in."""
+    found = []
+    own = _WRITECOPY_KINDS.get(launcher_kind(exe_path))
+    if own:
+        found.append(own)
+    present = _installed_dirs(pfx, [rel for _, rel in _WRITECOPY_STORES])
+    found += [label for label, rel in _WRITECOPY_STORES if rel in present and label not in found]
     return found
 
 
