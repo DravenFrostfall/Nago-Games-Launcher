@@ -161,6 +161,30 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._opti_patcher_cb.setChecked(True)
         self.assertEqual(self.edit(back_to_nago)["optiscaler_dll"], "asi:auto+optipatcher")
 
+    def test_system_wine_disables_proton_without_erasing_it(self):
+        from nago_launcher.gog import SYSTEM_WINE_SENTINEL
+        self.con.execute("UPDATE games SET is_tool=1, optiscaler_dll='winmm.dll+proton'")
+        self.con.commit()
+
+        def check(d):
+            self.show_display(d)
+            selector = d.proton_selector.combo
+            proton = d._opti_mode.button(d._OPTI_PROTON)
+            wine = selector.findData(SYSTEM_WINE_SENTINEL)
+            self.assertGreaterEqual(wine, 0)
+            original = selector.currentIndex()
+            selector.setCurrentIndex(wine)
+            self.assertFalse(proton.isEnabled())
+            self.assertFalse(d._opti_dll_combo.isEnabled())
+            self.assertIn("System Wine", d._opti_warn_lbl.text())
+            selector.setCurrentIndex(original)
+            self.assertTrue(proton.isEnabled())
+            self.assertTrue(d._opti_dll_combo.isEnabled())
+            selector.setCurrentIndex(wine)
+
+        with patch("nago_launcher.combos.find_system_wine", return_value={"label": "System Wine"}):
+            self.assertEqual(self.edit(check)["optiscaler_dll"], "winmm.dll+proton")
+
     def test_warning_only_when_the_proton_build_cant_load_it(self):
         from nago_launcher.game_editor import graphics
         for support, warned in ((True, False), (None, False), (False, True)):
@@ -194,9 +218,46 @@ class EditDialogTests(cases_dialog.DialogCase):
                 d._opti_mode.button(d._OPTI_OFF).click()
         self.edit(check)
 
+    def test_configure_upscale_stages_model_and_crop_until_game_save(self):
+        from nago_launcher.game_editor.upscale import UpscaleDialog
+
+        def check(d):
+            self.show_display(d)
+            d._upscale_cb.setChecked(True)
+
+            def configure(dialog):
+                self.assertEqual(dialog.values(), ("fast", ""))
+                dialog.model.setCurrentIndex(dialog.model.findData("8x32"))
+                for i, field in enumerate(dialog.fields):
+                    field.setText(str(i + 1))
+                dialog.apply.click()
+                return dialog.result()
+
+            def reset(dialog):
+                self.assertEqual(dialog.values(), ("8x32", "1,2,3,4"))
+                dialog.reset.click()
+                self.assertEqual(dialog.values(), ("fast", ""))
+                dialog.cancel.click()
+                return dialog.result()
+
+            for action in (configure, reset):
+                with patch.object(UpscaleDialog, "exec", action):
+                    d._upscale_config_btn.click()
+                self.assertEqual((d._upscale_model, d._upscale_crop), ("8x32", "1,2,3,4"))
+                self.assertFalse(self.row()["upscale_crop"])
+
+        row = self.edit(check)
+        self.assertEqual((row["upscale_model"], row["upscale_crop"]), ("8x32", "1,2,3,4"))
+
+        def reopen(d):
+            self.assertEqual((d._upscale_model, d._upscale_crop), ("8x32", "1,2,3,4"))
+            d._upscale_cb.setChecked(False)
+        row = self.edit(reopen)
+        self.assertEqual((row["upscale_model"], row["upscale_crop"]), ("8x32", "1,2,3,4"))
+
     def test_display_worst_case_needs_no_scrollbar(self):
         # The dialog's fixed height (EDIT_H) is sized for Display at its
-        # tallest: two-line OptiScaler warning, rt-upscaler open, scan line.
+        # tallest: two-line OptiScaler warning, rt-upscaler enabled, scan results.
         # Checked by the scrollbar itself: the content's minimumSizeHint
         # leaves out word-wrapped lines and once passed at 13 px too short.
         from PyQt6.QtWidgets import QScrollArea
@@ -215,19 +276,60 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._lock_height()
             d._v2_go("display")
             d.show()
+            self.app.processEvents()
+            # Simulate the scan completing after the dialog is already open.
+            d._fsr_scan_token = object()
+            d._on_fsr_scan_done(d._fsr_scan_token, [("FSR 2", "plain"), ("DLSS 2 (2.2.10)", "plain")])
+            self.app.processEvents()
+            footer = d._fsr_detect_lbl
+            self.assertIn("Game support", footer.text())
+            pane = d._v2_pages["display"]
+            self.assertIsInstance(pane, QScrollArea)
+            configure = d._upscale_config_btn
+            controls = [d._hdr_cb, d._gamescope_cb, d._fsr4_cb, d._overlay_cb,
+                        d._fps_limiter, d._fps_limit_combo, d._opti_mode,
+                        d._opti_dll_combo, d._opti_patcher_cb, d._opti_ini_edit_btn,
+                        d._opti_ini_reset_btn, d._upscale_cb, configure, footer]
+
+            def positions():
+                for _ in range(3):
+                    self.app.processEvents()
+                self.assertEqual(pane.verticalScrollBar().maximum(), 0)
+                self.assertEqual(footer.geometry().bottom(), pane.widget().rect().bottom())
+                for w in controls:
+                    self.assertTrue(w.isVisible())
+                return [(w.mapTo(d, w.rect().topLeft()), w.size()) for w in controls]
+
+            original = positions()
+            self.assertFalse(d._opti_warn_lbl.isVisible())
+            self.assertFalse(configure.isEnabled())
             d._upscale_cb.setChecked(True)
-            d._fsr_detect_lbl.setText("Game supports:  FSR 2 | DLSS 2 (2.2.10)")
-            d._fsr_detect_lbl.setVisible(True)
+            self.assertEqual(positions(), original)
+            self.assertTrue(configure.isEnabled())
+            support.return_value = False
             d._refresh_opti_dll_states()
-            for _ in range(3):
-                self.app.processEvents()
-            self.assertGreater(d._opti_warn_lbl.height(), 22)   # two lines (one is ~14)
-            pane = d._opti_mode.parentWidget()
-            while not isinstance(pane, QScrollArea):
-                pane = pane.parentWidget()
-            self.assertEqual(pane.verticalScrollBar().maximum(), 0)
+            self.assertEqual(positions(), original)
+            warning = d._opti_warn_lbl
+            self.assertTrue(warning.isVisible())
+            self.assertGreater(warning.height(), 22)
+            method = d._opti_dll_combo
+            bottom = method.mapTo(pane.widget(), method.rect().bottomLeft()).y()
+            self.assertLess(bottom, warning.y())
+            patcher = d._opti_patcher_cb
+            self.assertLess(warning.geometry().bottom(),
+                            patcher.mapTo(pane.widget(), patcher.rect().topLeft()).y())
+            self.assertLessEqual(warning.heightForWidth(warning.width()), warning.height())
+            d._on_fsr_scan_done(d._fsr_scan_token, [
+                ("FSR 3.1 · FSR 4 upgrade on DX12", "good"),
+                ("DLSS 4 (310.1.2) + FG + RR", "plain"),
+                ("XeSS 2.0.0 + FG", "plain"), ("OptiScaler installed", "warn")])
+            self.assertEqual(positions(), original)
+            self.assertLessEqual(footer.heightForWidth(footer.width()), footer.height())
+            d._upscale_cb.setChecked(False)
+            d._on_fsr_scan_done(d._fsr_scan_token, [])
+            self.assertEqual(positions(), original)
         from nago_launcher.game_editor import graphics
-        with patch.object(graphics, "proton_supports_optiscaler", return_value=False):
+        with patch.object(graphics, "proton_supports_optiscaler", return_value=True) as support:
             self.edit(check)
 
     def test_off_saves_nothing(self):

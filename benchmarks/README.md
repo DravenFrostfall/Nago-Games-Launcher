@@ -66,3 +66,7 @@ python3 benchmarks/audit.py --sizes 50 1000 --output /tmp/startup-interactions.j
 ```
 
 The [startup follow-up](../docs/performance-startup.md) compares matching cases from the two Step 1 datasets. RSS is sampled before scrolling. Cards without artwork retain their placeholder after first paint, so scrolling through the full library can increase memory use.
+
+## Virtualized grid comparison
+
+Run `python3 benchmarks/grid.py --runs 3 --output /tmp/nago-grid.json` from the repository root. The default cases are 50 and 1,000 plain games and 250 with cached artwork. Override with `--sizes 100 500 --covers 1000` or skip covers with `--covers 0`. The two printed columns are current and pooled. Each pair uses a disposable home and separate processes. Artwork cases populate the cache with an extra cold run outside the comparison. See [method, results and limitations](../docs/performance-grid.md).

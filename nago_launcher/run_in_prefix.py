@@ -68,7 +68,7 @@ class _RunInPrefixWorker(_NAGOThread):
 
     def _finish(self):
         """Emit the end signal, running install detection first on success."""
-        from .install_detect import compute_install_result  # late import: install_detect imports this module
+        from .install_detect import compute_install_result
         if self._cancelled:
             self.cancelled.emit()
             return
@@ -123,7 +123,7 @@ class _RunInPrefixWorker(_NAGOThread):
         _kill_wineserver_for_prefix_async(self._env.get("WINEPREFIX", ""), log_fn=_log_fn)
 
     def run(self):
-        from .install_detect import _scan_prefix_exes, _scan_uninstall_keys  # late import: install_detect imports this module
+        from .install_detect import _scan_prefix_exes, _scan_uninstall_keys
         try:
             if self._cancelled:
                 self.cancelled.emit()

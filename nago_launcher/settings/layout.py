@@ -3,14 +3,14 @@
 from PyQt6.QtCore import QSize, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QLayout, QLineEdit, QPushButton, QScrollBar, QSizePolicy, QVBoxLayout,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPushButton, QScrollBar, QSizePolicy, QVBoxLayout,
     QWidget,
 )
 
 from ..theme import _t
 from ..icons import ph_icon
 from ..widgets import (
-    _tight_btn, _v2_segbar, seg_radios, section_divider, section_page, section_title,
+    _tight_btn, NAGOChoiceBar, section_divider, section_page, section_title,
 )
 from .. import tooltips as tips
 
@@ -35,6 +35,31 @@ def _btn(text, slot=None, icon=None, primary=False):
     if slot is not None:
         b.clicked.connect(slot)
     return b
+
+
+class ToolActionButton(QPushButton):
+    """Keep the label, icon and emphasis in sync with the installer action."""
+
+    def __init__(self):
+        super().__init__()
+        self.setIconSize(QSize(16, 16))
+        _tight_btn(self, 32)
+
+    def setToolTip(self, tip):
+        super().setToolTip(tip)
+        # Installer roles use the action as the first word of the tooltip.
+        action = "Update" if tip == tips.INSTALL_UPDATE else tip.split()[0] if tip else "Install"
+        self.setText(action)
+        role = "primary" if action == "Update" else "secondary"
+        if self.objectName() != role:
+            self.setObjectName(role)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        self.refresh_icon()
+
+    def refresh_icon(self):
+        icon = "arrows-clockwise" if self.text().strip() == "Check" else "upload-simple"
+        self.setIcon(ph_icon(icon, 16, "#ffffff" if self.objectName() == "primary" else None))
 
 
 class SettingsLayout:
@@ -69,18 +94,13 @@ class SettingsLayout:
         # ── General ──────────────────────────────────────────────────────────
         pg, v = section_page()
         v.addWidget(section_title("Appearance"))
-        self._theme_bar, _tb = _v2_segbar()
+        self._theme_bar = NAGOChoiceBar(("Dark", "Light"))
         self._theme_bar.setFixedWidth(200)
-        self._theme_dark = QPushButton("Dark")
-        self._theme_light = QPushButton("Light")
-        for _b in (self._theme_dark, self._theme_light):
-            _b.setAutoExclusive(True)
-            _b.setCheckable(True)
-            _b.setFixedHeight(28)
-            _b.setCursor(Qt.CursorShape.PointingHandCursor)
-            _tb.addWidget(_b, 1)
+        self._theme_dark = self._theme_bar.button(0)
+        self._theme_light = self._theme_bar.button(1)
+        self._theme_dark.setAutoExclusive(True)
+        self._theme_light.setAutoExclusive(True)
         self._set_theme(self.config)
-        seg_radios((self._theme_dark, self._theme_light))
         v.addWidget(self._row("Theme", self._theme_bar, None))
 
         _sw = QHBoxLayout()
@@ -121,12 +141,16 @@ class SettingsLayout:
         self._tray_on_game_run.setSwitch("", label="Hide on launch")
         self._tray_on_close.setSwitch("", label="Close to tray")
         self._tray_show_on_exit.setSwitch("", label="Restore on exit")
-        _g2 = QHBoxLayout()
-        _g2.setSpacing(12)
-        _g2.addWidget(self._tray_on_game_run, 1)
-        _g2.addWidget(self._tray_show_on_exit, 1)
-        _g2.addWidget(self._tray_on_close, 1)
-        v.addLayout(_g2)
+        self._tray_menu_icons.setSwitch("")
+        tray = QGridLayout()
+        tray.setSpacing(12)
+        tray.setColumnStretch(0, 1)
+        tray.setColumnStretch(1, 1)
+        tray.addWidget(self._tray_on_game_run, 0, 0)
+        tray.addWidget(self._tray_show_on_exit, 0, 1)
+        tray.addWidget(self._tray_on_close, 1, 0)
+        tray.addWidget(self._tray_menu_icons, 1, 1)
+        v.addLayout(tray)
         v.addWidget(section_divider())
 
         # Cover art: the SteamGridDB key (art is all it's for).
@@ -224,194 +248,116 @@ class SettingsLayout:
         # ── Tools ────────────────────────────────────────────────────────────
         pg, v = section_page()
 
-        def _tip_to_text(btn, mapper):
-            # The role setters (_set_umu_btn_role and friends) describe the
-            # action in the tooltip. Mirror that into a short label so the
-            # buttons say what they do instead of being two look-alike icons.
-            _orig = btn.setToolTip
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        v.addLayout(grid)
 
-            def _set(tip, _o=_orig, _b=btn, _m=mapper):
-                _o(tip)
-                _b.setText(_m(tip or ""))
-            btn.setToolTip = _set
-            btn.setObjectName("secondary")
-            btn.setMinimumWidth(0)
-            btn.setMaximumWidth(16777215)
-            _tight_btn(btn, 32)
-            btn.setIconSize(QSize(16, 16))
-            _set(btn.toolTip())
+        def tile(row, column, icon, name, desc, status, *controls, wide=False, tip=""):
+            frame = QFrame()
+            frame.setObjectName("toolTile")
+            frame.setToolTip(f"{desc}.\n\n{tip}" if tip else f"{desc}.")
+            grid.addWidget(frame, row, column, 1, 2 if wide else 1)
+            body = QVBoxLayout(frame)
+            body.setContentsMargins(8, 10, 8, 10)
+            body.setSpacing(10)
+            line = QHBoxLayout()
+            line.setSpacing(6)
+            body.addLayout(line)
+            glyph = QLabel()
+            glyph.setFixedSize(20, 20)
+            line.addWidget(glyph)
+            text = QVBoxLayout()
+            text.setSpacing(2)
+            text.addStretch()
+            title = QLabel(name)
+            title.setWordWrap(True)
+            title.setMinimumWidth(110)  # Keep the same minimum text column on every tile.
+            text.addWidget(title)
+            status.setObjectName("toolStatus")
+            status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            text.addWidget(status)
+            text.addStretch()
+            line.addLayout(text, 1)
+            for control in controls:
+                line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        def _act_label(tip):
-            t = tip.strip()
-            if t.startswith("Check"):
-                return "  Check"
-            if t.startswith("Install update"):
-                return "  Update"          # tooltip keeps the full "Install update"
-            return "  " + (t.split()[0] if t else "Install")
+            def restyle():
+                glyph.setPixmap(ph_icon(icon, 20).pixmap(20, 20))
+                title.setStyleSheet(f"font-size: 14px; font-weight: 600;"
+                                    f" color: {_t('#f4f4f5', '#18181b')};")
+                status.setStyleSheet(f"color: {_t('#adaeb8', '#62626d')};"
+                                     " font-size: 13px; padding: 0;")
+            restyle()
+            self._v2_restylers.append(restyle)
+            return frame
 
-        for _b in (self._umu_install_btn, self._wt_install_btn,
-                   self._lud_install_btn, self._comet_install_btn,
-                   self._opti_install_btn, self._patcher_install_btn,
-                   self._asi_install_btn):
-            _tip_to_text(_b, _act_label)
-
-        # A Phosphor symbol per tool, plain, in the normal icon colour.
-        _TILE_ICON = {"u": "rocket-launch", "W": "wine", "L": "floppy-disk",
-                      "nw": "hexagon", "c": "shooting-star", "o": "sparkle",
-                      "p": "flask", "a": "stack"}   # atom = Proton (Rescan)
-
-        def _tool_row(letter, name, desc, pill, *btns, tip=""):
-            """Name with its status (version, Not installed, progress) under
-            it, buttons on the right. The one-line description lives in the
-            row's tooltip, ahead of tip: beside the buttons the status cost
-            OptiScaler's row its room (the channel selector got drawn over),
-            and every row reads the same way."""
-            box = QWidget()
-            h = QHBoxLayout(box)
-            h.setContentsMargins(0, 2, 0, 2)
-            h.setSpacing(12)
-            tile = QLabel()
-            tile.setFixedSize(36, 36)
-            tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-            # The 36 px box keeps names and descriptions on one column.
-            def _st_tile(t=tile, ic=_TILE_ICON[letter]):
-                t.setStyleSheet("background: transparent;")
-                t.setPixmap(ph_icon(ic, 22).pixmap(22, 22))
-            _st_tile()
-            self._v2_restylers.append(_st_tile)
-            h.addWidget(tile, 0, Qt.AlignmentFlag.AlignVCenter)
-            col = QVBoxLayout()
-            col.setSpacing(1)
-            n = QLabel(name)
-
-            def _st_name(n=n):
-                n.setStyleSheet(f"font-size: 14px; font-weight: 600;"
-                                f" color: {_t('#f4f4f5', '#18181b')}; background: transparent;")
-            _st_name()
-            self._v2_restylers.append(_st_name)
-            col.addWidget(n)
-            # Aligned: the status's 260 px cap would otherwise cap the whole
-            # column, and with it the row's width.
-            col.addWidget(pill, 0, Qt.AlignmentFlag.AlignLeft)
-            h.addLayout(col, 1)
-            box.setToolTip(f"{desc}.\n\n{tip}" if tip else f"{desc}.")
-            pill.setMinimumWidth(0)
-            pill.setMaximumWidth(260)
-            pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-            pill.setObjectName("toolStatus")
-            pill.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-
-            def _st_status(p_=pill):
-                p_.setStyleSheet(f"color: {_t('#8a8a93', '#71717a')}; background: transparent;"
-                                 " font-size: 13px; padding: 0;")
-            _st_status()
-            self._v2_restylers.append(_st_status)
-            for b in btns:
-                h.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
-            return box
-
-        v.addWidget(_tool_row("u", "umu-launcher", "Runs every Windows game",
-                              self._umu_ver_pill, self._umu_install_btn))
-        v.addWidget(section_divider())
-        v.addWidget(_tool_row("W", "Winetricks", "Runtimes and fonts for prefixes",
-                              self._wt_ver_pill, self._wt_install_btn))
-        v.addWidget(section_divider())
-        # No "Update database" button: Check refreshes the database too, and
-        # backups refresh it themselves once a week (backup_engine._ensure_manifest).
-        v.addWidget(_tool_row("L", "Ludusavi", "Save backups",
-                              self._lud_ver_pill, self._lud_install_btn))
-        v.addWidget(section_divider())
-        # Turned on per game (Edit → Display). NAGO puts it next to the game's
-        # exe while it runs, so store launchers never load it.
-        _opti_row = _tool_row("o", "OptiScaler", "Swaps DLSS, FSR and XeSS",
-                              self._opti_ver_pill, self._opti_channel_bar,
-                              self._opti_install_btn, tip=tips.OPTI_TOOL)
-        self._v2_restylers.append(self._opti_channel_bar.restyle)
-        v.addWidget(_opti_row)
-        # Its own row: a rolling build that game updates can break, so it is
-        # updated on its own, without touching OptiScaler. No separator above:
-        # it belongs with OptiScaler.
-        _pat_row = _tool_row("p", "OptiPatcher", "OptiScaler plugin: DLSS inputs without spoofing",
-                             self._patcher_ver_pill, self._patcher_install_btn,
-                             tip=tips.PATCHER_TOOL)
-        v.addWidget(_pat_row)
-        # Its own project and release (ThirteenAG's), so its own row: only
-        # needed when a game loads OptiScaler through an ASI loader.
-        _asi_row = _tool_row("a", "Ultimate ASI Loader", "Loads OptiScaler.asi in ASI mode",
-                             self._asi_ver_pill, self._asi_install_btn, tip=tips.ASI_TOOL)
-        v.addWidget(_asi_row)
-        v.addWidget(section_divider())
+        tile(0, 0, "rocket-launch", "umu-launcher", "Runs every Windows game",
+             self._umu_ver_pill, self._umu_install_btn)
+        tile(0, 1, "wine", "Winetricks", "Runtimes and fonts for prefixes",
+             self._wt_ver_pill, self._wt_install_btn)
+        tile(1, 0, "floppy-disk", "Ludusavi", "Save backups",
+             self._lud_ver_pill, self._lud_install_btn)
         self._nw_browse_btn = _btn("Browse…", self._browse_nwjs_path)
-        self._nw_row = _tool_row("nw", "NW.js", "RPG Maker MV/MZ without Proton",
-                                 self._nwjs_hint, self._nw_browse_btn)
-        v.addWidget(self._nw_row)
+        self._nw_row = tile(1, 1, "hexagon", "NW.js", "RPG Maker MV/MZ without Proton",
+                            self._nwjs_hint, self._nw_browse_btn)
         self._refresh_nwjs_hint()
-        v.addWidget(section_divider())
-        v.addWidget(_tool_row("c", "comet", "GOG achievements, friends, lobbies",
-                              self._comet_ver_pill, self._comet_install_btn))
-        # comet's own settings, indented under it: the GOG sign-in (nothing
-        # else in NAGO uses the account) and the multiplayer name. Greyed out
-        # until comet is installed — see _sync_gog_block.
+        tile(2, 0, "sparkle", "OptiScaler", "Swaps DLSS, FSR and XeSS",
+             self._opti_ver_pill, self._opti_channel_bar, self._opti_install_btn,
+             wide=True, tip=tips.OPTI_TOOL)
+        self._v2_restylers.append(self._opti_channel_bar.restyle)
+        tile(3, 0, "flask", "OptiPatcher", "OptiScaler plugin: DLSS inputs without spoofing",
+             self._patcher_ver_pill, self._patcher_install_btn, tip=tips.PATCHER_TOOL)
+        tile(3, 1, "stack", "Ultimate ASI Loader", "Loads OptiScaler.asi in ASI mode",
+             self._asi_ver_pill, self._asi_install_btn, tip=tips.ASI_TOOL)
+        # Route activation through the existing OAuth and clipboard flow.
+        self._gog_login_link = QLabel()
+        self._gog_login_link.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse |
+            Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self._gog_login_link.setToolTip(tips.GOG_OPEN)
+        self._gog_login_link.linkActivated.connect(self._on_gog_open_login)
+        comet = tile(4, 0, "shooting-star", "GOG comet", "GOG achievements, friends, lobbies",
+                     self._comet_ver_pill, self._gog_login_link, self._comet_install_btn, wide=True)
         self._gog_block = QWidget()
         _gbv = QVBoxLayout(self._gog_block)
-        _gbv.setContentsMargins(48, 2, 0, 0)     # 36 tile + 12 gap: under the name
-        _gbv.setSpacing(8)
-        # No "GOG account" status row: signed in, the Player name row and its
-        # Sign out button already say so; signed out, the sign-in row does.
-        # Sign-in progress and errors go to the note line under the block
-        # (_gog_status), which freed the row the ASI loader took.
-        self._gog_open_btn.setText("  Sign in on gog.com")
-        self._gog_open_btn.setIcon(ph_icon("globe", 18))
+        _gbv.setContentsMargins(0, 0, 0, 0)
+        _gbv.setSpacing(6)
         self._gog_submit_btn.setText("Sign in")
         self._gog_submit_btn.setIcon(QIcon())
         self._gog_logout_btn.setText("  Sign out")
         self._gog_logout_btn.setIcon(ph_icon("sign-out", 18))
-        for _b in (self._gog_open_btn, self._gog_submit_btn, self._gog_logout_btn):
+        for _b in (self._gog_submit_btn, self._gog_logout_btn):
             _b.setMinimumWidth(0)
             _b.setMaximumWidth(16777215)
             _tight_btn(_b, 32)
         self._gog_code_input.setMinimumWidth(0)
         self._gog_code_input.setSizePolicy(QSizePolicy.Policy.Expanding,
                                            QSizePolicy.Policy.Fixed)
-        self._gog_code_input.setPlaceholderText("…then paste the address bar here")
-        # The sign-in row (button, code field, Sign in) shows only while
-        # signed out; Sign out sits at the end of the Player name row, so a
-        # signed-in account costs no extra line (_refresh_gog_login_state).
-        self._gog_signin_row = self._row(None, self._gog_open_btn, self._gog_code_input,
-                                    self._gog_submit_btn)
-        self._gog_signin_row.layout().setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self._gog_code_input.setPlaceholderText("Paste the redirect URL here")
+        self._gog_signin_row = self._row(None, self._gog_code_input, self._gog_submit_btn)
         _gbv.addWidget(self._gog_signin_row)
         self._gog_logout_btn.setSizePolicy(QSizePolicy.Policy.Maximum,
                                            QSizePolicy.Policy.Fixed)
-        self.comet_username_input.setPlaceholderText("Your name in multiplayer")
+        self.comet_username_input.setPlaceholderText("Display name required for comet")
         _gbv.addWidget(self._row("Player name", self.comet_username_input, self._gog_logout_btn))
         self._gog_note = QLabel("")
         self._gog_note.setObjectName("fieldHint")
         self._gog_note.setWordWrap(True)
         _gbv.addWidget(self._gog_note)
-        v.addWidget(self._gog_block)
+        comet.layout().addWidget(self._gog_block)
         self._refresh_comet_status()
-        # One width for every button in the column — measured from the widest
-        # label any of them can show (Sign out) — so their edges, and the
-        # status text beside them, line up whatever each one says.
-        # Each button measured only with the labels it can actually show.
-        _tool_lbls = ("  Install", "  Check", "  Update", "  Fetch")
-        _col_btns = ((self._umu_install_btn, _tool_lbls), (self._wt_install_btn, _tool_lbls),
-                     (self._lud_install_btn, _tool_lbls), (self._comet_install_btn, _tool_lbls),
-                     (self._opti_install_btn, _tool_lbls),
-                     (self._patcher_install_btn, _tool_lbls),
-                     (self._asi_install_btn, _tool_lbls),
-                     (self._nw_browse_btn, ("Browse\u2026",)),
-                     (self._gog_logout_btn, ("  Sign out",)))
-        _w = 0
-        for _b, _lbls in _col_btns:
-            _was = _b.text()
-            for _l in _lbls:
-                QPushButton.setText(_b, _l)
-                _w = max(_w, _b.sizeHint().width())
-            QPushButton.setText(_b, _was)
-        for _b, _lbls in _col_btns:
-            _b.setFixedWidth(_w)
+        # Keep the action column still through Check → Update → Install.
+        for button in (self._umu_install_btn, self._wt_install_btn, self._lud_install_btn,
+                       self._comet_install_btn, self._opti_install_btn, self._patcher_install_btn,
+                       self._asi_install_btn, self._nw_browse_btn):
+            button.setStyleSheet("padding: 0 4px; font-size: 13px;")
+            button.setFixedWidth(76)
+            if isinstance(button, ToolActionButton):
+                self._v2_restylers.append(button.refresh_icon)
+        for row in range(4):
+            grid.setRowMinimumHeight(row, 72)
         v.addStretch(1)
         return pg

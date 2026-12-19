@@ -11,6 +11,31 @@ from nago_launcher.settings import extensions, gog
 from profile_case import DesktopCase
 
 
+class ChoiceTests(DesktopCase):
+    def test_check_moves_without_resizing_segments(self):
+        from nago_launcher.widgets import NAGOChoiceBar
+        bar = NAGOChoiceBar(("Off", "NAGO", "Proton"), 1)
+        bar.resize(320, 40)
+        bar.show()
+        self.addCleanup(bar.close)
+        self.app.processEvents()
+        buttons = [bar.button(i) for i in range(3)]
+        geometry = [b.geometry() for b in buttons]
+        events = []
+        bar.changed.connect(events.append)
+        before = bar.grab().toImage()
+        buttons[2].click()
+        buttons[2].click()
+        self.app.processEvents()
+        self.assertEqual(events, [2])
+        self.assertEqual([b.isChecked() for b in buttons], [False, False, True])
+        self.assertEqual(geometry, [b.geometry() for b in buttons])
+        self.assertNotEqual(before, bar.grab().toImage())
+        bar.setCurrent(1)
+        self.assertEqual(events, [2])
+        self.assertEqual(before, bar.grab().toImage())
+
+
 class PersistenceTests(DesktopCase):
     def test_all_switches_use_the_same_keys_for_load_revert_and_save(self):
         page = settings_page.SettingsPage(profile.load_config())
@@ -22,6 +47,7 @@ class PersistenceTests(DesktopCase):
             "tray_on_game_run": page._tray_on_game_run,
             "tray_on_close": page._tray_on_close,
             "tray_show_on_exit": page._tray_show_on_exit,
+            "tray_menu_icons": page._tray_menu_icons,
             "per_game_shader_cache": page._pg_shader_cache_chk,
         }
         for key, switch in controls.items():
@@ -36,6 +62,52 @@ class PersistenceTests(DesktopCase):
         page.revert()
         for key, switch in controls.items():
             self.assertEqual(switch.isChecked(), saved[key])
+
+    def test_tray_menu_icons_change_on_save_without_restarting(self):
+        from unittest.mock import Mock
+        from PyQt6.QtWidgets import QMainWindow
+        from nago_launcher import main_window
+
+        class TrayWindow(main_window.MainWindow):
+            def __init__(self):
+                QMainWindow.__init__(self)
+                self.config = profile.load_config()
+                self.library_page = Mock(_cards={})
+                self.tools_page = Mock(_cards={})
+                self._set_status = Mock()
+                self._tray_launch = Mock()
+                self._setup_tray()
+
+        win = TrayWindow()
+        self.addCleanup(win.deleteLater)
+        page = settings_page.SettingsPage(win.config)
+        page.config_saved.connect(win._on_config_saved)
+        menu = win._tray_menu
+        menu.aboutToShow.emit()
+        self.assertEqual(len(menu.actions()), 2)
+        con = self.connect()
+        con.execute("INSERT INTO games(name, exe_path, last_played) VALUES ('Demo', '/demo', 1)")
+        con.commit()
+        menu.aboutToShow.emit()
+        self.assertTrue(page._tray_menu_icons.isChecked())
+        icon = self.replace(win, "_tray_game_icon", wraps=win._tray_game_icon)
+        page._tray_menu_icons.setChecked(False)
+        page._save()
+        for _ in range(2):
+            actions = menu.actions()
+            self.assertEqual([a.text() for a in actions], ["Demo", "", "Show NAGO", "Quit"])
+            self.assertTrue(actions[1].isSeparator())
+            self.assertTrue(all(a.icon().isNull() for a in actions))
+            menu.aboutToShow.emit()
+        icon.assert_not_called()
+        menu.actions()[0].trigger()
+        self.assertEqual(win._tray_launch.call_args.args[0]["name"], "Demo")
+        page._tray_menu_icons.setChecked(True)
+        page._save()
+        icon.assert_called_once()
+        entries = [a for a in menu.actions() if not a.isSeparator()]
+        self.assertTrue(all(a.text().startswith(main_window._TRAY_GAP) for a in entries))
+        self.assertTrue(all(not a.icon().isNull() for a in entries))
 
     def test_cancel_restores_channel_and_disabled_tray_choice(self):
         cfg = profile.merge_save_config({"optiscaler_channel": "nightly",
@@ -106,10 +178,10 @@ class PersistenceTests(DesktopCase):
         page._scale_combo.setCurrentIndex(page._scale_combo.findData("144"))
         page._theme_light.click()
         page._add_env_row("NAGO_FLAG", "value=1")
-        # Saving a channel that isn't downloaded starts its download.
+        # A channel preference must never trigger installation.
         with patch.object(page, "_install_opti") as install:
             page._save()
-        install.assert_called_once_with()
+        install.assert_not_called()
         self.assertTrue(page._last_save_ok)
         code = """
 import sys
@@ -158,20 +230,110 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.assertEqual(saves[0]["theme"], "light")
         self.assertEqual(saves[0]["nwjs_path"], str(nw))
 
+    def test_tools_grid_keeps_actions_in_place(self):
+        from PyQt6.QtWidgets import QFrame, QLabel
+        from nago_launcher import theme, tooltips
+
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        cfg = profile.load_config()
+        theme._apply_stylesheet(self.app, cfg)
+        page = settings_page.SettingsPage(cfg)
+        page._v2_go("tools")
+        dialog = pages.SettingsDialog(page)
+        self.addCleanup(dialog.hide)
+        dialog.show()
+        pane = page._v2_pages["tools"]
+        for _ in range(4):
+            self.app.processEvents()
+        tiles = pane.findChildren(QFrame, "toolTile")
+        self.assertEqual(len(tiles), 8)
+        labels = {w.text() for w in pane.findChildren(QLabel)}
+        self.assertIn("GOG comet", labels)
+        self.assertFalse(labels.intersection({"GRAPHICS", "GOG"}))
+        left = page._umu_install_btn.parentWidget()
+        right = page._wt_install_btn.parentWidget()
+        self.assertLess(left.geometry().right(), right.x())
+        self.assertEqual(left.y(), right.y())
+        for wide in (page._opti_install_btn.parentWidget(), page._comet_install_btn.parentWidget()):
+            self.assertEqual(wide.x(), left.x())
+            self.assertEqual(wide.geometry().right(), right.geometry().right())
+        button = page._umu_install_btn
+        before = button.mapTo(pane, button.rect().topLeft())
+        status = "Downloading a new version of umu-launcher, 42% complete"
+        page._umu_ver_pill.setText(status)
+        for tip, role in [(tooltips.INSTALL_UPDATE, "primary"), (tooltips.CHECK_UPDATES, "secondary")]:
+            button.setToolTip(tip)
+            self.app.processEvents()
+            self.assertEqual(button.objectName(), role)
+            self.assertEqual(button.mapTo(pane, button.rect().topLeft()), before)
+            self.assertLess(page._umu_ver_pill.geometry().right(), button.x())
+            self.assertEqual(page._umu_ver_pill.toolTip(), status)
+        self.assertLess(page._opti_channel_bar.geometry().right(), page._opti_install_btn.x())
+
+    def test_gog_link_opens_browser_and_arms_clipboard_only_when_installed(self):
+        from PyQt6.QtCore import Qt, QUrl
+        from PyQt6.QtTest import QTest
+
+        self.replace(gog, "get_comet_version", return_value="")
+        self.replace(gog, "gog_is_logged_in", return_value=False)
+        browser = self.replace(gog.QDesktopServices, "openUrl", return_value=True)
+        page = settings_page.SettingsPage(profile.load_config())
+        self.addCleanup(page.close)
+        page._v2_go("tools")
+        page.resize(580, 700)
+        page.show()
+        self.app.processEvents()
+        link = page._gog_login_link
+        self.assertFalse(link.isEnabled())
+        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+        browser.assert_not_called()
+        page._sync_gog_block(True)
+        self.app.processEvents()
+        field = page._gog_code_input
+        action = page._comet_install_btn
+        self.assertIs(link.parentWidget(), action.parentWidget())
+        self.assertLess(page._comet_ver_pill.geometry().right(), link.x())
+        self.assertLess(link.geometry().right(), action.x())
+        self.assertLessEqual(abs(link.geometry().center().y() - action.geometry().center().y()), 1)
+        self.assertGreater(field.width(), page._gog_signin_row.width() * 0.7)
+        self.assertLess(link.mapTo(page, link.rect().bottomLeft()).y(),
+                        field.mapTo(page, field.rect().topLeft()).y())
+        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+        browser.assert_called_once_with(QUrl(gog.GOG_LOGIN_URL))
+        self.assertTrue(page._gog_clip_armed)
+        page._v2_go("gen")
+        self.assertFalse(page._gog_clip_armed)
+
     def test_tools_status_and_gog_signin_visibility(self):
         self.replace(gog, "get_comet_version", return_value="1.0")
         login = self.replace(gog, "gog_is_logged_in", return_value=True)
         page = settings_page.SettingsPage(profile.load_config())
+        page._v2_go("tools")
+        page.resize(580, 700)
+        page.show()
+        self.addCleanup(page.close)
+        self.app.processEvents()
+        action = page._comet_install_btn
+        position = action.mapTo(page, action.rect().topLeft())
         self.assertTrue(page._gog_signin_row.isHidden())
+        self.assertTrue(page._gog_login_link.isHidden())
         self.assertFalse(page._gog_logout_btn.isHidden())
         self.assertTrue(page.comet_username_input.isEnabled())
         self.assertEqual(page._comet_install_btn.text().strip(), "Check")
         login.return_value = False
         page._refresh_gog_login_state()
+        self.app.processEvents()
+        self.assertTrue(page._gog_login_link.isVisible())
+        self.assertEqual(action.mapTo(page, action.rect().topLeft()), position)
         self.assertFalse(page._gog_signin_row.isHidden())
         self.assertTrue(page._gog_logout_btn.isHidden())
+        self.assertTrue(page._gog_note.isHidden())
         page._gog_status("Error", "Full message")
+        self.assertTrue(page._gog_note.isVisible())
         self.assertEqual(page._gog_note.text(), "Full message")
+        page._refresh_gog_login_state()
+        self.assertTrue(page._gog_note.isHidden())
 
     def test_tab_navigation_disarms_gog_and_revert_rebuilds_env_once(self):
         page = settings_page.SettingsPage(dict(profile.load_config(), global_env="X=a=b\nY=2"))

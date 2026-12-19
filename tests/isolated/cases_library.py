@@ -117,3 +117,48 @@ class SettingsTests(DesktopCase):
         settings.revert()
         self.assertTrue(settings._pg_shader_cache_chk.isChecked())
         self.assertEqual(settings._collect_global_env(), saved["global_env"])
+
+
+class GridPrototypeTests(DesktopCase):
+    def test_recycling_resets_hover_and_targets_current_game(self):
+        from benchmarks.virtual_grid import PooledPage
+
+        con = self.connect()
+        con.executemany("INSERT INTO games(name,exe_path,sort_pos,rating) VALUES (?,?,?,?)",
+                        [(f"Game {i}", str(i), i, i % 6) for i in range(101)])
+        con.commit()
+        page = PooledPage(profile.load_config())
+        self.addCleanup(page.close)
+        page._initial_done = True
+        page.resize(850, 600)
+        page.show()
+        page.reload()
+        self.app.processEvents()
+        original = dict(page._cards)
+        for card in original.values():
+            card._apply_hover()
+            card.set_running(True)
+        bar = page.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.app.processEvents()
+        self.assertIn(101, page._cards)
+        self.assertTrue(original.keys().isdisjoint(page._cards))
+        reused = set(original.values()).intersection(page._cards.values())
+        self.assertTrue(reused)
+        for card in reused:
+            self.assertFalse(card.is_running or card._hovered or card._hover_timer.isActive())
+            self.assertFalse(card._star_row.isVisible())
+            self.assertEqual(card._star_row.value(), card.game["rating"])
+            self.assertEqual(card._name_label.text(), card.game["name"])
+        card = next(iter(reused))
+        card.launch_requested.disconnect()
+        received = []
+        card.launch_requested.connect(received.append)
+        card._hover_overlay.play_clicked.emit()
+        self.assertIs(received[0], card.game)
+        bar.setValue(0)
+        self.assertEqual(page._cards[1].game["name"], "Game 0")
+        page._apply_filter("no match")
+        self.assertTrue(page._empty_lbl_e.isVisible())
+        page._apply_filter()
+        self.assertIn(1, page._cards)

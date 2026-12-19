@@ -1,6 +1,8 @@
 """umu-run lookup, game names, Wine prefix paths and claims, environment building, MangoHud and DLL overrides."""
 
+from contextlib import closing
 import os
+import sqlite3
 import re
 import shutil
 import subprocess
@@ -11,6 +13,7 @@ from .config import get_setting, merge_save_config, read_config
 from .common import OPTISCALER_HOME, PREFIXES_PATH, UMU_BIN, UMU_HOME
 from .logs import _NAGOLog
 from .db import db_con
+from .prefix_paths import PENDING, PENDING_NAME, directory_identity, wine_data_root
 
 
 def find_umu_run() -> str:
@@ -130,14 +133,16 @@ def slugify(name: str, fallback: str = "game", max_len: int = 100) -> str:
     """
     Turn an arbitrary game name into a filesystem-safe slug.
     'Kingdom Come: Deliverance II' → 'Kingdom_Come_Deliverance_II'
-    Capped at max_len characters to keep filenames sane.
+    Also reserve 31 bytes of Linux's 255-byte component limit for IDs,
+    random installer tokens and artwork/log extensions.
     """
     if not name:
         return fallback
     cleaned = "".join(c if c.isalnum() or c in " -_" else "" for c in name)
     cleaned = "_".join(cleaned.split())
     cleaned = cleaned.strip("_-")
-    return (cleaned or fallback)[:max_len]
+    slug = (cleaned or fallback)[:max_len]
+    return slug.encode("utf-8")[:224].decode("utf-8", errors="ignore")
 
 
 def clean_game_name(name: str) -> str:
@@ -259,24 +264,6 @@ def derive_prefix_path(name: str, game_id) -> Path:
     return get_prefixes_root() / f"{slugify(name)}{PREFIX_ID_SEP}{game_id}"
 
 
-def _current_prefix_base(game: dict) -> str:
-    """The game's current prefix folder (base, without the umu 'pfx' symlink
-    segment). Prefers an explicit prefix_path override, else derives it from the
-    current id via derive_prefix_path. Used as the redirect target when a
-    backup's baked paths point at an old prefix. '' when it can't be resolved."""
-    override = (game.get("prefix_path") or "").strip()
-    if override:
-        base = Path(override)
-    else:
-        gid = game.get("id")
-        if not gid:
-            return ""
-        base = derive_prefix_path(game.get("name", ""), gid)
-    if base.name == "pfx":
-        base = base.parent
-    return str(base)
-
-
 def _prefix_folder_id(folder_name: str):
     """The game id a prefix folder belongs to (as str), or None. Handles the
     current '<slug><SEP><id>' scheme and the legacy '<slug>_<id>' scheme so
@@ -296,33 +283,55 @@ def _prefix_folder_slug(folder_name: str) -> str:
     return re.sub(r"_\d+$", "", folder_name)
 
 
+class PrefixLookupError(OSError):
+    """No safe automatic choice for an unpinned legacy entry."""
+
+
+class PrefixIndex:
+    """Lazy directory snapshot for a single operation. Never cache across edits."""
+
+    def __init__(self, only_id=None):
+        self._only_id = only_id
+        self._matches = None
+        self._error = None
+
+    def _scan(self):
+        root = get_prefixes_root()
+        self._matches = {}
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    gid = _prefix_folder_id(entry.name)
+                    if gid and (self._only_id is None or gid == self._only_id) and entry.is_dir():
+                        key = (gid, PREFIX_ID_SEP in entry.name)
+                        self._matches.setdefault(key, []).append(Path(entry.path))
+        except FileNotFoundError:
+            # First run or an offline drive. The launch location check still applies.
+            self._matches.clear()
+        except OSError as exc:
+            self._error = f"Could not inspect {root}: {exc}"
+
+    def find(self, game_id):
+        if self._matches is None:
+            self._scan()
+        if self._error:
+            raise PrefixLookupError(self._error)
+        # Prefer modern @id folders to legacy _id folders, never guess on a tie.
+        gid = str(game_id)
+        group = self._matches.get((gid, True)) or self._matches.get((gid, False), ())
+        if len(group) > 1:
+            names = "\n".join(sorted(str(p) for p in group))
+            raise PrefixLookupError(f"Multiple folders match prefix ID {game_id}. "
+                                    f"Move the unrelated folders outside the prefixes folder "
+                                    f"and retry.\n\n{names}")
+        return group[0] if group else None
+
+
 def find_prefix_by_id(game_id) -> "Path | None":
-    """Return the on-disk prefix folder whose id segment equals game_id, or
-    None. Id-exact (not slug-prefix), so 'gog_galaxy<SEP>5' can never match a
-    sibling 'gog_galaxy_2<SEP>6'. Used only to self-heal un-pinned legacy rows.
-
-    A current-scheme '<slug><SEP><id>' folder always wins over a legacy
-    '<slug>_<id>' one, and ties are broken by name, so the answer no longer
-    depends on directory listing order when an unrelated folder that merely
-    ends in '_<id>' sits in the same root."""
-    root = get_prefixes_root()
-    if not root.exists():
-        return None
-    gid_str = str(game_id)
-    exact, legacy = [], []
-    try:
-        for entry in root.iterdir():
-            if entry.is_dir() and _prefix_folder_id(entry.name) == gid_str:
-                (exact if PREFIX_ID_SEP in entry.name else legacy).append(entry)
-    except Exception:
-        return None
-    for group in (exact, legacy):
-        if group:
-            return sorted(group, key=lambda e: e.name)[0]
-    return None
+    return PrefixIndex(only_id=str(game_id)).find(game_id)
 
 
-def resolve_prefix(game: dict, *, persist: bool = True) -> Path:
+def resolve_prefix(game: dict, *, persist: bool = True, index: PrefixIndex | None = None) -> Path:
     """
     Resolve a Proton/GOG game's WINEPREFIX path, id-anchored. Never creates the
     directory. Order:
@@ -337,46 +346,42 @@ def resolve_prefix(game: dict, *, persist: bool = True) -> Path:
     """
     stored = (game.get("prefix_path") or "").strip()
     if stored:
-        return Path(stored)
+        path = Path(stored)
+        if path.parent.name == PENDING:
+            # A crash can leave an unrelated directory at the original name.
+            # Only startup recovery can clear the outstanding move safely.
+            try:
+                with closing(db_con()) as con:
+                    pending = con.execute("SELECT 1 FROM prefix_moves WHERE source=?",
+                                          (stored,)).fetchone()
+            except sqlite3.Error as exc:
+                raise PrefixLookupError(f"Cannot verify installer prefix: {exc}") from exc
+            if pending:
+                raise PrefixLookupError(f"Prefix move unresolved. Check the drive and restart NAGO.\n{path}")
+        return path
     gid  = game.get("id")
     name = game.get("name", "")
-    found = find_prefix_by_id(gid) if gid else None
+    lookup = index.find if index is not None else find_prefix_by_id
+    found = lookup(gid) if gid else None
     pfx = found if found is not None else derive_prefix_path(name, gid)
-    if persist and gid:
+    # An offline custom root hides any legacy ID match. Pinning the guessed
+    # name before launch aborts would hide the real folder even after remount.
+    if persist and gid and (found is not None or not prefix_location_error(pfx)):
         try:
-            _con = db_con()
-            _con.execute("UPDATE games SET prefix_path=? WHERE id=?", (str(pfx), gid))
-            _con.commit()
-            _con.close()
+            # A launcher worker may hold an old snapshot while an edit commits.
+            # Never overwrite the newer selection with a derived path.
+            with closing(db_con()) as con, con:
+                changed = con.execute(
+                    "UPDATE games SET prefix_path=? WHERE id=? AND TRIM(COALESCE(prefix_path,''))=''",
+                    (str(pfx), gid))
+                if not changed.rowcount:
+                    row = con.execute("SELECT prefix_path FROM games WHERE id=?", (gid,)).fetchone()
+                    if row and row[0]:
+                        pfx = Path(row[0])
             game["prefix_path"] = str(pfx)
-        except Exception as e:
-            _NAGOLog.session(f"[warn] resolve_prefix: failed to persist prefix_path for game {gid}: {e}")
+        except sqlite3.Error as exc:
+            _NAGOLog.session(f"[warn] could not pin prefix for game {gid}: {exc}")
     return pfx
-
-
-def find_prefix_references(pfx_str: str, exclude_id: int) -> list:
-    """Every OTHER row (game or tool) whose stored prefix_path names the same
-    folder as pfx_str. Compared through _norm_prefix_path, so a trailing
-    slash, a symlink or umu's '<prefix>/pfx' spelling still match (a browsed
-    path can be stored in any of those forms; raw equality missed them).
-    Used both to find who a prefix-sharing tool is really pointing at, and to
-    find who ELSE is pointing at a prefix about to be deleted."""
-    if not pfx_str:
-        return []
-    want = _norm_prefix_path(pfx_str)
-    try:
-        con = db_con()
-        cur = con.execute(
-            "SELECT * FROM games WHERE id!=? AND prefix_path IS NOT NULL "
-            "AND prefix_path!=''", (exclude_id,))
-        cols = [d[0] for d in cur.description]
-        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
-        con.close()
-        return [r for r in rows
-                if _norm_prefix_path((r.get("prefix_path") or "").strip()) == want]
-    except Exception as e:
-        _NAGOLog.session(f"[warn] find_prefix_references failed for {pfx_str}: {e}")
-        return []
 
 
 def _norm_prefix_path(p) -> str:
@@ -421,44 +426,6 @@ def _path_within(path: str, root: str) -> bool:
     return bool(path and root) and (path == root or path.startswith(root + "/"))
 
 
-def _live_prefix_claims(exclude_id) -> "tuple[set, set]":
-    """Prefixes that belong to an entry that still exists, other than
-    exclude_id: (ids, paths).
-
-    ids   — every live row id as str, so a folder named '<slug>@<id>' (or the
-            legacy '<slug>_<id>') for a live row is recognised even when that
-            row's stored path points somewhere else.
-    paths — every live row's stored prefix_path, or its canonical derived path
-            when none is stored yet, normalised with _norm_prefix_path.
-
-    Used by Add Game's prefix-reuse passes, which match old prefixes by name or
-    exe and must never hand out — or delete — a prefix another entry is using.
-    On a DB error it returns empty sets and logs; callers then fall back to the
-    old behaviour rather than crashing an Add."""
-    ids: set = set()
-    paths: set = set()
-    try:
-        con = db_con()
-        rows = con.execute(
-            "SELECT id, name, prefix_path FROM games WHERE id != ?",
-            (exclude_id,)).fetchall()
-        con.close()
-    except Exception as e:
-        _NAGOLog.session(f"[warn] _live_prefix_claims failed: {e}")
-        return ids, paths
-    for gid, name, pp in rows:
-        ids.add(str(gid))
-        pp = (pp or "").strip()
-        paths.add(_norm_prefix_path(pp if pp else derive_prefix_path(name or "", gid)))
-    return ids, paths
-
-
-def _prefix_is_claimed(path, ids: set, paths: set) -> bool:
-    """Whether a prefix folder belongs to a live entry (see _live_prefix_claims)."""
-    p = Path(_norm_prefix_path(path))
-    return _prefix_folder_id(p.name) in ids or str(p) in paths
-
-
 def prefix_location_error(pfx) -> str:
     """'' when this prefix can be used or created where it is; otherwise the
     message to show. Creates nothing. A prefix that doesn't exist yet is fine
@@ -468,9 +435,16 @@ def prefix_location_error(pfx) -> str:
     would build a new, empty prefix on the wrong disk and the game would come
     up without its saves."""
     p = Path(pfx)
-    if p.is_dir() or p.parent.is_dir():
+    if p.parent.name == PENDING and PENDING_NAME.fullmatch(p.name):
+        if not p.is_dir() or p.is_symlink() or p.parent.is_symlink():
+            return f"The installer prefix is missing or has changed:\n{p}"
+    if p.is_dir():
         return ""
-    if _norm_prefix_path(p.parent) == _norm_prefix_path(PREFIXES_PATH):
+    if os.path.lexists(p):
+        return f"The prefix path is not a usable folder:\n{p}"
+    if p.parent.is_dir():
+        return ""
+    if os.path.realpath(p.parent) == os.path.realpath(PREFIXES_PATH):
         return ""
     return (f"The prefix location isn't available:\n{p.parent}\n\n"
             f"If it's on another drive, make sure the drive is mounted. "
@@ -478,42 +452,29 @@ def prefix_location_error(pfx) -> str:
             f"prefix on the wrong disk.")
 
 
-def prepare_prefix_for_run(game: dict, override: str = "") -> "tuple[str, str]":
-    """The prefix a Run in Prefix / Winecfg / Winetricks call should use, ready
-    to run in. Returns (prefix_path, error); a non-empty error means abort.
+def prepare_prefix_for_run(game: dict, override: str = "", *, exclusive=False) -> "tuple[str, str]":
+    """Prepare a tool's current dropdown choice or the saved launch prefix.
 
-    Resolution is resolve_prefix() — the same as the game launch — so these
-    tools can never target a different folder than the game runs in. They used
-    to do "stored path if the folder exists, else get_game_prefix(id, name)",
-    which silently built a second prefix whenever the pinned one hadn't been
-    created yet: after a rename (Foo@5 pinned, Bar@5 created), for a legacy
-    '<slug>_<id>' folder, or for a shared/custom prefix on a drive that wasn't
-    mounted.
-
-    override: an explicit path (the Edit/Add Tool prefix dropdown's current,
-    possibly unsaved, choice) used instead of the row's stored one.
-
-    Creates only the prefix folder itself, never its parents — except NAGO's
-    own default prefixes folder. A missing parent anywhere else means a custom
-    location that isn't there (unmounted drive, deleted folder), and creating
-    it would put the prefix on the wrong disk."""
-    pfx = Path(override) if override else resolve_prefix(game, persist=True)
-    if pfx.is_dir():
+    Only NAGO's default root may be created. A missing custom root can mean
+    that the drive holding the user's saves is offline.
+    """
+    try:
+        pfx = resolve_prefix({"prefix_path": override} if override else game, persist=True)
+    except PrefixLookupError as exc:
+        return "", str(exc)
+    error = prefix_location_error(pfx)
+    if error:
+        return "", error
+    if not exclusive and pfx.is_dir():
         return str(pfx), ""
     parent = pfx.parent
-    if not parent.is_dir():
-        if _norm_prefix_path(parent) == _norm_prefix_path(PREFIXES_PATH):
-            try:
-                parent.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                return "", f"Couldn't create NAGO's prefixes folder:\n{parent}\n\n{e}"
-        else:
-            return "", (f"The prefix location isn't available:\n{parent}\n\n"
-                        f"If it's on another drive, make sure the drive is mounted. "
-                        f"NAGO won't create the folder itself — that could put the "
-                        f"prefix on the wrong disk.")
+    if not parent.is_dir() and os.path.realpath(parent) == os.path.realpath(PREFIXES_PATH):
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return "", f"Couldn't create NAGO's prefixes folder:\n{parent}\n\n{e}"
     try:
-        pfx.mkdir(exist_ok=True)
+        pfx.mkdir(exist_ok=not exclusive)
     except OSError as e:
         return "", f"Couldn't create the prefix folder:\n{pfx}\n\n{e}"
     return str(pfx), ""
@@ -680,8 +641,8 @@ def _ci_exists(base: str, rel: str) -> bool:
 
 def mangohud_launchers_in_prefix(pfx: str) -> list:
     """[(label, names)] for the store launchers installed in this prefix."""
-    drive_c = os.path.join(pfx or "", "drive_c")
-    if not pfx or not os.path.isdir(drive_c):
+    drive_c = wine_data_root(pfx) / "drive_c" if pfx else None
+    if not drive_c or not drive_c.is_dir():
         return []
     found = [(label, names) for label, rel, names in _MH_LAUNCHER_GROUPS
              if _ci_exists(drive_c, rel)]
@@ -940,25 +901,25 @@ def game_bin_folders(root, exe_dir: str = "", depth: int = 2, limit: int = 100) 
     return out
 
 
-def is_wine_prefix(path) -> bool:
-    """Heuristic: does `path` look like an actual Wine prefix root? A booted
-    prefix always has a drive_c/ directory and a system.reg file. Used to
-    soft-warn (not hard-block) when the user browses for an existing prefix
-    and picks something that's almost certainly not one (e.g. the install
-    folder or a parent dir). Never raises."""
+def prefix_in_use_reason(path) -> str:
+    """Deletion must catch aliases even though process killing stays literal."""
+    target = _norm_prefix_path(path)
     try:
-        p = Path(path)
-        return (p / "drive_c").is_dir() and (p / "system.reg").is_file()
-    except Exception:
-        return False
+        if any(_path_within(active, target) or _path_within(target, active)
+               for _, active in iter_wine_prefixes()):
+            return "Wine is still using this prefix. Close its programs and try again."
+    except OSError:
+        return "NAGO couldn't check running Wine processes. Please try again."
+    return ""
 
 
-def _trash_or_delete_path(path, *, exclude_id=None, allow_shared=False) -> str:
+def _trash_or_delete_path(path, *, exclude_id=None, confirmed=None) -> str:
     """Trash a prefix only if still safe. Never fall back to permanent deletion."""
     from .removal import _safe_prefix_folder
-    from .processes import _count_wineprefix_processes
-    if (not _safe_prefix_folder(path, exclude_id, allow_shared=allow_shared)
-            or _count_wineprefix_processes(str(path))):
+    identity = directory_identity(path)
+    if (not identity or prefix_in_use_reason(path)
+            or not _safe_prefix_folder(path, exclude_id, confirmed=confirmed)
+            or directory_identity(path) != identity):
         return "failed"
     p = str(path)
     gio_bin = shutil.which("gio")
@@ -1009,7 +970,7 @@ def find_locked_folders(pfx: str, game_dir: str = "") -> list:
     _LOCK_REPORT_MAX. Never raises."""
     uid = os.getuid()
     roots = []
-    dc = Path(pfx) / "drive_c" if pfx else None
+    dc = wine_data_root(pfx) / "drive_c" if pfx else None
     if dc is not None and dc.is_dir():
         roots += [dc / "Program Files", dc / "Program Files (x86)", dc / "ProgramData"]
         roots += [u / "AppData" for u in (dc / "users").glob("*")

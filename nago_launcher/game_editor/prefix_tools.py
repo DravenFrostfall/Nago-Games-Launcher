@@ -1,10 +1,10 @@
 """Prefix selection, Wine configuration, Winetricks and in-prefix execution."""
 
+from contextlib import closing
 import datetime
-import os
+import sqlite3
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, QSize, Qt
@@ -13,21 +13,23 @@ from PyQt6.QtWidgets import QFileDialog, QMessageBox, QPushButton, QVBoxLayout, 
 from ..launch_env import prefix_tool_env, prefix_locale
 from ..runners import LaunchAbort, Runner, configured_proton, windows_runner
 from ..config import browse_dir, remember_browse_dir
-from ..common import _fmt_stamp, _util, PREFIXES_PATH
+from ..common import _fmt_stamp, _util
 from ..logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .. import editor_data
-from ..db import db_get_game
 from ..gog import proton_supports_winetricks
 from ..icons import _ButtonSpinner, ph_icon
 from ..widgets_base import NAGOMessageBox
+from ..prefix_install import create_pending_prefix, pending_identity, verify_pending
+from ..prefix_paths import directory_identity, has_wine_layout
+from ..prefix_recovery import selected_tool_prefix, tool_prefix
+from ..db import db_con
 from ..prefix import (
-    _norm_prefix_path, derive_prefix_path, get_prefixes_root,
-    host_locale_available, is_wine_prefix, PREFIX_ID_SEP,
-    prepare_prefix_for_run, resolve_prefix, slugify,
+    get_prefixes_root, host_locale_available,
+    prepare_prefix_for_run, resolve_prefix, PrefixIndex, PrefixLookupError,
 )
 from ..threads import _NAGOThread
 from ..tools import find_winetricks
-from ..saves import resolve_steam_prefix
+from ..saves import resolve_steam_prefix, steam_prefix_libraries
 from ..proton import (
     _COMBO_DETAIL_ROLE, _COMBO_SEP,
 )
@@ -167,6 +169,7 @@ class PrefixTools:
         path lands at the very bottom under its own separator. Pre-selects the
         row's current prefix_path if editing an existing tool that references
         one."""
+        index = PrefixIndex()
         combo = self._prefix_combo
         combo.blockSignals(True)
         combo.clear()
@@ -182,7 +185,7 @@ class PrefixTools:
         self._prefix_first_is_own = _own
         if _own:
             try:
-                _own_name = resolve_prefix(_g, persist=False).name
+                _own_name = resolve_prefix(_g, persist=False, index=index).name
             except Exception:
                 _own_name = ""
             combo.addItem(f"Own Prefix{_COMBO_SEP}{_own_name}" if _own_name else "Own Prefix",
@@ -205,54 +208,37 @@ class PrefixTools:
             rows = []
 
         nago_games, tool_rows, steam_rows = [], [], []
-        for rid, name, exe_path, gtype, is_tool_flag, prefix_owned_flag in rows:
-            if my_id is not None and rid == my_id:
+        for rid, name, exe, kind, is_tool, owned, pin in rows:
+            if rid == my_id:
                 continue
-            if gtype == "steam":
-                steam_rows.append((rid, name or "", exe_path or ""))
-            elif is_tool_flag:
-                # Only list tools that own their prefix. A tool that's itself
-                # a reference would resolve to whatever IT points at, so its
-                # label would promise one thing and deliver another — skip it
-                # here; its actual owner (a game, or another owned tool) is
-                # already listed in its own right.
-                if prefix_owned_flag:
-                    tool_rows.append((rid, name or ""))
-            else:
-                nago_games.append((rid, name or ""))
+            if kind == "steam":
+                steam_rows.append((rid, name or "", exe or ""))
+            elif not is_tool or owned:
+                group = tool_rows if is_tool else nago_games
+                group.append((rid, name or "", pin))
 
-        nago_games.sort(key=lambda t: t[1].casefold())
-        tool_rows.sort(key=lambda t: t[1].casefold())
-        steam_rows.sort(key=lambda t: t[1].casefold())
-
-        def _resolve_row_prefix(rid: int) -> "Path | None":
-            try:
-                row = db_get_game(rid)
-            except Exception:
-                return None
-            return resolve_prefix(row, persist=False) if row else None
-
-        if nago_games:
-            combo.insertSeparator(combo.count())
-            for rid, name in nago_games:
-                pfx = _resolve_row_prefix(rid)
-                if pfx:
-                    combo.addItem(name, userData=str(pfx))
+        for group in (nago_games, tool_rows, steam_rows):
+            first = True
+            libraries = steam_prefix_libraries() if group is steam_rows and group else None
+            for rid, name, value in sorted(group, key=lambda row: row[1].casefold()):
+                if group is steam_rows:
+                    pfx = resolve_steam_prefix(value, libraries=libraries)
+                    if not pfx:
+                        continue
+                    label = f"{name} ({value})"
+                else:
+                    try:
+                        row = dict(id=rid, name=name, prefix_path=value)
+                        pfx = resolve_prefix(row, persist=False, index=index)
+                    except PrefixLookupError as exc:
+                        _NAGOLog.session(f"[warn] prefix dropdown skipped entry {rid}: {exc}")
+                        continue
+                    label = name
                     self._prefix_row_by_path[str(pfx)] = rid
-        if tool_rows:
-            combo.insertSeparator(combo.count())
-            for rid, name in tool_rows:
-                pfx = _resolve_row_prefix(rid)
-                if pfx:
-                    combo.addItem(name, userData=str(pfx))
-                    self._prefix_row_by_path[str(pfx)] = rid
-        if steam_rows:
-            combo.insertSeparator(combo.count())
-            for rid, name, appid in steam_rows:
-                pfx = resolve_steam_prefix(appid)
-                if pfx:
-                    label = f"{name} ({appid})" if appid else name
-                    combo.addItem(label, userData=str(pfx))
+                if first:
+                    combo.insertSeparator(combo.count())
+                    first = False
+                combo.addItem(label, userData=str(pfx))
 
         # Pre-select the current prefix if this tool already references one.
         # NOT validated here — a since-deleted referenced prefix should still
@@ -278,6 +264,9 @@ class PrefixTools:
         '.' segments don't create phantom duplicates), or None. Skips the
         __new__/__browse__ action sentinels."""
         combo = self._prefix_combo
+        exact = combo.findData(path_str)
+        if exact >= 0:
+            return exact
         try:
             target = Path(path_str).expanduser().resolve()
         except Exception:
@@ -286,8 +275,6 @@ class PrefixTools:
             d = combo.itemData(i)
             if not isinstance(d, str) or d in ("__new__", "__browse__"):
                 continue
-            if d == path_str:
-                return i
             if target is not None:
                 try:
                     if Path(d).expanduser().resolve() == target:
@@ -327,7 +314,7 @@ class PrefixTools:
             # Soft-validate: catch the common fat-finger (picking the install
             # folder or a parent dir instead of the pfx). Not a hard block —
             # user can override for a legit non-standard layout.
-            if not is_wine_prefix(chosen):
+            if not has_wine_layout(chosen):
                 proceed = NAGOMessageBox.question(
                     self, "Doesn't look like a Wine prefix",
                     f"{chosen}\n\nThis folder has no drive_c/ or system.reg, so "
@@ -366,35 +353,52 @@ class PrefixTools:
                 _NAGOLog.session(f"[prefix-dropdown] proton pre-fill failed: {_e}")
         self._update_prefix_hint()
 
-    def _dialog_prefix_override(self) -> str:
-        """The prefix the Tool dropdown currently points at, if it overrides
-        the saved/temp one; "" otherwise. Read live, so an unsaved dropdown
-        change is honoured by Run in Prefix / Winecfg / Winetricks — they act
-        on what the dialog shows, matching what Save will pin.
+    def _prefix_choice(self):
+        if self._entity == "tool" and hasattr(self, "_prefix_combo"):
+            value = self._prefix_combo.currentData()
+            if value and value != "__browse__":
+                return value
+        return None
 
-          • an existing row's or browsed prefix → that path
-          • "New Prefix" on an Edit of a tool that currently SHARES a prefix →
-            the tool's own canonical path, which is exactly what Save reverts it
-            to (see _edit_game)
-          • anything else (games, "New Prefix" in Add, an owned tool) → ""
-        """
-        if self._entity != "tool" or not hasattr(self, "_prefix_combo"):
-            return ""
-        data = self._prefix_combo.currentData()
-        if data in (None, "__browse__"):
-            return ""
-        if data == "__new__":
-            gid = self.game.get("id") if self.game else None
-            if gid and self.game.get("prefix_owned") is not None \
-                    and not int(self.game.get("prefix_owned") or 0):
-                _nm = self.name_input.toPlainText().strip() or self.game.get("name", "")
-                return str(derive_prefix_path(_nm, gid))
-            return ""
-        return str(data)
+    def _prepare_editor_prefix(self, *, installer=False):
+        """Use the same live selection for Run, Winecfg, Winetricks and Save."""
+        choice = self._prefix_choice()
+        try:
+            if choice and choice != "__new__":
+                path, _ = selected_tool_prefix(self.game, choice)
+                return prepare_prefix_for_run(self.game, override=path)
+            if self.game.get("id"):
+                if choice != "__new__" or self.game.get("prefix_owned") != 0:
+                    return prepare_prefix_for_run(self.game)
+                name = self.name_input.toPlainText().strip() or self.game.get("name", "")
+                prepared = self._prepared_tool_prefix
+                with closing(db_con()) as con:
+                    path, _ = tool_prefix(con, self.game, name, "", prepared)
+                if prepared:
+                    return path, ""
+                # Reserve exclusively before running tools. Wine changes
+                # directory ctime, so retain just device and inode.
+                path, error = prepare_prefix_for_run(self.game, override=path, exclusive=True)
+                if error:
+                    return "", error
+                identity = directory_identity(path)
+                if not identity:
+                    raise OSError(f"Cannot verify the new tool prefix: {path}")
+                self._prepared_tool_prefix = (path, identity[:2])
+                return path, ""
+            if self._tmp_prefix_path is None:
+                if not installer:
+                    return "", "Run an executable in the prefix first to create it."
+                self._tmp_prefix_path = create_pending_prefix(self.name_input.toPlainText().strip())
+                self._tmp_prefix_identity = pending_identity(self._tmp_prefix_path)
+            else:
+                verify_pending(self._tmp_prefix_path, self._tmp_prefix_identity)
+            return str(self._tmp_prefix_path), ""
+        except (OSError, sqlite3.Error) as exc:
+            return "", str(exc)
 
     def _update_prefix_hint(self):
-        """Explain the selection as a tooltip on the combo itself (was an
-        always-visible hint label below it — removed to reclaim dialog space)."""
+        """Explain the current prefix selection."""
         if not hasattr(self, "_prefix_combo"):
             return
         data = self._prefix_combo.currentData()
@@ -447,17 +451,9 @@ class PrefixTools:
 
         Pass the top-level prefix. Proton creates its own pfx subdirectory.
         """
-        game_id = self.game.get("id")
-        _dlg_override = self._dialog_prefix_override()
-
-        if game_id or _dlg_override:
-            pfx, _pfx_err = prepare_prefix_for_run(self.game, override=_dlg_override)
-            if _pfx_err:
-                return {}, None, _pfx_err
-        elif self._tmp_prefix_path and self._tmp_prefix_path.exists():
-            pfx = str(self._tmp_prefix_path)
-        else:
-            return {}, None, "Run an executable in the prefix first to create it."
+        pfx, error = self._prepare_editor_prefix()
+        if error:
+            return {}, None, error
 
         # Winetricks/Winecfg run under umu's default verb (protonfixes needs
         # it), which waits for the prefix to go idle — with a game running in
@@ -728,23 +724,10 @@ class PrefixTools:
         self._scan_exe_for_store(exe_path)
 
     def _run_exe_in_prefix(self, button=None):
-        """
-        Pick an arbitrary .exe and run it inside this game's Wine prefix using
-        umu + the game's configured Proton version. Useful for installing software
-        (e.g. Ubisoft Connect) into the prefix before the game itself is run, and
-        reused as-is by the exe card's doubled Browse/Install button (Install
-        mode) in the Add flow — same engine, same temp-prefix-then-rename-on-
-        save behavior, just a different button driving the visual
-        running/idle state via the `button` param.
+        """Run the selected executable in the live editor prefix.
 
-        Works for both saved games (uses the real game id/name prefix) and
-        unsaved Add Game dialogs (creates a NewGame_<timestamp> prefix that is
-        renamed to the real slug_id path once the game is saved).
-
-        While a run is in progress, the same button doubles as Stop — clicking
-        it calls terminate_now() on the active worker instead of opening the
-        file picker again. Only one run-in-prefix operation is ever in flight
-        at a time, regardless of which button started it.
+        Add Game reserves a pending directory until Save. The installer and
+        Run buttons share one worker and both act as Stop while it runs.
         """
         btn = button or self._run_in_prefix_btn
         try:
@@ -808,7 +791,7 @@ class PrefixTools:
                 # Soft gate: don't blindly run an unrecognised exe as an
                 # installer — a portable tool (MO2, portable launchers) would
                 # just execute pointlessly in the tmp prefix, install nothing,
-                # and confuse the Stage 3a diff. Confirmed installers (Passes
+                # and confuse installer detection. Confirmed installers (Passes
                 # 1-3) and confirmed games never see this dialog.
                 _fname = Path(exe_path).name
                 _dlg = NAGOMessageBox(
@@ -832,54 +815,10 @@ class PrefixTools:
                     return
                 # "Run as Installer" → fall through to the prefix run
 
-        # ── Resolve prefix path ───────────────────────────────────────────────
-        game_id   = self.game.get("id")
-        # Tool prefix dropdown's current choice (may be unsaved). An explicit
-        # existing prefix wins over both the saved one and the Add-flow temp
-        # prefix: installing into a temp prefix and then pinning the shared one
-        # at save left the tool's exe in an orphaned folder.
-        _dlg_override = self._dialog_prefix_override()
-
-        if game_id or _dlg_override:
-            # Saved entry, or an explicit prefix chosen in the dropdown —
-            # same resolution as the game launch (see prepare_prefix_for_run).
-            pfx, _pfx_err = prepare_prefix_for_run(self.game, override=_dlg_override)
-            if _pfx_err:
-                NAGOMessageBox.warning(self, "Prefix Not Available", _pfx_err)
-                return
-        else:
-            # Unsaved game — reuse existing tmp prefix or create a new one
-            if self._tmp_prefix_path and self._tmp_prefix_path.exists():
-                pfx = str(self._tmp_prefix_path)
-            else:
-                ts = int(time.time())
-                # Use whatever the user has typed in the name field; fall back to NewGame
-                _dlg_name = self.name_input.toPlainText().strip()
-                _slug = slugify(_dlg_name) if _dlg_name else f"NewGame_{ts}"
-                _root = get_prefixes_root()
-                tmp_dir = _root / f"{_slug}{PREFIX_ID_SEP}tmp{ts}"
-                # Same rule as prepare_prefix_for_run: only NAGO's own default
-                # prefixes folder may be created. A missing custom one is an
-                # unmounted drive or a deleted folder — mkdir(parents=True)
-                # used to build it on the wrong disk.
-                if (not _root.is_dir()
-                        and _norm_prefix_path(_root) != _norm_prefix_path(PREFIXES_PATH)):
-                    NAGOMessageBox.warning(
-                        self, "Prefix Not Available",
-                        f"The prefixes folder isn't available:\n{_root}\n\n"
-                        f"If it's on another drive, make sure the drive is mounted. "
-                        f"NAGO won't create the folder itself — that could put the "
-                        f"prefix on the wrong disk.")
-                    return
-                try:
-                    _root.mkdir(parents=True, exist_ok=True)
-                    tmp_dir.mkdir(exist_ok=True)
-                except OSError as _me:
-                    NAGOMessageBox.warning(self, "Prefix Not Available",
-                                           f"Couldn't create the prefix folder:\n{tmp_dir}\n\n{_me}")
-                    return
-                self._tmp_prefix_path = tmp_dir
-                pfx = str(tmp_dir)
+        pfx, error = self._prepare_editor_prefix(installer=True)
+        if error:
+            NAGOMessageBox.warning(self, "Prefix Not Available", error)
+            return
 
         # Environment for the runner picked above (umu or system wine).
         proton_arg = runner.proton_arg
@@ -950,7 +889,7 @@ class PrefixTools:
         # (matches the slug used for its tmp prefix dir above).
         _banner_name = self.game.get("name") or self.name_input.toPlainText().strip() or "Unsaved Game"
 
-        # Stage 3a/3b detection (snapshot before, resolve after) is gated to
+        # Installer detection is gated to
         # Add-flow + Install-mode (_exe_browse_is_install_mode already
         # requires `not self.game`), so running some other exe in a prefix
         # never hijacks the exe field. Both walks run on the worker thread.
@@ -987,7 +926,7 @@ class PrefixTools:
                     self._winecfg_btn.setToolTip(tips.WINECFG)
                     # ...but re-apply the Proton gate: winetricks stays off for Valve Proton.
                     self._sync_winetricks_for_proton()
-                # Stage 3a: the installer just finished — the worker already
+                # The installer just finished. The worker already
                 # worked out what it added; fill in the launch exe
                 # (auto-fill if unambiguous, else ask).
                 if _detect_install_exe:

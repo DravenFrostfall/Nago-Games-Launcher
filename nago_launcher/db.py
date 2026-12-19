@@ -288,12 +288,8 @@ def init_db():
     existing_cols = {row[1] for row in cur.fetchall()}
     if "prefix_path" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN prefix_path TEXT DEFAULT ''")
-    # prefix_owned: 1 = this row's prefix was created fresh by NAGO for it
-    # (Delete Prefix may act on it); 0 = prefix_path is a reference to another
-    # row's prefix, or a manually browsed path — never deletable through NAGO.
-    # DEFAULT 1 backfills every pre-existing row, which all own their own
-    # canonical prefix today (SQLite applies ADD COLUMN...DEFAULT to existing
-    # rows, no separate UPDATE needed).
+    # Existing rows predate sharing. New borrowed prefixes use 0 and
+    # require a separate owner check before explicit prefix deletion.
     if "prefix_owned" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN prefix_owned INTEGER DEFAULT 1")
     # tool_dpi: Wine LogPixels override applied only while THIS tool runs
@@ -430,6 +426,13 @@ def init_db():
         for _t in ("games", "playtime_archive"):
             con.execute(f"UPDATE {_t} SET optiscaler_dll = optiscaler_dll || '+proton' "
                         "WHERE optiscaler_dll != '' AND optiscaler_dll NOT LIKE '%+proton%'")
+    from .prefix_install import recover_prefix_moves
+    con.execute("""CREATE TABLE IF NOT EXISTS prefix_moves (
+        game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+        source TEXT NOT NULL, target TEXT NOT NULL,
+        device TEXT NOT NULL, inode TEXT NOT NULL
+    )""")
+    recover_prefix_moves(con)
     # Explicit COMMIT — con.commit() is a no-op under isolation_level=None
     # (the module isn't tracking the transaction; we opened it with BEGIN).
     con.execute("COMMIT")

@@ -6,29 +6,18 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from ..licenses import ensure_tool_licenses
 from ..gog import gog_extract_code, gog_is_logged_in, GOG_LOGIN_URL, gog_logout, GOG_REDIRECT_RE
-from ..icons import ph_icon
 from ..widgets_base import NAGOMessageBox
 from ..tools import (
-    _invalidate_comet_version_cache, CometInstallWorker, CometLatestVersionWorker,
+    _invalidate_comet_version_cache, CometInstallWorker,
     get_comet_version, GOGLoginWorker,
 )
-from .. import tooltips as tips
 
 
 class GogTools:
     # ── comet / GOG ───────────────────────────────────────────────────────────
     def _refresh_comet_status(self):
-        """Pill + button role from the installed binary; login row from creds.
-        Purely local — no network call on Settings open, same rule as the
-        other tool cards."""
         ver = get_comet_version()
-        self._comet_stage = "idle"
-        if ver:
-            self._set_pill(self._comet_ver_pill, ver, "ok")
-            self._set_comet_btn_role("check")
-        else:
-            self._set_pill(self._comet_ver_pill, "Not installed", "warn")
-            self._set_comet_btn_role("install")
+        self._show_tool("comet", ver)
         self._refresh_gog_login_state()
         self._sync_gog_block(bool(ver))
 
@@ -36,23 +25,15 @@ class GogTools:
         """The GOG sign-in and player name only matter to comet: greyed out
         until it's installed. Sign out stays usable, so a leftover sign-in can
         always be removed."""
-        for w in (self._gog_open_btn, self._gog_code_input, self._gog_submit_btn,
+        for w in (self._gog_login_link, self._gog_code_input, self._gog_submit_btn,
                   self.comet_username_input):
             w.setEnabled(installed)
+        # Rich-text links keep their active colour even on a disabled QLabel.
+        self._gog_login_link.setText(
+            '<a href="login">Sign in on gog.com</a>' if installed else "Sign in on gog.com")
         self._comet_ready = installed
-        self._gog_note.setText(
-            "Sign-in applies right away, not on Save" if installed
-            else "Install comet to sign in to GOG")
-
-    def _set_comet_btn_role(self, role: str):
-        self._comet_btn_role = role
-        if role == "check":
-            self._comet_install_btn.setIcon(ph_icon("arrows-clockwise", 20))
-            self._comet_install_btn.setToolTip(tips.CHECK_UPDATES)
-        else:
-            self._comet_install_btn.setIcon(ph_icon("upload-simple", 20))
-            self._comet_install_btn.setToolTip(
-                tips.INSTALL_UPDATE if getattr(self, "_comet_stage", "idle") == "update" else tips.install("comet"))
+        self._gog_note.setText("" if installed else "Install comet to sign in to GOG")
+        self._gog_note.setVisible(not installed)
 
     def _refresh_gog_login_state(self):
         """Show sign-in vs signed-in. gog_is_logged_in() only checks that a
@@ -60,7 +41,7 @@ class GogTools:
         stays free to run on every Settings open."""
         logged_in = gog_is_logged_in()
         for w in (self._gog_code_input,
-                  self._gog_open_btn, self._gog_submit_btn):
+                  self._gog_login_link, self._gog_submit_btn):
             w.setVisible(not logged_in)
         self._gog_logout_btn.setVisible(logged_in)
         # The whole sign-in row folds away once signed in (not just its
@@ -79,62 +60,9 @@ class GogTools:
                 self._sync_gog_block(getattr(self, "_comet_ready", True))
             else:
                 self._gog_note.setText(full or text)
+                self._gog_note.show()
         except RuntimeError:
             pass
-
-    def _on_comet_btn(self):
-        if getattr(self, "_comet_btn_role", "install") == "check":
-            self._check_comet_latest(get_comet_version())
-        else:
-            self._install_comet()
-
-    def _check_comet_latest(self, version: str):
-        old = getattr(self, "_comet_check_worker", None)
-        if old is not None:
-            try:
-                old.got_version.disconnect()
-            except Exception:
-                pass
-        self._comet_install_btn.setEnabled(False)
-        self._set_pill(self._comet_ver_pill, "checking…", "pending")
-        self._comet_check_current = version
-        self._comet_check_worker = CometLatestVersionWorker()
-        self._comet_check_worker.got_version.connect(self._on_comet_version_check)
-        self._comet_check_worker.finished.connect(
-            self._comet_check_worker.deleteLater)
-        # Identity-guarded clear — mirrors the umu/ludusavi race guard.
-        _w = self._comet_check_worker
-        _w.finished.connect(
-            lambda w=_w: self._comet_check_worker is w
-            and setattr(self, "_comet_check_worker", None))
-        self._comet_check_worker.start()
-
-    def _on_comet_version_check(self, latest: str):
-        # Widget may be gone if the app quit during the blocking GET.
-        try:
-            current = getattr(self, "_comet_check_current", "")
-            self._comet_install_btn.setEnabled(True)
-            # Restore the version label after the transient status expires.
-            def _back():
-                try:
-                    if getattr(self, "_comet_stage", "idle") == "idle":
-                        self._set_pill(self._comet_ver_pill, current or "…", "ok")
-                except RuntimeError:
-                    pass
-            if not latest:
-                self._set_pill(self._comet_ver_pill, "Check failed", "error")
-                QTimer.singleShot(3000, _back)
-                return
-            if (current or "").lstrip("v").strip() == latest.lstrip("v").strip():
-                self._set_pill(self._comet_ver_pill, "Up to date", "ok")
-                QTimer.singleShot(3000, _back)
-            else:
-                self._comet_stage = "update"
-                self._set_pill(
-                    self._comet_ver_pill, f"{current} → {latest}", "warn")
-                self._set_comet_btn_role("install")
-        except RuntimeError:
-            return
 
     def _install_comet(self):
         self._comet_install_btn.setEnabled(False)
@@ -151,6 +79,7 @@ class GogTools:
         self._comet_worker.start()
 
     def _on_comet_installed(self, tag: str):
+        self._tool_installed("comet")
         ensure_tool_licenses()          # its license into licenses/
         try:
             self._comet_install_btn.setEnabled(True)
@@ -181,16 +110,14 @@ class GogTools:
         self._arm_gog_clipboard()
         self._gog_status(
             "Watching clipboard…",
-            "Log in, then copy the whole address bar — NAGO picks it up "
-            "automatically. Already signed in? The page may flash past; copy "
-            "it anyway. Watching the clipboard for 2 minutes."
+            "Copy the full address after signing in. NAGO watches for it for 2 minutes."
         )
         self._gog_code_input.setFocus()
 
     def _arm_gog_clipboard(self):
         """Listen for a GOG redirect URL on the clipboard.
 
-        Deliberately narrow: armed only by the Get code button, disarmed on
+        Deliberately narrow: armed only by the sign-in link, disarmed on
         success, on failure, on leaving the tab, and after two minutes (roughly
         an authorization code's own lifetime). Only GOG_REDIRECT_RE matches are
         acted on; anything else is discarded without being stored or logged.
@@ -225,9 +152,7 @@ class GogTools:
             if not gog_is_logged_in():
                 self._gog_status(
                     "Stopped watching.",
-                    "Stopped watching the clipboard. Paste the URL in the "
-                    "field, or press the globe button again to reopen the "
-                    "login page and restart the 2-minute watch.")
+                    "Clipboard check ended. Paste the URL or use the sign-in link again.")
         except RuntimeError:
             pass
 

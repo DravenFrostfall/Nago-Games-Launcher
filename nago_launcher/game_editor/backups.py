@@ -307,7 +307,10 @@ class GameBackups:
         _ls_row.addWidget(_ls)
         _ls_row.addStretch(1)
         _ls_row.addWidget(self._bk_list_flash)
-        v.addLayout(_ls_row)
+        # A smaller heading gap leaves room for an eighth whole row at EDIT_H.
+        locations = QVBoxLayout()
+        locations.setSpacing(6)
+        locations.addLayout(_ls_row)
         self._bk_list_stack = QStackedWidget()
         self._bk_list = SaveListView()
         self._bk_list.refresh_requested.connect(self._bk_list_refresh)
@@ -320,7 +323,8 @@ class GameBackups:
         self._bk_list_stack.setCurrentWidget(self._bk_list_msg)
         # Reserve two rows and scroll inside the list so Steam launch options still fit.
         self._bk_list_stack.setMinimumHeight(2 * _SaveListDelegate.ROW_H + 2)
-        v.addWidget(self._bk_list_stack, 1)
+        locations.addWidget(self._bk_list_stack, 1)
+        v.addLayout(locations, 1)
         self._bk_list_key = None        # key of what the list shows now
         self._bk_list_seen = False      # tab shown at least once
         self._bk_list_job = 0           # newest scan; older results are dropped

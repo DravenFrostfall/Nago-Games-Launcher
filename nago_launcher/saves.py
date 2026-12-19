@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 
 from .common import XDG_DATA
-from .prefix import derive_prefix_path
+from .prefix import PrefixLookupError, resolve_prefix
+from .prefix_paths import wine_data_root
 
 
 #
@@ -237,7 +238,12 @@ def _ludusavi_steam_roots_for_appid(appid: str) -> list:
     return [{"store": "steam", "path": p} for p in paths]
 
 
-def resolve_steam_prefix(appid: str) -> "Path | None":
+def steam_prefix_libraries():
+    main = _ludusavi_steam_root()
+    return _parse_steam_libraryfolders(main) if main else []
+
+
+def resolve_steam_prefix(appid: str, *, libraries=None) -> "Path | None":
     """The actual WINEPREFIX folder Steam uses for `appid`
     (<library>/steamapps/compatdata/<appid>/pfx), or None if the appid can't
     be matched to a library or the compatdata folder doesn't exist yet
@@ -248,10 +254,7 @@ def resolve_steam_prefix(appid: str) -> "Path | None":
     appid = (appid or "").strip()
     if not appid:
         return None
-    main = _ludusavi_steam_root()
-    if not main:
-        return None
-    libs = _parse_steam_libraryfolders(main)
+    libs = steam_prefix_libraries() if libraries is None else libraries
     candidates = [lib for lib, appids in libs if appid in appids]
     candidates += [lib for lib, _ in libs if lib not in candidates]
     for lib_path in candidates:
@@ -370,6 +373,24 @@ def _detect_renpy(exe_path: str) -> bool:
     return False
 
 
+def save_prefix(game: dict) -> Path | None:
+    """Read the launch prefix without pinning a row or inventing an ID for an unsaved entry."""
+    if (game.get("game_type") or "").strip() not in ("proton", "gog"):
+        return None
+    if not game.get("id") and not (game.get("prefix_path") or "").strip():
+        return None
+    try:
+        return resolve_prefix(game, persist=False)
+    except PrefixLookupError:
+        return None
+
+
+def wine_save_root(game: dict) -> Path | None:
+    """Read the actual Windows data directory without pinning a game."""
+    base = save_prefix(game)
+    return wine_data_root(base) if base is not None else None
+
+
 def _renpy_save_globs(game: dict) -> list[str]:
     """
     Return ludusavi file glob paths covering all RenPy save locations.
@@ -423,16 +444,9 @@ def _renpy_save_globs(game: dict) -> list[str]:
                 globs.append(f"{home_str}/.renpy/{stripped}*/**")
 
     elif gt in ("proton", "gog"):
-        override = (game.get("prefix_path") or "").strip()
-        if override and Path(override).exists():
-            base = Path(override)
-        else:
-            gid = game.get("id")
-            if not gid:
-                return []
-            base = derive_prefix_path(game.get('name', ''), gid)
-        pfx = base / "pfx"
-        target = pfx if (pfx / "drive_c").exists() else base
+        target = wine_save_root(game)
+        if target is None:
+            return []
         drive_c = target / "drive_c"
         globs.append(f"{drive_c}/users/*/AppData/Roaming/RenPy/{stripped}*/*")
         globs.append(f"{drive_c}/users/*/AppData/Roaming/RenPy/{stripped}*/**")
@@ -513,21 +527,14 @@ def ludusavi_roots_for_game(game: dict) -> list[dict]:
         # ── Wine prefix root ───────────────────────────────────────────────
         # Build the prefix path without creating the directory, which would
         # leave empty prefix folders for games that have never been launched.
-        override = (game.get("prefix_path") or "").strip()
-        if override and Path(override).exists():
-            base = Path(override)
-        else:
-            gid = game.get("id")
-            if not gid:
-                return []
-            base = derive_prefix_path(game.get('name', ''), gid)
-        pfx = base / "pfx"
-        target = pfx if (pfx / "drive_c").exists() else base
+        target = wine_save_root(game)
+        if target is None:
+            return []
         roots = [{"store": "otherWine", "path": str(target)}]
 
         # ── Ubisoft Connect (proton only) ──────────────────────────────────
         if gt == "proton":
-            ubi = _find_ubisoft_launcher(Path(target) / "drive_c")
+            ubi = _find_ubisoft_launcher(target / "drive_c")
             if ubi:
                 roots.append({"store": "uplay", "path": ubi})
 

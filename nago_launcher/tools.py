@@ -587,6 +587,43 @@ def get_winetricks_version() -> str:
     return _winetricks_version_cache
 
 
+def _winetricks_response():
+    headers = {}
+    etag = (read_config("winetricks_etag") or "").strip()
+    if etag and WINETRICKS_BIN.exists():
+        headers["If-None-Match"] = etag
+    resp = _requests().get(WINETRICKS_URL, headers=headers, timeout=30)
+    resp.raise_for_status()
+    return resp
+
+
+class WinetricksLatestVersionWorker(_NAGOThread):
+    """Compare scripts without writing to the installation or its ETag."""
+    got_version = pyqtSignal(str)
+
+    def run(self):
+        try:
+            resp = _winetricks_response()
+            if resp.status_code == 304:
+                result = "unchanged"
+            else:
+                match = re.search(rb"""(?m)^WINETRICKS_VERSION=["']?(\d{8}(?:-next)?)["']?\s*$""",
+                                  resp.content)
+                if not match:
+                    raise ValueError("Missing Winetricks version")
+                version = match[1].decode()
+                if WINETRICKS_BIN.exists():
+                    result = ("unchanged" if WINETRICKS_BIN.read_bytes() == resp.content
+                              else f"changed:{version}")
+                else:
+                    # Distro scripts may carry patches. Compare only the version.
+                    result = version
+        except Exception as exc:
+            _NAGOLog.session(f"[warn] Winetricks check: {exc}")
+            result = ""
+        self.got_version.emit(result)
+
+
 class WinetricksInstallWorker(_NAGOThread):
     """Downloads the latest winetricks script from upstream into TOOLS_HOME.
 
@@ -603,15 +640,7 @@ class WinetricksInstallWorker(_NAGOThread):
             self.progress.emit("Checking winetricks…")
             TOOLS_HOME.mkdir(parents=True, exist_ok=True)
 
-            stored_etag = (read_config("winetricks_etag") or "").strip()
-
-            # Send If-None-Match so GitHub can respond with 304 if unchanged.
-            headers = {}
-            if stored_etag and WINETRICKS_BIN.exists():
-                headers["If-None-Match"] = stored_etag
-
-            resp = _requests().get(WINETRICKS_URL, headers=headers, timeout=30)
-
+            resp = _winetricks_response()
             if resp.status_code == 304:
                 # Server confirms nothing changed — already up to date.
                 self.progress.emit("Already up to date.")
@@ -619,7 +648,6 @@ class WinetricksInstallWorker(_NAGOThread):
                 self.finished_ok.emit(version)
                 return
 
-            resp.raise_for_status()
             data = resp.content
 
             # Parse version from downloaded content before writing.
@@ -881,7 +909,7 @@ class CometInstallWorker(_NAGOThread):
 
 
 class CometLatestVersionWorker(_NAGOThread):
-    """Latest comet release tag — button-triggered only, never on Settings open."""
+    """Latest comet release tag."""
     got_version = pyqtSignal(str)
 
     def run(self):
@@ -1065,8 +1093,7 @@ class LudusaviInstallWorker(_NAGOThread):
 
 
 class LudusaviLatestVersionWorker(_NAGOThread):
-    """Fetches the latest ludusavi release tag from GitHub — button-triggered
-    only, never on Settings open. Mirrors UmuLatestVersionWorker."""
+    """Fetches the latest ludusavi release tag from GitHub."""
     got_version = pyqtSignal(str)  # tag string, or '' on failure
 
     def run(self):

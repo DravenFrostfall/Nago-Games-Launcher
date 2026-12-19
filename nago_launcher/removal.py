@@ -27,9 +27,13 @@ from .gog import COMET_XDG_DATA
 from .icons import ph_label
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox
 from .prefix import (
-    _norm_prefix_path, _trash_or_delete_path, get_prefixes_root, is_wine_prefix, resolve_prefix,
-    slugify, _prefix_folder_id,
+    _norm_prefix_path, _trash_or_delete_path, get_prefixes_root, resolve_prefix,
+    slugify, _prefix_folder_id, PrefixIndex, PrefixLookupError,
 )
+from .prefix_paths import (
+    PENDING, directory_identity as _identity, has_wine_layout, is_wine_prefix, remap_prefix_path,
+)
+from .prefix_recovery import history_prefix
 from .tools import _game_shader_cache_dir
 from .stores import _load_gog_title_cache, _save_gog_title_cache
 from . import theme  # live settings: read as theme.NAME so changes are seen
@@ -161,7 +165,9 @@ def _protected_dirs() -> set:
               NAGO_SAVE_BACKUPS):
         out.add(_real(p))
     try:
-        out.add(_real(get_prefixes_root()))
+        root = get_prefixes_root()
+        out.add(_real(root))
+        out.add(_real(root / PENDING))
     except Exception:
         pass
     for s in ("/", "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/boot",
@@ -171,7 +177,7 @@ def _protected_dirs() -> set:
     return out
 
 
-def _unsafe_delete_target(rp: str) -> str:
+def _unsafe_delete_target(rp: str, *, prefix_trash=False) -> str:
     """'' when the real path rp may be deleted as far as general safety goes,
     otherwise why not. Callers add their own ownership checks on top."""
     if not rp or not os.path.isabs(rp):
@@ -192,6 +198,12 @@ def _unsafe_delete_target(rp: str) -> str:
                  "/boot", "/efi", "/proc", "/sys", "/dev", "/run", "/var",
                  "/srv", "/root", "/snap", "/nix", "/tmp"):
         if _is_within(rp, sysd):
+            # Fedora Atomic maps /home to /var/home. Only the user's own
+            # home subtree qualifies, and only for recoverable prefix trash.
+            if sysd == "/var" and prefix_trash:
+                home = _real(Path.home())
+                if _is_within(home, "/var/home") and _is_within(rp, home):
+                    continue
             return "inside a system folder"
     try:
         if os.lstat(rp).st_uid != os.getuid():
@@ -201,16 +213,24 @@ def _unsafe_delete_target(rp: str) -> str:
     return ""
 
 
-def _db_rows(exclude_id=None, *, include_history=True) -> list | None:
+def _db_rows(exclude_id=None, *, include_history=True, prefix_only=False) -> list | None:
     """A failed ownership query must never look like an empty library."""
     try:
         with closing(db_con()) as con:
+            if prefix_only:
+                columns = "name, game_type, exe_path, install_dir, prefix_path, prefix_owned"
+                cur = con.execute(f"SELECT id, {columns}, NULL AS move_source FROM games WHERE id IS NOT ? "
+                                  f"UNION ALL SELECT 'history-' || id, {columns}, NULL FROM history "
+                                  "UNION ALL SELECT 'move-' || game_id, '', '', '', '', target, 0, source "
+                                  "FROM prefix_moves", (exclude_id,))
+                fields = [d[0] for d in cur.description]
+                return [dict(zip(fields, r)) for r in cur]
             cur = con.execute("SELECT * FROM games")
             cols = [d[0] for d in cur.description]
             rows = [dict(zip(cols, r)) for r in cur if r[0] != exclude_id]
             if include_history:
                 cur = con.execute("SELECT 'history-' || id AS id, name, game_type, exe_path, "
-                                  "install_dir, prefix_path, backup_key, gog_id FROM history")
+                                  "install_dir, prefix_path, backup_key, gog_id, prefix_owned FROM history")
                 cols = [d[0] for d in cur.description]
                 rows.extend(dict(zip(cols, r)) for r in cur)
             return rows
@@ -219,94 +239,95 @@ def _db_rows(exclude_id=None, *, include_history=True) -> list | None:
         return None
 
 
-def _identity(path):
-    """Capture a directory before asking for consent. The folder itself must
-    not be a link (that would delete or trash the link's target under the
-    link's name). Links ABOVE it are fine: ~/Games pointing at another drive,
-    or /home → /var/home on Fedora Atomic, used to make every removal keep
-    everything. Callers compare ownership on the resolved path (_real)."""
-    try:
-        p = Path(path)
-        if not p.is_absolute() or ".." in p.parts or p.is_symlink() or not p.is_dir():
-            return None
-        st = p.stat()
-        return (st.st_dev, st.st_ino, st.st_ctime_ns)
-    except (OSError, RuntimeError):
-        return None
+def _safe_prefix_folder(path, exclude_id=None, *, confirmed=None):
+    """Only the exact entries the user saw may share the target at deletion."""
+    sharers = {}
+    return (not _prefix_refusal(path, exclude_id, sharers)
+            and sharers == (confirmed or {}))
 
 
-def _safe_prefix_folder(path, exclude_id=None, *, allow_shared=False):
-    """allow_shared: other entries using it don't block (the user confirmed
-    deleting it from under them); every other check still does."""
-    return not _prefix_refusal(path, exclude_id, [] if allow_shared else None)
-
-
-def _prefix_refusal(path, exclude_id=None, sharers: "list | None" = None) -> str:
-    """'' when the prefix folder may go, otherwise why not, in words for the
-    "Prefix kept" message. One catch-all sentence used to cover all of these,
-    so nobody could tell which check had stopped it.
-
-    sharers: a list to collect the entries that use the prefix too, instead
-    of refusing for them (the caller asks the user first)."""
-    if not Path(path).exists():
-        return "The prefix folder doesn't exist."
-    if not _identity(path):
-        return "The prefix folder is a link to another folder."
-    why = _unsafe_delete_target(str(path))
-    if why:
-        return f"NAGO doesn't delete this location ({why})."
+def _prefix_refusal(path, exclude_id=None, sharers: "dict | None" = None, *, rows=None, index=None) -> str:
+    """Return a refusal reason, or collect sharers by stable row ID for confirmation."""
     p = Path(path)
-    if {"steamapps", "compatdata"} & set(p.parts):
-        return "It's inside a Steam library; Steam manages it."
-    managed = p.parent in (get_prefixes_root(), PREFIXES_PATH) and _prefix_folder_id(p.name)
-    if not (managed or is_wine_prefix(p) or is_wine_prefix(p / "pfx")):
+    if not p.exists():
+        return "The prefix folder doesn't exist."
+    if not _identity(p):
+        return "The prefix folder is a link to another folder."
+    try:
+        resolved = p.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return "The prefix location couldn't be verified."
+    for location in dict.fromkeys((p, resolved)):
+        if {"steamapps", "compatdata"} & set(location.parts):
+            return "It's inside a Steam library; Steam manages it."
+        why = _unsafe_delete_target(str(location), prefix_trash=True)
+        if why:
+            return f"NAGO doesn't delete this location ({why})."
+    if not has_wine_layout(p, require_local=True):
         return "The folder doesn't look like a Wine prefix."
-    rows = _db_rows(exclude_id)
+    if rows is None:
+        rows = _db_rows(exclude_id, prefix_only=True)
     if rows is None:
         return "The library couldn't be read to check who else uses it."
 
     def who(row):
         name = row.get("name") or "Another entry"
         return f"{name} (in History)" if str(row["id"]).startswith("history-") else name
-    rp = _real(p)       # p may sit under a linked folder; claims are real paths
+    rp = str(resolved)
+    normalized = _norm_prefix_path(rp)
+    index = index or PrefixIndex()
     for row in rows:
+        if row.get("move_source"):
+            for path in (row["move_source"], row["prefix_path"]):
+                real = _real(path)
+                if _is_within(real, rp) or _is_within(rp, real):
+                    return "An unfinished installer move needs this folder."
+            continue
         stored = (row.get("prefix_path") or "").strip()
         other = stored
         if not other and isinstance(row["id"], int) and row.get("game_type") in ("proton", "gog"):
-            other = resolve_prefix(row, persist=False)
+            try:
+                other = resolve_prefix(row, persist=False, index=index)
+            except PrefixLookupError as exc:
+                return f"Could not verify the prefix for {who(row)}. {exc}"
         other = _norm_prefix_path(other) if other else ""
+        # Sharing a prefix is distinct from storing an independent prefix
+        # inside it. A borrower warning cannot authorize deleting both.
+        overlaps = other and (_is_within(other, rp) or _is_within(rp, other))
+        if overlaps and other != normalized:
+            return f"This folder overlaps a separate prefix used by {who(row)}."
         # '<slug>@<id>' only names a row's prefix when the row stores none:
         # a stored path replaces the derived one. The Two Prefixes "Use Old"
         # repoints the entry at the old prefix before trashing its @<id> one.
         if ((not stored and _prefix_folder_id(p.name) == str(row["id"])) or
-                (other and (_is_within(other, rp) or _is_within(rp, other)))):
+                overlaps):
             if sharers is None:
                 return f"{who(row)} uses this prefix too."
-            sharers.append(who(row))
+            sharers[row["id"]] = who(row)
             continue
         for key in ("exe_path", "install_dir"):
             value = row.get(key)
             if value and _is_within(_real(value), rp):
                 if sharers is None:
                     return f"{who(row)} is installed inside this prefix."
-                sharers.append(who(row))
+                sharers[row["id"]] = who(row)
                 break
     return ""
 
 
-def _prefix_owner(game: dict, pfx) -> str:
+def _prefix_owner(rows, pfx, index) -> str | None:
     """Name of the entry that created `pfx` (prefix_owned=1, same folder),
-    other than `game`; '' when there is none any more."""
-    rows = _db_rows(game.get("id"), include_history=False) or []
+    other than `game`; empty if absent, None if ownership is unknown."""
     want = _norm_prefix_path(str(pfx))
     for row in rows:
         if row.get("prefix_owned") not in (1, "1") or row.get("game_type") not in ("proton", "gog"):
             continue
         try:
-            if _norm_prefix_path(str(resolve_prefix(row, persist=False))) == want:
-                return row.get("name") or "another entry"
+            if _norm_prefix_path(str(resolve_prefix(row, persist=False, index=index))) == want:
+                name = row.get("name") or "another entry"
+                return f"{name} (in History)" if str(row["id"]).startswith("history-") else name
         except Exception:
-            continue
+            return None
     return ""
 
 
@@ -321,23 +342,36 @@ def prefix_delete_plan(game: dict) -> dict:
     if (game.get("game_type") or "") not in ("proton", "gog"):
         out["why"] = "Only Proton and GOG entries have a prefix NAGO manages."
         return out
+    index = PrefixIndex()
     try:
-        pfx = resolve_prefix(game, persist=False)
+        pfx = resolve_prefix(game, persist=False, index=index)
     except Exception as e:
         out["why"] = f"The prefix couldn't be found ({e})."
         return out
+    rows = _db_rows(game.get("id"), prefix_only=True)
+    if rows is None:
+        out["why"] = "The library couldn't be read to check who else uses it."
+        return out
     if game.get("prefix_owned") not in (1, "1"):
-        out["owner"] = _prefix_owner(game, pfx)
+        out["owner"] = _prefix_owner(rows, pfx, index)
+        if out["owner"] is None:
+            out["why"] = "The prefix owner couldn't be verified. Please try again."
+            return out
         if out["owner"]:
+            if out["owner"].endswith(" (in History)"):
+                out["why"] = f"This prefix belongs to {out['owner']}. Restore that entry to manage it."
+                return out
             out["why"] = (f"This prefix was created by {out['owner']}. "
                           f"Delete it from there (right-click {out['owner']} → Delete Prefix).")
             return out
-    sharers: list = []
-    why = _prefix_refusal(pfx, game.get("id"), sharers)
+    sharers = {}
+    why = _prefix_refusal(pfx, game.get("id"), sharers, rows=rows, index=index)
     if why:
         out["why"] = why
         return out
-    out["pfx"], out["sharers"] = Path(pfx), list(dict.fromkeys(sharers))
+    out["pfx"] = Path(pfx)
+    out["confirmed"] = sharers
+    out["sharers"] = list(sharers.values())
     return out
 
 
@@ -488,7 +522,7 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
     exe = (game.get("exe_path") or "").strip()
     if not exe or not _is_within(_real(exe), rp) or _real(exe) == rp:
         return None, "Refused: the game's exe isn't inside it"
-    if is_wine_prefix(rp) or is_wine_prefix(Path(rp) / "pfx"):
+    if has_wine_layout(rp):
         return None, "Use the Wine prefix option for this folder"
     if game.get("prefix_path") and _is_within(_real(game["prefix_path"]), rp):
         return None, "This folder contains the Wine prefix"
@@ -859,12 +893,7 @@ def remap_saved_paths(con, gid, old):
         return
     if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
         return
-    adjusted = []
-    for value in paths:
-        path = Path(value)
-        if path.is_relative_to(old) and ".." not in path.parts:
-            value = str(Path(row[1]) / path.relative_to(old))
-        adjusted.append(value)
+    adjusted = [remap_prefix_path(value, old, row[1]) or value for value in paths]
     if adjusted != paths:
         con.execute("UPDATE games SET custom_save_paths=? WHERE id=?",
                     (json.dumps(adjusted), gid))
@@ -1042,17 +1071,22 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
     m = _history_match_sql(sh)
     row = None
     if m:
-        row = con.execute("SELECT * FROM history WHERE " + m[0] +
-                          " ORDER BY moved_at DESC, id DESC LIMIT 1", m[1]).fetchone()
-        cols = [x[0] for x in con.execute("SELECT * FROM history LIMIT 0").description]
-    if row is None and exe_path and sh["game_type"] != "steam":
+        cur = con.execute("SELECT * FROM history WHERE " + m[0] + " LIMIT 2", m[1])
+        matches = cur.fetchall()
+        if len(matches) > 1:
+            return None
+        if matches:
+            row = matches[0]
+            cols = [x[0] for x in cur.description]
+    direct = row is not None
+    if not direct and exe_path and sh["game_type"] != "steam":
         cur = con.execute("SELECT * FROM history WHERE game_type!='steam' AND name=?",
                           (game_name,))
         cols = [x[0] for x in cur.description]
-        for r in cur.fetchall():
-            if Path(dict(zip(cols, r)).get("exe_path") or "").name == Path(exe_path).name:
-                row = r
-                break
+        matches = [r for r in cur if Path(r[cols.index("exe_path")] or "").name == Path(exe_path).name
+                   and not (store_key and r[cols.index("store_key")])]
+        if len(matches) == 1:
+            row = matches[0]
     if row is None:
         return None
     h = dict(zip(cols, row))
@@ -1080,11 +1114,20 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
         con.execute("UPDATE games SET rating=? WHERE id=? AND COALESCE(rating, 0)=0",
                     (float(h["rating"]), new_id))
     history_cats_to_game(con, h, new_id)
+    # Pin before remapping custom saves. An explicit selection or an installer
+    # always wins over a prior History location.
+    restored_pin = ""
+    if (direct and same and game_type in ("proton", "gog") and h.get("prefix_path")
+            and not d.get("_prefix_dropdown_choice") and not d.get("tmp_prefix_path")):
+        restored_pin, owned = history_prefix(con, h, new_id)
+        con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
+                    (restored_pin, owned, new_id))
     source_prefix = history_saves_to_game(con, h, new_id)
     con.execute("DELETE FROM history WHERE id=?", (h["id"],))
     con.commit()
     return {"archived_type": h.get("game_type") or "", "category_names": "",
-            "runtime_settings": same, "save_prefix": source_prefix}
+            "runtime_settings": same, "save_prefix": source_prefix, "restored_pin": restored_pin,
+            "previous_prefix": h.get("prefix_path") if same and direct and h.get("prefix_owned") else ""}
 
 
 class RemoveEntryDialog(_NAGODialog):

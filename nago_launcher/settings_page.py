@@ -12,11 +12,12 @@ from .config import (
 from .logs import _NAGOLog
 from .theme import _apply_stylesheet
 from .icons import ph_icon
-from .widgets_base import NAGOCheckBox, NAGOMessageBox
-from .widgets import (_v2_segbar, _v2_segbar_restyle, seg_radios_restyle, add_section, section_pane,
+from .widgets_base import NAGOCheckBox, NAGOMessageBox, _ElideLabel
+from .widgets import (_v2_segbar, _v2_segbar_restyle, add_section, section_pane,
                       NAGOChoiceBar)
 from . import tooltips as tips
-from .settings.layout import SettingsLayout
+from .settings.updates import ToolUpdates
+from .settings.layout import SettingsLayout, ToolActionButton
 from .settings.general import GeneralSettings
 from .settings.wine import WineSettings
 from .settings.runners import RunnerTools
@@ -25,7 +26,7 @@ from .settings.extensions import ExtensionTools
 
 
 class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
-                   GogTools, ExtensionTools, QWidget):
+                   GogTools, ExtensionTools, ToolUpdates, QWidget):
     config_saved = pyqtSignal(dict)
 
     def __init__(self, config: dict, parent=None):
@@ -48,27 +49,26 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         return switch
 
     def _build_tool_controls(self):
-        def tool(slot):
-            status = QLabel()
+        self._checks = None
+        self._tool_checks = {}
+        self._tool_versions = {}
+        self._tool_actions = {}
+
+        def tool(name, install):
+            status = _ElideLabel(tooltip=name not in ("patcher", "asi"))
             status.setFixedHeight(20)
-            button = QPushButton()
-            button.setIcon(ph_icon("upload-simple", 20))
-            button.clicked.connect(slot)
+            button = ToolActionButton()
+            self._bind_tool(name, button, install)
             return status, button
 
-        self._umu_ver_pill, self._umu_install_btn = tool(self._on_umu_btn)
-        self._wt_ver_pill, self._wt_install_btn = tool(self._install_winetricks)
-        self._lud_ver_pill, self._lud_install_btn = tool(self._on_lud_btn)
-        self._comet_ver_pill, self._comet_install_btn = tool(self._on_comet_btn)
-        self._opti_ver_pill, self._opti_install_btn = tool(self._on_opti_btn)
-        self._patcher_ver_pill, self._patcher_install_btn = tool(lambda: self._xt_btn("patcher"))
-        self._asi_ver_pill, self._asi_install_btn = tool(lambda: self._xt_btn("asi"))
+        self._umu_ver_pill, self._umu_install_btn = tool("umu", self._install_umu)
+        self._wt_ver_pill, self._wt_install_btn = tool("wt", self._install_winetricks)
+        self._lud_ver_pill, self._lud_install_btn = tool("lud", self._install_ludusavi)
+        self._comet_ver_pill, self._comet_install_btn = tool("comet", self._install_comet)
+        self._opti_ver_pill, self._opti_install_btn = tool("opti", self._install_opti)
+        self._patcher_ver_pill, self._patcher_install_btn = tool("patcher", lambda: self._xt_btn("patcher"))
+        self._asi_ver_pill, self._asi_install_btn = tool("asi", lambda: self._xt_btn("asi"))
 
-        self._umu_install_btn.setToolTip(tips.update("umu-launcher"))
-        self._wt_install_btn.setToolTip(tips.update("Winetricks"))
-        self._lud_install_btn.setToolTip(tips.install("Ludusavi"))
-        self._comet_install_btn.setToolTip(tips.install("comet"))
-        self._opti_install_btn.setToolTip(tips.install("OptiScaler"))
         # Which OptiScaler NAGO downloads and games use. Each channel keeps
         # its own copy, so switching back costs no download. 190 px: the
         # width that fits both labels at 1x and 2x.
@@ -76,7 +76,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._set_opti_channel(self.config)
         self._opti_channel_bar.setFixedWidth(190)
         self._opti_channel_bar.setToolTip(tips.OPTI_CHANNEL)
-        self._opti_channel_bar.changed.connect(lambda _i: self._refresh_opti_status())
+        self._opti_channel_bar.changed.connect(self._opti_changed)
         self._refresh_opti_status()
         self._xt_refresh("patcher")
         self._xt_refresh("asi")
@@ -94,11 +94,6 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._gog_code_input.setObjectName("dlgInput")
         self._gog_code_input.setEchoMode(QLineEdit.EchoMode.Password)
         self._gog_code_input.returnPressed.connect(self._on_gog_submit_code)
-        self._gog_open_btn = QPushButton("")
-        self._gog_open_btn.setObjectName("secondary")
-        self._gog_open_btn.setToolTip(
-            tips.GOG_OPEN)
-        self._gog_open_btn.clicked.connect(self._on_gog_open_login)
         self._gog_submit_btn = QPushButton("")
         self._gog_submit_btn.setObjectName("secondary")
         self._gog_submit_btn.setToolTip(tips.GOG_SUBMIT)
@@ -162,6 +157,8 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             except Exception:
                 pass
         self._v2_cur = key
+        if key == "tools":
+            QTimer.singleShot(0, self._tools_opened)
         self._v2_stack.setCurrentWidget(self._v2_pages[key])
         for k, item in self._v2_nav.items():
             item.setActive(k == key)
@@ -171,8 +168,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         — the page outlives a theme or accent change, the dialog does not."""
         try:
             _v2_segbar_restyle(self._v2_bar)
-            _v2_segbar_restyle(self._theme_bar)
-            seg_radios_restyle((self._theme_dark, self._theme_light))
+            self._theme_bar.restyle()
             for item in self._v2_nav.values():
                 item._repaint_icon()
             for f in self._v2_restylers:
@@ -201,6 +197,8 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         Centralizes the setText/setProperty/unpolish/polish/setFixedHeight
         incantation that was duplicated across every status refresher."""
         pill.setText(text)
+        if pill in (self._patcher_ver_pill, self._asi_ver_pill):
+            pill.setToolTip(text)
         pill.setProperty("pillState", state)
         pill.style().unpolish(pill)
         pill.style().polish(pill)
@@ -290,7 +288,6 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         # never survives a Save, even if the two-minute window has not expired.
         self._disarm_gog_clipboard()
         owned = self._settings_values(prefix_path)
-        _channel_was = get_setting("optiscaler_channel", self.config)
         try:
             self.config = merge_save_config(owned)
         except (OSError, ValueError, TypeError) as exc:
@@ -300,5 +297,3 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             return
         self._last_save_ok = True
         self.config_saved.emit(self.config)
-        if owned["optiscaler_channel"] != _channel_was:
-            self._opti_fetch_channel_if_missing()

@@ -66,6 +66,35 @@ class DialogCase(DesktopCase):
 
 
 class DialogTests(DialogCase):
+    def test_save_locations_fit_eight_whole_rows(self):
+        from nago_launcher import icons, theme
+        from nago_launcher.game_editor import backups
+
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        icons._load_inter_font()
+        theme._apply_stylesheet(self.app, self.config)
+
+        def check(d):
+            d._target_screen = lambda: None
+            d._lock_height()
+            with (patch.object(backups, "find_ludusavi", return_value="/fixture/ludusavi"),
+                  patch.object(d, "_bk_kick_versions"), patch.object(d, "_bk_list_load")):
+                d._refresh_backup_card()
+                d._v2_go("backup")
+                files = [(f"save{i}", 100) for i in range(12)]
+                d._bk_list_show("rows", [dict(kind="dir", dir=str(self.root), size=1200,
+                                               count=len(files), files=files)])
+                view = d._bk_list
+                view.expandAll()
+                d.show()
+                for _ in range(4):
+                    self.app.processEvents()
+                self.assertEqual(d._v2_pages["backup"].verticalScrollBar().maximum(), 0)
+                self.assertEqual(view.viewport().height(), 8 * view.sizeHintForRow(0))
+                self.assertGreater(view.verticalScrollBar().maximum(), 0)
+        self.edit(check)
+
     def test_limiter_and_overlay_round_trip_independently_of_limit(self):
         for fps in (60, 0):
             for limiter in FpsLimiter:
@@ -306,6 +335,35 @@ class DialogTests(DialogCase):
             self.assertIn(text, line)
         self.assertEqual(self.plan().cmd, ["/fixture/steam", "steam://rungameid/123"])
 
+    def test_installer_must_finish_before_save_or_cancel(self):
+        from nago_launcher import prefix_install
+        profile.merge_save_config({"prefixes_path": str(self.root)})
+        d = GameDialog(self.config)
+        d.type_combo.setCurrentIndex(d.type_combo.findData("proton"))
+        source = prefix_install.create_pending_prefix("Untitled")
+        d._tmp_prefix_path = source
+        d._tmp_prefix_identity = prefix_install.pending_identity(source)
+        exe = source / "drive_c" / "New.exe"
+        exe.parent.mkdir()
+        exe.touch()
+        d._install_dir_input.setText(str(exe.parent))
+        d.exe_input.setText(str(exe))
+        d.name_input.setPlainText("New")
+        with (patch.object(d, "_run_in_prefix_worker", Mock(), create=True),
+              patch.object(game_dialog.NAGOMessageBox, "warning") as warn):
+            d._save()
+            d.reject()
+            self.assertEqual(warn.call_count, 2)
+            self.assertTrue(exe.exists())
+        d._save()
+        self.assertEqual(d.result(), QDialog.DialogCode.Accepted)
+        self.add_dialog(d)
+        row = db.db_get_game(self.game_id)
+        target = self.root / f"New@{self.game_id}"
+        self.assertEqual(row["prefix_path"], str(target))
+        self.assertEqual(row["exe_path"], str(target / "drive_c" / "New.exe"))
+        self.assertFalse(source.exists())
+
     def test_new_game_umu_default_survives_reopen(self):
         exe = self.root / "New.exe"
         exe.touch()
@@ -407,6 +465,36 @@ class DialogTests(DialogCase):
         self.assertEqual(row["is_tool"], 1)
         self.assertEqual(row["prefix_path"], str(shared))
         self.assertEqual(row["prefix_owned"], 0)
+
+    def test_selected_prefix_cleanup_waits_for_successful_save(self):
+        import sqlite3
+        from nago_launcher.prefix_install import create_pending_prefix, pending_identity
+        profile.merge_save_config({"prefixes_path": str(self.root)})
+        pending = create_pending_prefix("Utility")
+        shared = self.root / "shared"
+        shared.mkdir()
+        exe = self.root / "Utility.exe"
+        exe.touch()
+        dialog = GameDialog(self.config, as_tool=True)
+        dialog.type_combo.setCurrentIndex(dialog.type_combo.findData("proton"))
+        dialog._tmp_prefix_path = pending
+        dialog._tmp_prefix_identity = pending_identity(pending)
+        dialog.exe_input.setText(str(exe))
+        dialog.name_input.setPlainText("Utility")
+        dialog._prefix_combo.setCurrentIndex(dialog._add_or_select_custom_prefix(str(shared)))
+        with (patch.object(saving, "NAGOMessageBox") as prompt,
+              patch.object(saving, "trash_temp_prefix") as trash):
+            prompt.return_value.result_label.return_value = "Use Selected"
+            dialog._save()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            with (patch.object(main_window, "insert_entry", side_effect=sqlite3.IntegrityError),
+                  patch.object(main_window.NAGOMessageBox, "critical") as error):
+                self.add_dialog(dialog)
+                error.assert_called_once()
+            trash.assert_not_called()
+            self.add_dialog(dialog)
+            self.assertEqual(self.row()["prefix_path"], str(shared))
+            trash.assert_called_once_with(dialog, pending)
 
     def test_only_steam_builds_launch_options_and_switching_preserves_them(self):
         add = GameDialog(self.config)

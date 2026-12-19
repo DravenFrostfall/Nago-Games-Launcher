@@ -326,7 +326,7 @@ class GameSources:
         (button states, hint visibility, one code path), then run the same
         post-pick plumbing a hand-browsed exe gets.
 
-        install_dir/name (Stage 3b): when the registry gave the folder and/or a
+        install_dir/name: when the registry gave the folder and/or a
         clean title, pass them so the root field uses the installer's own
         InstallLocation (not the _find_install_dir heuristic) and the name
         fills from the manifest — both only when not already set by the user."""
@@ -495,7 +495,7 @@ class GameSources:
         (Edit Game Steam, GOG import).
         Add and Edit both use the shared _install_dir_input for every kind.
 
-        override_dir (Stage 3b): a registry InstallLocation the installer
+        override_dir: a registry InstallLocation the installer
         recorded itself — ground truth, used verbatim instead of the heuristic
         walk when it's a real directory."""
         if not exe_path or not Path(exe_path).is_file():

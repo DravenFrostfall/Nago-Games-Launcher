@@ -135,6 +135,8 @@ class PrefixTests(ProfileCase):
     def test_prefix_wipe_excludes_borrowed_shared_and_linked_prefixes(self):
         pfx = self.prefixes / "Demo@1"
         pfx.mkdir()
+        (pfx / "drive_c").mkdir()
+        (pfx / "system.reg").touch()
         game = dict(self.game, prefix_path=str(pfx))
         link = self.root / "alias"
         link.symlink_to(pfx)
@@ -185,6 +187,8 @@ class PrefixTests(ProfileCase):
         old = self.prefixes / "Demo_old"
         for d in (new, old):
             d.mkdir()
+            (d / "drive_c").mkdir()
+            (d / "system.reg").touch()
         self.con.execute("UPDATE games SET prefix_path=? WHERE id=1", (str(old),))
         self.con.commit()
         with patch.object(removal, "_unsafe_delete_target", return_value=""):
@@ -198,6 +202,7 @@ class PrefixTests(ProfileCase):
     def test_prefix_kept_says_which_check_stopped_it(self):
         pfx = self.prefixes / "Demo@1"
         pfx.mkdir()
+        (pfx / "drive_c").mkdir()
         (pfx / "system.reg").write_text("WINE REGISTRY Version 2\n")
         game = dict(self.game, prefix_path=str(pfx))
         with patch.object(removal, "_unsafe_delete_target", return_value=""):
@@ -235,7 +240,7 @@ class PrefixTests(ProfileCase):
             plan = removal.prefix_delete_plan(owner)
             self.assertEqual((plan["pfx"], plan["sharers"]), (pfx, ["Rockstar Launcher"]))
             self.assertFalse(removal._safe_prefix_folder(pfx, 1))
-            self.assertTrue(removal._safe_prefix_folder(pfx, 1, allow_shared=True))
+            self.assertTrue(removal._safe_prefix_folder(pfx, 1, confirmed={2: "Rockstar Launcher"}))
             plan = removal.prefix_delete_plan(tool)
             self.assertIsNone(plan["pfx"])
             self.assertEqual(plan["owner"], "Demo")
@@ -248,7 +253,7 @@ class PrefixTests(ProfileCase):
             # Other checks still hold with sharers allowed: a link is refused.
             link = self.root / "link"
             link.symlink_to(pfx)
-            self.assertFalse(removal._safe_prefix_folder(link, 2, allow_shared=True))
+            self.assertFalse(removal._safe_prefix_folder(link, 2, confirmed={2: "Rockstar Launcher"}))
 
     def test_legacy_backup_is_this_games_unless_another_entry_shares_its_title(self):
         from nago_launcher import saves_ui

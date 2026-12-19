@@ -764,7 +764,7 @@ def art_remove(kind: str) -> str:
 
 # ── Settings ──
 CHECK_UPDATES = "Check for updates"          # the button labels come from these
-INSTALL_UPDATE = "Install update"            # first words: keep them first
+INSTALL_UPDATE = "Install update. Right-click to check again."            # first words: keep them first
 PROTON_RESCAN = "Look for newly installed Proton versions."
 CARD_SIZE = f"Default: {DEFAULTS['card_width']} px"
 PLAY_BUTTON = ("Show a Play button when you hover over a game cover. If you hide the "
@@ -776,6 +776,7 @@ TRAY_ON_LAUNCH = ("Hide NAGO in the system tray when a game starts.\n\n"
 TRAY_SHOW_ON_EXIT = ("Bring NAGO back when the last running game closes.\n\n"
                      "This works with Hide on launch. If you leave it off, click the tray "
                      "icon to reopen NAGO.")
+TRAY_MENU_ICONS = "Show icons beside recent games, Show NAGO and Quit in the tray menu."
 TRAY_ON_CLOSE = ("Keep NAGO running in the system tray when you close the window. It will "
                  "keep tracking playtime and backing up saves.\n\n"
                  "To exit completely, choose Quit from the tray icon’s menu.")
@@ -793,7 +794,7 @@ ENV_MANAGED = ("NAGO sets this variable automatically and ignores values entered
 COMET_TOOL = ("Stands in for GOG Galaxy's background service.\n\n"
               "GOG games need it for online lobbies, achievements and friends. Without "
               "it, multiplayer is LAN only.")
-COMET_USER = ("Choose the name comet shows to games. It can be different from your GOG "
+COMET_USER = ("Comet needs a player name to start. Games see this name, which can differ from your GOG "
               "account name.")
 GOG_SIGNIN = ("You sign in on gog.com in your browser, so NAGO never sees your "
               "password. Only the login token is saved.")
@@ -813,9 +814,8 @@ NWJS_UNSET = "Not set: RPG Maker games run through Proton."
 OPTI_CHANNEL = ("Which OptiScaler NAGO downloads for games set to NAGO.\n\n"
                 "Stable: the latest release.\n\n"
                 "Nightly: the newest daily build. It gets fixes first and can break things.\n\n"
-                "Each keeps one copy, so switching back needs no download. Saving with a "
-                "channel that isn't downloaded yet downloads it; games use the other one "
-                "until then.")
+                "Each channel keeps its own copy. Click Install to download a missing "
+                "channel. Games use the other copy until then.")
 OPTI_TOOL = "Turn it on per game in Edit → Display."
 ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
             "Only needed for games set to load OptiScaler through an ASI loader "
@@ -828,10 +828,6 @@ WT_FETCH = "Fetch NAGO's own Winetricks (a system one was found)"
 
 def install(name: str) -> str:
     return f"Install {name}"
-
-
-def update(name: str) -> str:
-    return f"Update {name}"
 
 
 def build(ver: str) -> str:

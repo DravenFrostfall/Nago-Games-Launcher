@@ -26,9 +26,10 @@ from .theme import _set_card_style_flags
 from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothScroller
 from .prefix import (
-    _trash_or_delete_path, derive_prefix_path,
-    prepare_prefix_for_run, resolve_prefix, slugify,
+    PrefixLookupError, _trash_or_delete_path,
+    prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix, slugify,
 )
+from .prefix_recovery import tool_prefix
 from .optiscaler import optiscaler_forget_game
 from .tools import SteamPlaytimeWorker
 from . import backup_engine as _engine
@@ -44,7 +45,7 @@ from .wine_reg import _prefix_run_scale, _restore_tool_dpi
 from .run_in_prefix import _RunInPrefixWorker
 from .library_grid import _LibraryGrid
 from .removal import (
-    _install_delete_target, _move_to_trash, _identity, _prefix_wipe_target, prefix_delete_plan, _rmtree_checked,
+    _install_delete_target, _move_to_trash, _identity, prefix_delete_plan, _rmtree_checked,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
 from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
@@ -316,6 +317,9 @@ class LibraryPage(QWidget):
         for gid, cid in cat_rows:
             self._game_cats.setdefault(gid, set()).add(cid)
 
+        self._populate_cards()
+
+    def _populate_cards(self):
         # Create a card for every game — all hidden until _apply_filter positions them
         running = self.running_ids()
         for game in self._all_games:
@@ -442,8 +446,7 @@ class LibraryPage(QWidget):
                 if self._empty_lbl_e is not None:
                     self._empty_lbl_e.setVisible(False)
                     self._empty_lbl_h.setVisible(False)
-                ordered = [self._cards[g["id"]] for g in visible if g["id"] in self._cards]
-                self.container.reflow(ordered, self._flow_width())
+                self._reflow()
         finally:
             self.container.setUpdatesEnabled(True)
 
@@ -603,9 +606,9 @@ class LibraryPage(QWidget):
                     db_update_game(con, game["id"], d)
                     if _now_tool:
                         choice = (d.get("_prefix_dropdown_choice") or "").strip()
-                        if choice or game.get("prefix_owned") == 0:
-                            d["prefix_path"] = choice or str(derive_prefix_path(d["name"], game["id"]))
-                            d["prefix_owned"] = int(not choice)
+                        if choice or d.get("_new_tool_prefix"):
+                            d["prefix_path"], d["prefix_owned"] = tool_prefix(
+                                con, game, d["name"], choice, d.get("_prepared_tool_prefix"))
                             con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
                                         (d["prefix_path"], d["prefix_owned"], game["id"]))
                     if "playtime_minutes" in d:
@@ -617,6 +620,8 @@ class LibraryPage(QWidget):
                 _NAGOLog.session(f"[error] edit game {game['id']} failed: {exc}")
                 NAGOMessageBox.warning(self, "Edit Game", "Could not save game settings. Please retry.")
                 return
+            if "prefix_path" in d and d["prefix_path"] != game.get("prefix_path"):
+                self.prefixes_changed.emit()
             # Update the card in-place — no full rebuild, no flash.
             card = self._cards.get(game["id"])
             if card:
@@ -921,7 +926,11 @@ class LibraryPage(QWidget):
         gname = game.get("name", "Game")
         if (game.get("game_type") or "") not in ("proton", "gog"):
             return
-        pfx = str(resolve_prefix(game, persist=False))
+        try:
+            pfx = str(resolve_prefix(game, persist=False))
+        except PrefixLookupError as exc:
+            NAGOMessageBox.warning(self, "Prefix Not Available", str(exc))
+            return
         peers = self.lifecycle._prefix_peers_running(pfx, gid)
         n = _count_wineprefix_processes(pfx)
         if n <= 0:
@@ -982,26 +991,21 @@ class LibraryPage(QWidget):
         pfx_str = str(pfx)
 
         # Never delete a prefix something is still running in.
-        _busy = []
-        if self.lifecycle.busy(gid):
-            _busy.append(gname)
-        try:
-            _busy += [n for n in self.lifecycle._prefix_peers_running(pfx_str, gid) if n not in _busy]
-        except Exception:
-            pass
-        try:
-            _left = 0 if _busy else _count_wineprefix_processes(pfx_str)
-        except Exception:
-            _left = 0
-        if _busy or _left > 0:
-            _why = (f"<b>{', '.join(_busy)}</b> {'is' if len(_busy) == 1 else 'are'} "
-                    f"still running in it. Close {'it' if len(_busy) == 1 else 'them'} first."
-                    if _busy else
-                    f"{_left} Wine process(es) are still running in it. Use "
-                    f"<b>Kill Prefix Processes</b> first.")
+        def running_entries_reason():
+            try:
+                names = [gname] if self.lifecycle.busy(gid) else []
+                names.extend(self.lifecycle._prefix_peers_running(pfx_str, gid))
+            except Exception:
+                return "NAGO couldn't check which games are running. Please try again."
+            if names:
+                return f"Close {', '.join(names)} before deleting this prefix."
+            return ""
+
+        reason = running_entries_reason() or prefix_in_use_reason(pfx)
+        if reason:
             NAGOMessageBox(
                 "warning", "Prefix In Use",
-                f"Can't delete this prefix yet — {_why}<br><br><code>{pfx_str}</code>",
+                f"{html.escape(reason)}<br><br><code>{html.escape(pfx_str)}</code>",
                 parent=self).exec()
             return
 
@@ -1032,10 +1036,13 @@ class LibraryPage(QWidget):
             # Same folder, same sharers as confirmed: a new one since the
             # question was asked has to be asked about.
             if (not identity or not current or again.get("pfx") != pfx
-                    or set(again.get("sharers") or []) != set(sharers)
-                    or _identity(pfx) != identity or self._refuse_if_running(gid, "delete")):
-                return
-            _how = _trash_or_delete_path(pfx, exclude_id=gid, allow_shared=bool(sharers))
+                    or again.get("confirmed") != plan["confirmed"]
+                    or _identity(pfx) != identity):
+                raise RuntimeError("The prefix or its users changed. Please check again.")
+            reason = running_entries_reason()
+            if reason:
+                raise RuntimeError(html.escape(reason))
+            _how = _trash_or_delete_path(pfx, exclude_id=gid, confirmed=plan["confirmed"])
             if _how == "failed":
                 raise RuntimeError("Could not move the prefix to the Trash. The folder was kept.")
             self.status_message.emit(f"Prefix deleted: {gname}")
@@ -1048,24 +1055,7 @@ class LibraryPage(QWidget):
             ).exec()
 
     def _run_file_in_prefix(self, game: dict):
-        """Right-click 'Run File in Prefix' — same engine as the Edit Game
-        dialog's button (_RunInPrefixWorker, shared at module scope), just
-        triggered straight from the card instead of requiring the dialog
-        to be open first.
-
-        Prefix resolution goes through prepare_prefix_for_run(), i.e.
-        resolve_prefix() — the same as the game launch and the dialog
-        button. The old "stored path if it exists, else get_game_prefix()"
-        lookup built a second prefix whenever the pinned one hadn't been
-        created yet (a rename before first launch, a legacy folder, an
-        unmounted drive), and this docstring wrongly claimed the context
-        menu had already corrected the path — it resolves with
-        persist=False and corrects nothing.
-
-        Proton/env come from the saved DB values (game.get("proton_path"),
-        game.get("env_vars")) since there's no open dialog to read a live
-        unsaved selection from — same pattern the main launch path uses.
-        """
+        """Run with the saved runner, prefix and environment from the card."""
         gid   = game["id"]
         gname = game.get("name", "Game")
 

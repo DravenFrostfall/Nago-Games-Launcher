@@ -60,6 +60,8 @@ class GeneralSettings:
         self._tray_show_on_exit.setEnabled(self._tray_on_game_run.isChecked())
         self._tray_on_game_run.toggled.connect(self._tray_show_on_exit.setEnabled)
         self._tray_on_close.setToolTip(tips.TRAY_ON_CLOSE)
+        self._tray_menu_icons = self._setting_switch("tray_menu_icons", "Show icons in tray menu")
+        self._tray_menu_icons.setToolTip(tips.TRAY_MENU_ICONS)
 
         self.key_input = QLineEdit(get_setting("sgdb_key", self.config))
         self.key_input.setObjectName("dlgInput")
@@ -78,8 +80,7 @@ class GeneralSettings:
             )
 
     def _set_theme(self, cfg):
-        button = self._theme_light if get_setting("theme", cfg) == "light" else self._theme_dark
-        button.setChecked(True)
+        self._theme_bar.setCurrent(1 if get_setting("theme", cfg) == "light" else 0)
 
     def _pick_accent(self, color: str):
         """Apply accent immediately — persisted only when Save is clicked."""

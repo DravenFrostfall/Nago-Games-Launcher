@@ -1,115 +1,115 @@
-# Handoff
+# NAGO handoff
 
-Where the last session left off. **Rewrite this file** (don't append) before
-the last push of a work session. Keep it under a page. Commit messages hold
-the history; this holds what they don't.
+_Last updated 19 Dec 2026 by Claude Code on `develop`._
 
-_Last updated: 17 Dec 2026_
+Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
+Keep unresolved checks from both tools until verified.
 
-## In progress
-Nothing half-done. Last feature: OptiScaler per game (Edit → Display:
-Off / NAGO / Proton) and a Stable / Nightly channel in Settings → Tools.
-Committed with tests.
+## Current state
 
-## Unverified (tests pass, not tried for real)
-- **Nightly download.** This session couldn't reach GitHub's API for
-  `optiscaler/OptiScaler-nightly`, so `_latest_release("nightly")` is tested
-  against a mocked listing shaped like GitHub's (pre-releases, one `.7z` each,
-  e.g. `OptiScaler_v10.0.0-pre1_20261217_ce7aba6e.7z`, sha256 digest). First
-  real Check/Install on Nightly is the real test.
-- RDR2 + OptiScaler: FSR 4 works since 88c0075. The Insert menu never
-  appears on 0.9.5: on Wine it draws the DX12 menu through vulkan-1.dll hooks,
-  which VKD3D-Proton bypasses (loads winevulkan.dll). v10 nightly draws it on
-  the DX12 path (optiscaler/OptiScaler#1372, #1373: works with FG off). The
-  owner wants to try it via the new Nightly channel.
-- MangoHud with the rt-upscaler (nine commits on 15 Dec to settle), the
-  Proton FPS limiter (caf0212, da763cc), and everything under "Needs testing
-  on real hardware" in [TODO.md](TODO.md) / Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md).
+**Prefix overhaul** — All six stages are implemented on develop.
+Use prefix_paths.py for filesystem checks. Keep the runner's WINEPREFIX
+separate from wine_data_root(), which finds drive_c inside real pfx folders.
+Use resolve_prefix(persist=False) for read-only lookups. Each dropdown or
+deletion check gets its own PrefixIndex. Recheck after confirmation.
+prefix_install.py verifies journaled moves by device and inode. Reserve both
+paths until recovery. A reused temporary name must never redirect a launch.
+Remap installer paths through linked roots. Delay Use Selected cleanup until
+the insert commits. Recheck executable and install folder before Use Old.
+Keep independent nested prefixes separate from borrowers during deletion.
+Treat partial du results as unavailable. Preserve History pins and ownership.
+Known display issue: a hard-linked file shared across prefixes counts once
+in a batch but can count again after an individual size refresh.
+Keep both folders on conflict unless the user opts into Trash. Never guess
+between ID matches. PrefixStats and exit backups use the session path.
 
-## Deliberate, don't "fix"
-- OptiScaler per game lives in the existing `optiscaler_dll` column as a
-  `+proton` flag (like `+optipatcher`), not a new column: no schema change in
-  `games` or `playtime_archive`. `db.init_db` moved games over once from the
-  retired global `optiscaler_manager` setting.
-- Stable stays in `tools/optiscaler/versions/` (its folder before nightlies
-  existed); nightly is in `tools/optiscaler/nightly/`. One copy each. A game
-  set to NAGO uses the chosen channel, else the other one if only that is
-  downloaded (launch log warns).
-- Proton's OptiScaler support is read from the build's own `proton` script
-  (does it mention `PROTON_OPTISCALER_ENV`?), not a list of build names.
-  The launch sets that same constant, so a rename upstream shows up as
-  "not supported" instead of OptiScaler silently not loading. It takes the
-  build folder or the `proton` script itself: the Proton picker stores the
-  script's path, and the first version only took folders, so the warning
-  never showed.
-- `NAGOChoiceBar.match()` links the Frame limiter and OptiScaler selectors segment
-  for segment. Not equal thirds: in the 644 px dialog those clip "MangoHud".
-  `cases_opti_source` checks the pixels at both test scales.
-- `launch_build._upscaler_env` hides the game's own MangoHud while the
-  upscaler draws the HUD; both keep the FPS cap.
-- Upscaling forces `PROTON_ENABLE_WAYLAND=0`/`PROTON_USE_WAYLAND=0` and
-  `SDL_VIDEODRIVER=x11`: the upscaler captures only X11/XWayland windows.
-- `_prefix_busy` in `wine_reg.py` and `optiscaler.py` differ on purpose
-  (safe "busy" fallback vs a process count).
-- OptiPatcher lives in `<game>\OptiScaler\plugins` with `[Plugins] Path`
-  pointed at it (v10 reads the same keys).
+Next, test on real Wine and umu with disposable data. Install, cancel and
+save, reopen a renamed tool, restore a shared game from History and check
+an offline drive. Verify counts and sizes with Steam and external prefixes.
 
-- Proton FPS limiter: a DXVK_FRAME_RATE / VKD3D_FRAME_RATE you typed (entry
-  or global env) beats the Frame limit dropdown, like MANGOHUD=0 does.
-  Unlimited sets neither: =0 would lift DXVK's own per-game caps.
-  DXVK 3.0 removed DXVK_FRAME_RATE, so the cap also goes into DXVK_CONFIG
-  (dxgi./d3d9.maxFrameRate, read since 2.3). Both are set on purpose: no
-  version sniffing. A maxFrameRate already in your DXVK_CONFIG wins. DXVK
-  reads DXVK_CONFIG after dxvk.conf, so it beats a cap in a game's dxvk.conf.
-  Proton mode does nothing for Vulkan/OpenGL games, and DX12 gets no HUD.
-- Frame limiter (MangoHud | Proton: fps_limiter) and the Overlay switch
-  (MangoHud's overlay: fps_overlay) are separate. No Off segment: "No FPS
-  cap" in the dropdown is off; one build had Off (fps_limiter 0), and
-  startup turns those rows into MangoHud with no cap. Only one limiter ever
-  runs: with Proton capping, MangoHud loads uncapped (a MangoHud.conf
-  fps_limit list starts at 0). A MANGOHUD_CONFIG fps_limit you typed skips
-  the Proton cap while the HUD is on. NAGO no longer writes DXVK_HUD; type
-  it yourself. Rows saved before the split have fps_limiter NULL and are
-  converted at startup by db._migrate_fps_split using
-  game_settings.legacy_fps_settings (NAGO's front-of-field DXVK_HUD token
-  is removed only where MangoHud takes over; without MangoHud it is kept).
-  Layout: Overlay "Show" switch then bar (switch first, owner's call) share a row
-  and together span OptiScaler's selector (outer edges and dropdown column line up, inner dividers don't).
-  The switch is captioned "Overlay" and labelled "Show" so every control on
-  the row has a title. Dropdown column (edit.py _V2_COMBO_W) is 196 px. Native entries hide the bar (MangoHud is the only limiter).
-  Dialog height stays 840.
-- Removal safety: links ABOVE a folder are fine (~/Games on another drive),
-  the folder itself being a link is not. Ownership checks compare resolved
-  paths. A '<slug>@<id>' name marks an entry's prefix only when the entry
-  stores no prefix_path (the Two Prefixes "Use Old" case needs that).
-  Remove dialog: an install folder INSIDE another entry's folder (a mod
-  manager in its own subfolder of the game) may be deleted, Trash only; it
-  still may not hold that entry's exe or prefix. The Wine prefix row always
-  shows for Proton/GOG, greyed out with the reason when refused (it used to
-  vanish silently). Refusal there is still strict: a shared prefix is kept
-  (the Delete Prefix tool handles owner/borrower).
-- Delete Prefix (prefix_delete_plan): the entry that created a prefix can
-  delete it even when others borrow it; the confirmation names them. A
-  borrower is told which entry owns it, or may delete it once that owner is
-  gone. Owner and borrower used to block each other. Refusals name the check
-  that stopped them (_prefix_refusal).
-- Old shared backup roots (legacy): deleting there is allowed when no other
-  entry or History record matches the same Ludusavi title (saves_ui
-  legacy_title_users); otherwise the message names who does.
-- crash_hints.py: known crash lines in a game's log, checked on exit, each
-  with the setting that fixes it (status bar, amber). First: winedmo
-  "unimplemented function" on Proton-CachyOS → Force GStreamer (fixed RDR2
-  after a switch from GE-Proton, confirmed by the owner). Add a hint only for
-  a line with one cause and one fix.
-- A corrupt dpi-pending.json is moved aside as `.bad-<time>` and a new record
-  started; an unreadable one (OSError) is left alone for the next try.
+General → System tray → Show icons in tray menu defaults on. Saving updates
+recent games, Show NAGO and Quit together. Text-only entries omit the icon
+gap. The system tray icon itself stays unchanged.
 
-## Known debt
-- Very large files: `main_window.py` (~2,600 lines), `art_dialogs.py`
-  (~2,000), `cards.py`, `library_page.py`, `combos.py` (~1,500 each).
+Save locations fits eight whole rows at standard Edit Game height with
+Ludusavi installed and bundled Inter. Keep shorter views scrolling inside
+the list. Dark tool tiles and painted game cards share DARK_CARD_BG.
+Keep it slightly darker than the panel and lighter than input fields.
 
-## Next up
-- Phase 4: virtualized grid prototype ([MASTER_PLAN.md](MASTER_PLAN.md)).
-- Steam launch options: no Frame limiter selector (MangoHud only), and no
-  OptiScaler source choice. Add only if needed.
-- Ideas in [TODO.md](TODO.md): Companions, X11 no-compositor fallback.
+Settings → Tools uses two columns with full-width OptiScaler and GOG comet
+tiles. Keep action widths fixed. Only opening Tools or selecting an installed
+OptiScaler channel triggers automatic release checks, once per 30 days per
+tool/channel. tool-updates.json keeps attempts separate from successful
+results. Right-click Update to check again. Install only on explicit click,
+including after a channel change. NW.js stays local.
+The GOG comet header shows the sign-in link only while signed out. It
+opens the browser and arms clipboard detection for two minutes.
+Hide the idle GOG note once comet is installed. Keep progress and errors
+visible. NAGO skips comet when the saved player name is blank.
+
+Option C is shared by all NAGOChoiceBar selectors, including Settings theme.
+Only the selected choice shows an accent check and tint. Reserve its width
+to prevent layout shifts. Navigation tabs keep their own icons.
+System Wine skips Proton's OptiScaler, including the fallback when NAGO's
+copy is missing. Keep the saved choice for switching back. Tools expose
+System Wine but hide Display. DXVK_CONFIG caps now respect d3d9 and dxgi
+overrides independently. The owner deferred backup and installer review items.
+Reserve two lines just below the OptiScaler load method for warnings so
+Display controls stay stationary. Keep two lines for game support.
+Configure opens rt-upscaler model and crop settings.
+Reset selects fast and clears crop. Apply stages changes until the game is saved.
+Disabling upscaling preserves both settings.
+
+## Next checks on real hardware
+
+- Verify monthly checks, restart offline and try Nightly Check/Install. GitHub API access failed
+  during development. Only a mocked prerelease listing with a single
+  `.7z` asset and SHA-256 digest was tested.
+- RDR2 FSR 4 works since 88c0075. Test Insert with OptiScaler v10 Nightly
+  and frame generation off (#1372/#1373 upstream). On 0.9.5 the menu hooks
+  vulkan-1.dll, which VKD3D-Proton bypasses via winevulkan.dll.
+- Verify Proton caps, independent Overlay toggling and MangoHud pacing with
+  rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
+  for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
+  [grid results](docs/performance-grid.md) before changing the live library.
+  Cached covers slow jumps and drag still assumes every card exists.
+
+## Preserve these behaviors
+
+- **Display.** Overlay (Show) precedes MangoHud/Proton. Native games hide
+  the selector. No FPS cap replaces Off. Keep the 840 px height, 196 px
+  dropdowns and aligned outer edges. Equal thirds clip MangoHud at 644 px.
+  Check `cases_opti_source` at both scales.
+- **Limiter.** Proton caps DXVK/VKD3D, leaving MangoHud uncapped for the
+  overlay. Vulkan/OpenGL get no Proton cap. DX12 has no DXVK HUD. Explicit
+  environment limits win, including MangoHud fps_limit with Overlay on.
+  Unlimited leaves caps unset. Keep DXVK_FRAME_RATE and DXVK_CONFIG
+  maxFrameRate for compatibility with DXVK 3.0, which dropped the variable.
+  Preserve explicit DXVK_CONFIG values. They override dxvk.conf.
+- **Migration.** NAGO no longer injects DXVK_HUD. For NULL fps_limiter,
+  `db._migrate_fps_split` uses `game_settings.legacy_fps_settings` to remove
+  the leading generated token only when MangoHud takes over. Old Off (0)
+  becomes uncapped MangoHud.
+- **rt-upscaler.** Hide the game's HUD, show the upscaler's and keep both
+  caps. Force X11/XWayland for capture, including SDL and both Proton flags.
+- **OptiScaler.** Off/NAGO/Proton uses `+proton` in optiscaler_dll alongside
+  `+optipatcher`. The old global setting migrated once. Check the build's
+  proton script for PROTON_OPTISCALER_ENV, accepting a folder or script.
+  Stable uses versions/ and Nightly uses nightly/ under tools/optiscaler/.
+  Fall back with a warning if only the other channel exists. Keep OptiPatcher
+  in `<game>\OptiScaler\plugins` with [Plugins] Path set there.
+- **Safety.** Allow symlink ancestors, refuse linked deletion targets and
+  compare resolved paths. Infer ownership from slug@id only without a stored
+  prefix_path. Owners can delete after a borrower warning. Borrowers need
+  the owner gone. Check both library and History for legacy Ludusavi matches.
+  The two _prefix_busy helpers intentionally return different results.
+  Remove dialog: an install folder inside another entry's folder (a mod
+  manager's own subfolder of the game) may go, Trash only, never holding
+  that entry's exe or prefix. The Wine prefix row always shows for
+  Proton/GOG, greyed out with the reason when refused.
+- **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
+  files for retry. Add crash hints only for a unique cause and fix, like
+  winedmo → Force GStreamer on Proton-CachyOS.
+
+Future work includes large UI modules and optional Steam launch controls
+(currently MangoHud only, no OptiScaler source selector). See TODO for ideas.

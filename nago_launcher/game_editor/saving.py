@@ -1,6 +1,7 @@
 """Validate editor fields, collect the library record and resolve temporary prefixes."""
 
 from dataclasses import dataclass
+import html
 import json
 from pathlib import Path
 
@@ -11,7 +12,9 @@ from ..logs import _NAGOLog
 from .. import editor_data
 from ..icons import WINDOWS_EXE_EXTS
 from ..widgets_base import NAGOMessageBox
-from ..prefix import _norm_prefix_path, _path_within, _trash_or_delete_path, clean_game_name
+from ..prefix import _norm_prefix_path, _trash_or_delete_path, clean_game_name
+from ..prefix_install import verify_pending
+from ..prefix_paths import remap_prefix_path
 from ..saves import _find_install_dir
 from ..proton import _resolve_game_folder
 from ..stores import scan_install_dir_for_store
@@ -180,6 +183,7 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         except Exception:
             _stored_rating = float(dialog.game.get("rating") or 0)
 
+    choice = dialog._prefix_choice()
     return {
         "name":                name,
         "exe_path":            exe_value,
@@ -214,18 +218,9 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "steam_opts":          (json.dumps(dialog._steam_opts_state(),
                                            separators=(",", ":"), sort_keys=True)
                                 if db_game_type == "steam" else ""),
-        # Wine Prefix dropdown choice (Add/Edit Tool only). None when the
-        # dropdown was never built (games) or is on its default "__new__"
-        # — both cases mean "no explicit prefix-sharing choice was made,
-        # leave prefix_path/prefix_owned exactly as today's logic already
-        # handles them". Any other value is an absolute prefix path the
-        # save handler should pin directly with prefix_owned=0.
-        "_prefix_dropdown_choice": (
-            dialog._prefix_combo.currentData()
-            if (hasattr(dialog, "_prefix_combo") and dialog._entity == "tool"
-                and dialog._prefix_combo.currentData() not in (None, "__new__"))
-            else None
-        ),
+        "_prefix_dropdown_choice": choice if choice != "__new__" else None,
+        "_new_tool_prefix": choice == "__new__" and dialog.game.get("prefix_owned") == 0,
+        "_prepared_tool_prefix": getattr(dialog, "_prepared_tool_prefix", None),
         "proton_path":         entry.proton_path,
         "umu_enabled":         1,  # unconditional for Proton
         "umu_gameid":          "",
@@ -248,8 +243,8 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "auto_backup":         1 if (hasattr(dialog, "_bk_auto_cb") and dialog._bk_auto_cb.isChecked()) else 0,
         "use_ludusavi":        (1 if dialog._bk_use_ludusavi_cb.isChecked() else 0) if hasattr(dialog, "_bk_use_ludusavi_cb") else 1,
         "pending_cover_path":  dialog._pending_cover_path,
-        "upscale_model":       (dialog._upscale_model_combo.currentData() if hasattr(dialog, "_upscale_model_combo") else "fast") or "fast",
-        "upscale_crop":        game_settings.crop_value(e.text() for e in dialog._upscale_crop_edits),
+        "upscale_model":       dialog._upscale_model,
+        "upscale_crop":        dialog._upscale_crop,
         "fps_limit":           (dialog._fps_limit_combo.currentData()
                                 if hasattr(dialog, "_fps_limit_combo") else 0) or 0,
         # Preserve card edits unless the user changed the rating here.
@@ -280,22 +275,41 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         # non-GOG games are unaffected.
         "gog_id":              (scan_install_dir_for_store(exe_value).get("store_id", "")
                                 if exe_value else ""),
+        "tmp_prefix_identity": dialog._tmp_prefix_identity,
         "tmp_prefix_path":     str(dialog._tmp_prefix_path) if dialog._tmp_prefix_path else "",
         "install_dir":         _install_dir,
     }
 
 
+def trash_temp_prefix(dialog, folder):
+    """Report a kept installer folder even when the Add dialog is closing."""
+    try:
+        if getattr(dialog, "_tmp_prefix_identity", None):
+            verify_pending(folder, dialog._tmp_prefix_identity)
+        if _trash_or_delete_path(folder) != "failed":
+            return
+    except OSError as exc:
+        _NAGOLog.session(f"[warn] Temporary prefix cleanup failed: {exc}")
+    _NAGOLog.session(f"[add-game] temporary prefix kept: {folder}")
+    NAGOMessageBox.warning(dialog, "Prefix kept",
+                           "NAGO couldn't move this folder to the Trash. "
+                           "It remains on disk at<br><br>"
+                           f"<code>{html.escape(str(folder))}</code>")
+
+
 def confirm_prefix(dialog, exe_value: str) -> bool:
-    # Add Tool: installed into a temp prefix, then picked an existing prefix
-    # in the dropdown. Run in Prefix now installs straight into a chosen
-    # prefix, so this only happens when the dropdown changed AFTER an
-    # install. Pinning the shared prefix silently used to orphan the temp
-    # one with the tool's exe still inside it.
+    # A dropdown change after installation must not strand the executable.
     _choice = dialog.result_data.get("_prefix_dropdown_choice")
     _tmp = dialog._tmp_prefix_path
+    if _tmp and dialog._tmp_prefix_identity:
+        try:
+            verify_pending(_tmp, dialog._tmp_prefix_identity)
+        except OSError as exc:
+            NAGOMessageBox.warning(dialog, "Prefix Not Available", str(exc))
+            return False
     if (not dialog.game and _choice and _tmp is not None and Path(_tmp).exists()
             and _norm_prefix_path(_tmp) != _norm_prefix_path(_choice)):
-        _exe_in_tmp = _path_within(exe_value, str(_tmp))
+        _exe_in_tmp = remap_prefix_path(exe_value, _tmp, _tmp)
         if _exe_in_tmp:
             _box = NAGOMessageBox(
                 "warning", "Prefix Mismatch",
@@ -319,9 +333,9 @@ def confirm_prefix(dialog, exe_value: str) -> bool:
             return False
         if _box.result_label() == "Use New Prefix":
             dialog.result_data["_prefix_dropdown_choice"] = None
+        elif _box.result_label() == "Use Selected" and not _exe_in_tmp:
+            # MainWindow performs cleanup only after the new entry commits.
+            dialog.result_data["_trash_pending_after_save"] = True
         else:
-            _how = _trash_or_delete_path(_tmp)
-            _NAGOLog.session(f"[add-game] unused temp prefix removed ({_how}): {_tmp}")
-            dialog._tmp_prefix_path = None
-            dialog.result_data["tmp_prefix_path"] = ""
+            return False
     return True

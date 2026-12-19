@@ -6,7 +6,7 @@ import threading
 
 from ..logs import _NAGOLog
 from ..widgets_base import NAGOMessageBox
-from ..prefix import _norm_prefix_path, resolve_prefix
+from ..prefix import PrefixLookupError, _norm_prefix_path, resolve_prefix
 from ..proton import proton_directory
 from ..processes import _kill_steam_appid_processes, _kill_wineserver_for_prefix
 from ..wine_reg import _restore_tool_dpi
@@ -117,8 +117,11 @@ class Termination:
         pfx = ""
         peers: list[str] = []
         if gtype in ("proton", "gog"):
-            pfx = str(resolve_prefix(game, persist=False))
-            peers = self._prefix_peers_running(pfx, gid)
+            try:
+                pfx = str(resolve_prefix(game, persist=False))
+                peers = self._prefix_peers_running(pfx, gid)
+            except PrefixLookupError as exc:
+                _NAGOLog.session(f"[warn] skipped prefix sweep: {exc}")
 
         _peer_warn = ""
         if peers:
@@ -188,7 +191,7 @@ class Termination:
         # race. Popping also stops the poll from double-firing it.
         _dpi_info = self._tool_dpi_restore.pop(gid, None)
 
-        if gtype in ("proton", "gog"):
+        if gtype in ("proton", "gog") and pfx:
             if peers:
                 # Another entry is live in this same prefix (tool sharing a
                 # game's prefix). _kill_wineprefix_processes SIGKILLs EVERY

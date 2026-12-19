@@ -1,5 +1,6 @@
 """Launch logging, launch-prep and upscaler workers, window matching, prefix stats."""
 
+from contextlib import closing
 import os
 import platform
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 from PyQt6.QtCore import pyqtSignal, QObject
 from PyQt6.QtWidgets import QApplication
 
+from .db import db_con
 from .config import get_setting
 from .common import (
     _human_size, ART_PATH, build_display, CFG_PATH, DB_PATH, NAGO_HOME,
@@ -22,6 +24,7 @@ from .common import (
 from .logs import _NAGOLog, log_command, log_env
 from .gog import COMET_BIN, gog_tokens, spawn_comet, UMU_DEFAULT_SENTINEL
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
+from .prefix_paths import PENDING, has_wine_layout, prefix_directories
 from .display import (
     _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
     _hdr_connector_states, _hdr_tool_choice, invalidate_display_probe,
@@ -748,135 +751,170 @@ class _UpscalerLaunchWorker(_NAGOThread):
 
 
 class PrefixStats(QObject):
-    """Count and on-disk size of every Wine prefix, for the status bar.
+    """Keep directory discovery and disk usage off the GUI thread.
 
-    Linux keeps no running per-folder total, so a size means walking every
-    file. That is done by `du` (compiled, and on every Linux) in a background
-    thread at idle I/O priority, and only when something can have changed:
-
-      • once, a few seconds after startup — the full measure;
-      • one prefix, after a game that uses it exits (shader caches grow
-        while you play);
-      • new folders only, when the prefix list changes (cheap scandir).
-
-    Nothing polls on a timer. The first walk also warms the kernel's inode
-    cache, so the per-game re-measures after it cost a fraction of a second.
+    Only the Qt thread changes the snapshot. Coalesce list changes during a
+    scan, and keep late exits queued even if du is already walking that path.
     """
     updated = pyqtSignal()
+    _listed = pyqtSignal(object)
     _measured = pyqtSignal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._sizes: dict[str, int] = {}
-        self._dirs: set[str] = set()
-        self._pending: set[str] = set()
-        self._busy = False
+        self._aliases = {}
+        self._dirs = set()
+        self._sizes = {}
+        self._pending = set()
+        self._active = set()
+        self._scanning = False
+        self._rescan = False
+        self._measure_enabled = False
+        self._listed.connect(self._on_listed)
         self._measured.connect(self._on_measured)
 
-    # ── what counts as a prefix ──────────────────────────────────────────
     @staticmethod
-    def _collect_dirs() -> set[str]:
-        out: set[str] = set()
+    def _collect_dirs():
         root = get_prefixes_root()
+        real_root = Path(os.path.realpath(root))
+        with closing(db_con()) as con:
+            pins = {row[0] for row in con.execute(
+                "SELECT prefix_path FROM games WHERE prefix_path != '' "
+                "UNION ALL SELECT prefix_path FROM history WHERE prefix_path != ''")}
+        paths = {}
         try:
-            with os.scandir(root) as it:
-                for e in it:
-                    if e.is_dir(follow_symlinks=False):
-                        out.add(os.path.realpath(e.path))
-        except OSError:
-            pass
-        # Custom per-game prefixes outside the root count too.
-        try:
-            con = sqlite3.connect(DB_PATH)
-            try:
-                rows = con.execute(
-                    "SELECT prefix_path FROM games WHERE prefix_path != ''").fetchall()
-            finally:
-                con.close()
-            for (pp,) in rows:
-                rp = os.path.realpath(os.path.expanduser(pp))
-                if os.path.isdir(rp):
-                    out.add(rp)
-        except Exception:
-            pass
-        return out
+            # A custom root can contain unrelated installs. Only walk tracked
+            # folders, pending installers, or recognizable Wine prefixes.
+            for folder in prefix_directories(root):
+                spelling = str(folder)
+                real = str(real_root / folder.relative_to(root))
+                if (spelling in pins or real in pins or folder.parent == root / PENDING
+                        or has_wine_layout(folder)):
+                    paths[spelling] = real
+        except FileNotFoundError:
+            pass  # The root can be absent until the first game is launched.
+        known = set(paths.values())
+        for pin in pins - paths.keys() - known:
+            real = os.path.realpath(os.path.expanduser(pin))
+            if real in ("/", str(real_root), str(real_root / PENDING), str(Path.home())):
+                continue
+            if real in known or os.path.isdir(real):
+                paths[pin] = real
+                known.add(real)
+        # Proton's real pfx child is already measured by du on its parent.
+        aliases = {}
+        for spelling, real in paths.items():
+            parent, name = os.path.split(real)
+            canonical = parent if name == "pfx" and parent in known else real
+            aliases[spelling] = aliases[real] = canonical
+        return aliases
 
-    # ── public ───────────────────────────────────────────────────────────
-    def refresh_list(self, measure: bool = True):
-        """Re-read the prefix list (no file walk). Measures only folders that
-        are new since last time (unless measure=False); drops ones that are
-        gone."""
-        dirs = self._collect_dirs()
-        gone = set(self._sizes) - dirs
-        for d in gone:
-            self._sizes.pop(d, None)
-        changed = bool(gone) or dirs != self._dirs
-        self._dirs = dirs
-        new = dirs - set(self._sizes) - self._pending
-        if new and measure:
-            self._measure(new)
-        if changed:
-            self.updated.emit()
+    def refresh_list(self, measure=True):
+        self._measure_enabled |= measure
+        if self._scanning:
+            self._rescan = True
+            return
+        self._scanning = True
+        threading.Thread(target=self._discover, name="nago-prefix-list", daemon=True).start()
+
+    def _discover(self):
+        try:
+            aliases = self._collect_dirs()
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            _NAGOLog.session(f"[prefix-stats] discovery failed: {exc}")
+            aliases = None
+        try:
+            self._listed.emit(aliases)
+        except RuntimeError:
+            return  # Window closed while the filesystem was busy.
+
+    def _on_listed(self, aliases):
+        self._scanning = False
+        if self._rescan:
+            self._rescan = False
+            self.refresh_list(self._measure_enabled)
+            return
+        if aliases is None:
+            return  # Keep the last complete snapshot on transient errors.
+        self._aliases = aliases
+        self._dirs = set(aliases.values())
+        self._pending.intersection_update(self._dirs)
+        for path in self._sizes.keys() - self._dirs:
+            del self._sizes[path]
+        if self._measure_enabled:
+            self.start_measuring()
+        self.updated.emit()
+
+    def start_measuring(self):
+        """Startup's delayed size pass reuses the initial directory snapshot."""
+        self._measure_enabled = True
+        self._pending.update(path for path in self._dirs - self._active
+                             if self._sizes.get(path) is None)
+        self._pump()
 
     def size_of(self, path: str):
-        """Last measured size of one prefix in bytes, or None if it hasn't
-        been measured yet (just after startup, or a brand-new prefix)."""
-        if not path:
-            return None
-        return self._sizes.get(os.path.realpath(str(path)))
+        return self._sizes.get(self._aliases.get(str(path)))
 
     def remeasure(self, path: str):
-        rp = os.path.realpath(path) if path else ""
-        if rp and rp in self._dirs:
-            self._measure({rp})
+        if not path:
+            return
+        known = self._aliases.get(str(path))
+        if known is None:
+            self.refresh_list()  # First launch may have created the prefix.
+            return
+        self._pending.add(known)
+        self._pump()
 
     def summary(self) -> str:
         n = len(self._dirs)
         if not n:
             return "no prefixes"
         noun = "prefix" if n == 1 else "prefixes"
-        if self._pending or len(self._sizes) < n:
-            return f"{n} {noun} \u00b7 calculating\u2026"
-        return f"{n} {noun} \u00b7 {_human_size(sum(self._sizes.values()))}"
+        if self._pending or self._active or len(self._sizes) < n:
+            detail = "calculating…"
+        elif None in self._sizes.values():
+            detail = "size unavailable"
+        else:
+            detail = _human_size(sum(self._sizes.values()))
+        return f"{n} {noun} · {detail}"
 
-    # ── worker ───────────────────────────────────────────────────────────
-    def _measure(self, paths: set[str]):
-        self._pending |= set(paths)
-        if self._busy:
-            return              # picked up when the running walk finishes
-        batch = sorted(self._pending)
-        self._busy = True
-        threading.Thread(target=self._run_du, args=(batch,), daemon=True).start()
+    def _pump(self):
+        if self._active or not self._pending:
+            return
+        self._active, self._pending = self._pending, set()
+        threading.Thread(target=self._run_du, args=(sorted(self._active),),
+                         name="nago-prefix-size", daemon=True).start()
 
-    def _run_du(self, batch: list[str]):
-        cmd = ["du", "-s", "-B1", "-x", "--", *batch]
-        # Idle I/O class and lowest CPU priority: the walk only gets the disk
-        # when nothing else wants it, so a game loading never waits on it.
+    def _run_du(self, batch):
+        cmd = ["du", "-s", "-B1", "-x", "-0", "--", *batch]
         if shutil.which("ionice"):
             cmd = ["ionice", "-c", "3", *cmd]
         if shutil.which("nice"):
             cmd = ["nice", "-n", "19", *cmd]
-        sizes: dict[str, int] = {}
+        sizes = dict.fromkeys(batch)
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-            for line in r.stdout.splitlines():
-                b, _, path = line.partition("\t")
-                if b.isdigit() and path:
-                    sizes[os.path.realpath(path)] = int(b)
-        except Exception as e:
-            _NAGOLog.session(f"[prefix-stats] du failed: {e}")
-        # A folder du couldn't read still counts as measured (0) so the
-        # summary doesn't sit on "calculating…" forever.
-        for p in batch:
-            sizes.setdefault(p, 0)
-        self._measured.emit(sizes)
+            result = subprocess.run(cmd, capture_output=True, timeout=600)
+            # du still prints partial totals on errors, without identifying
+            # which totals are complete. Leave this batch available for retry.
+            result.check_returncode()
+            for record in result.stdout.split(b"\0"):
+                count, _, raw = record.partition(b"\t")
+                path = os.fsdecode(raw)
+                if count.isdigit() and path in sizes:
+                    sizes[path] = int(count)
+        except subprocess.CalledProcessError as exc:
+            _NAGOLog.session(f"[prefix-stats] du: {os.fsdecode(exc.stderr or b'')[:300]}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            _NAGOLog.session(f"[prefix-stats] du failed: {exc}")
+        try:
+            self._measured.emit(sizes)
+        except RuntimeError:
+            return  # Window closed during the walk.
 
-    def _on_measured(self, sizes: dict):
-        for p, b in sizes.items():
-            self._pending.discard(p)
-            if p in self._dirs:
-                self._sizes[p] = b
-        self._busy = False
-        if self._pending:
-            self._measure(set())
+    def _on_measured(self, sizes):
+        for path, size in sizes.items():
+            if path in self._dirs:
+                self._sizes[path] = size
+        self._active.clear()
+        self._pump()
         self.updated.emit()

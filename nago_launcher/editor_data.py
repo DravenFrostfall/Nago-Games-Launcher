@@ -34,7 +34,7 @@ def import_index():
 def prefix_candidates():
     with closing(db_con()) as con:
         return con.execute(
-            "SELECT id, name, exe_path, game_type, is_tool, prefix_owned FROM games "
+            "SELECT id, name, exe_path, game_type, is_tool, prefix_owned, prefix_path FROM games "
             "WHERE game_type IN ('proton','gog','steam')"
         ).fetchall()
 
