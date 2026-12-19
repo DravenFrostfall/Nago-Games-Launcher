@@ -564,7 +564,7 @@ class _PPRow(QWidget):
             f = QFont(base); f.setPixelSize(15)
             fb = QFont(f); fb.setWeight(QFont.Weight.DemiBold)
             sm = QFont(base); sm.setPixelSize(13)
-            pf = QFont(base); pf.setPixelSize(12); pf.setWeight(QFont.Weight.DemiBold)
+            pf = QFont(base); pf.setPixelSize(13); pf.setWeight(QFont.Weight.DemiBold)
             cls._fonts = (base.key(), f, fb, sm, pf,
                           QFontMetrics(f), QFontMetrics(fb), QFontMetrics(sm), QFontMetrics(pf))
         return cls._fonts[1:]
@@ -812,7 +812,7 @@ class _ProtonPanesPopup(QFrame):
         found = getattr(self._combo, "found_text", "")
         if found:
             fl = QLabel(found)
-            fl.setStyleSheet(f"color: {_t('#71717a', '#a1a1aa')}; font-size: 12px;"
+            fl.setStyleSheet(f"color: {_t('#71717a', '#a1a1aa')}; font-size: 13px;"
                              " background: transparent; padding: 8px 10px 4px 10px;")
             self._llyt.addWidget(fl)
         self._fam_order = order + ["custom"]
@@ -845,7 +845,7 @@ class _ProtonPanesPopup(QFrame):
         descs = dict((f, d) for f, _n, d in self.FAMILIES)
         cur = self._combo.currentIndex()
         self._pages = {}
-        head_css = (f"color: {_t('#a1a1aa', '#52525b')}; font-size: 12px; "
+        head_css = (f"color: {_t('#a1a1aa', '#52525b')}; font-size: 13px; "
                     "font-weight: 700; letter-spacing: 1px; background: transparent;")
         note_css = f"color: {_t('#b4b4bd', '#52525b')}; font-size: 13px; background: transparent;"
         for fam in self._fam_order:

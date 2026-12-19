@@ -4,7 +4,7 @@ import os
 
 from PyQt6.QtCore import (
     pyqtSignal, QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation,
-    QRectF, QSize, Qt, QTimer,
+    QRectF, QSize, Qt, QTimer, QVariantAnimation,
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPalette, QPen,
@@ -260,6 +260,132 @@ class _ResizableDialog(_NAGODialog):
         super().done(result)
 
 
+class NAGOHoldButton(QPushButton):
+    """Press and hold to confirm a destructive action. The button fills from
+    left to right in red over HOLD_MS; letting go early drains it back and
+    nothing happens. Only a completed hold emits clicked, so callers connect
+    clicked as usual. setHoldRequired(False) makes it a normal click button.
+
+    Space works the same as the mouse. autoDefault is off on purpose: a
+    QDialog clicks its auto-default button on Enter, which would skip the
+    hold entirely."""
+
+    HOLD_MS = 1000
+    DRAIN_MS = 220
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self._text = text
+        self._hold = True
+        self._progress = 0.0
+        self._done = False
+        self.setAutoDefault(False)
+        self.setDefault(False)
+        self._anim = QVariantAnimation(self)
+        self._anim.valueChanged.connect(self._on_value)
+        self._anim.finished.connect(self._on_finished)
+        self.setHoldRequired(True)
+
+    def setHoldRequired(self, on: bool):
+        self._hold = bool(on)
+        self.setText(f"Hold to {self._text}" if self._hold else self._text)
+        self.setToolTip(f"Press and hold to {self._text.lower()}" if self._hold else "")
+        self._reset()
+
+    def holdRequired(self) -> bool:
+        return self._hold
+
+    def _reset(self):
+        self._anim.stop()
+        self._progress, self._done = 0.0, False
+        self.update()
+
+    def _on_value(self, v):
+        self._progress = float(v)
+        self.update()
+
+    def _run(self, target: float, ms: int):
+        self._anim.stop()
+        self._anim.setStartValue(self._progress)
+        self._anim.setEndValue(target)
+        span = abs(target - self._progress)
+        self._anim.setDuration(max(1, int(ms * span)))
+        self._anim.setEasingCurve(QEasingCurve.Type.Linear if target else QEasingCurve.Type.OutCubic)
+        self._anim.start()
+
+    def _start(self):
+        if not self._done:
+            self.setDown(True)
+            self._run(1.0, self.HOLD_MS)
+
+    def _stop(self):
+        self.setDown(False)
+        if not self._done:
+            self._run(0.0, self.DRAIN_MS)
+
+    def _on_finished(self):
+        if self._progress >= 1.0 and not self._done:
+            self._done = True
+            self.setDown(False)
+            self.click()                     # emits clicked; no mouse events
+            QTimer.singleShot(400, self._reset)
+
+    def mousePressEvent(self, e):
+        if self._hold and e.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._start()
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._hold and e.button() == Qt.MouseButton.LeftButton:
+            self._stop()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def keyPressEvent(self, e):
+        if self._hold and e.key() == Qt.Key.Key_Space:
+            if not e.isAutoRepeat():
+                self._start()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        if self._hold and e.key() == Qt.Key.Key_Space:
+            if not e.isAutoRepeat():
+                self._stop()
+            e.accept()
+            return
+        super().keyReleaseEvent(e)
+
+    def focusOutEvent(self, e):
+        if self._hold:
+            self._stop()
+        super().focusOutEvent(e)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not (self._hold and self._progress > 0):
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 8, 8)
+        p.setClipPath(clip)
+        fill = QRectF(r.left(), r.top(), r.width() * self._progress, r.height())
+        p.fillRect(fill, QColor(239, 68, 68, 150))    # #ef4444, the danger red
+        # The danger label is red too and vanished into the fill: over the
+        # filled part, draw it again in white.
+        p.setClipRect(fill)
+        p.setPen(QColor("#ffffff"))
+        p.setFont(self.font())
+        p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self.text())
+        p.end()
+
+
 class NAGOMessageBox(_NAGODialog):
     """Styled replacement for QMessageBox — matches NAGO's dark theme."""
 
@@ -272,7 +398,8 @@ class NAGOMessageBox(_NAGODialog):
     }
 
     def __init__(self, kind: str, title: str, message: str, parent=None,
-                 buttons=("OK",), default_button="OK", checkbox_label: str = ""):
+                 buttons=("OK",), default_button="OK", checkbox_label: str = "",
+                 hold_buttons=()):
         """checkbox_label: when non-empty, renders a NAGOCheckBox above the
         button row and exposes its state via checkbox_checked(). Added for
         "Don't ask again" on the NW.js runtime-unavailable prompt; opt-in and
@@ -321,8 +448,12 @@ class NAGOMessageBox(_NAGODialog):
         btn_row.setSpacing(8)
         btn_row.addStretch()
         for label in buttons:
-            btn = QPushButton(label)
-            if label == default_button:
+            # hold_buttons: press-and-hold to confirm (deleting prefixes,
+            # backups, permanent deletes). result_label() is still `label`.
+            btn = NAGOHoldButton(label) if label in hold_buttons else QPushButton(label)
+            if label in hold_buttons:
+                btn.setObjectName("danger")
+            elif label == default_button:
                 btn.setObjectName("primary")
                 btn.setDefault(True)
             else:
@@ -361,6 +492,15 @@ class NAGOMessageBox(_NAGODialog):
         dlg = NAGOMessageBox("critical", title, message, parent)
         dlg.exec()
 
+
+    @staticmethod
+    def confirm_delete(parent, title: str, message: str, verb: str = "Delete") -> bool:
+        """Destructive yes/no: the yes button must be held (NAGOHoldButton)."""
+        dlg = NAGOMessageBox("warning", title, message, parent,
+                             buttons=(verb, "Cancel"), default_button="Cancel",
+                             hold_buttons=(verb,))
+        dlg.exec()
+        return dlg.result_label() == verb
 
     @staticmethod
     def question(parent, title: str, message: str,
@@ -710,7 +850,7 @@ class NAGOCheckBox(QWidget):
     # size, 15/14) or paths whose END matters (ElideMiddle keeps the folder
     # name visible instead of cutting a long path after its first parts).
     _label_px = 14
-    _desc_px = 12
+    _desc_px = 13         # MIN_TEXT_PX: no smaller anywhere
     _desc_elide = Qt.TextElideMode.ElideRight
 
     def _switch_content_h(self) -> int:

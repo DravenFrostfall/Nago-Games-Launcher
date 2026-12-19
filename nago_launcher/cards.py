@@ -1307,7 +1307,7 @@ class GameCard(QFrame):
             self._backup_pill = QLabel(self)
         self._backup_pill.setText(text)
         self._backup_pill.setStyleSheet(
-            f"font-size:12px; font-weight:700; padding:4px 9px; border-radius:6px;"
+            f"font-size:13px; font-weight:700; padding:4px 9px; border-radius:6px;"
             f"background:{bg}; border:1px solid {border}; color:{color};"
         )
         self._backup_pill.adjustSize()

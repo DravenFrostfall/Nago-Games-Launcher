@@ -114,8 +114,13 @@ Disabling upscaling preserves both settings.
   reason when refused; an installation inside the prefix locks on when the
   prefix is picked. Sizes report through _SizeRelay: emitting on the
   destroyed dialog segfaulted.
-- **Text size.** Dialog text is 15px (msgBoxMessage, Remove dialog), titles
-  18px. See AGENTS.md. App-wide floor still to be decided with the owner.
+- **Text size.** Nothing below 13px (MIN_TEXT_PX, guarded by
+  test_text_floor). Dialog text 15px, titles 18px. See AGENTS.md. When the
+  floor makes text clip, shorten the wording (OptiPatcher's description).
+- **Hold to confirm.** NAGOHoldButton fills red over 1 s; release early
+  drains it. Used by Remove (only when installation, prefix or save backups
+  are on), Delete Prefix, Delete Permanently and save backup deletes. Space
+  holds too; autoDefault is off so Enter can't skip the hold.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like
   winedmo → Force GStreamer on Proton-CachyOS.

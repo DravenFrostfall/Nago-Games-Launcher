@@ -29,8 +29,14 @@ All rules live in this file. `CLAUDE.md` only points here.
   identify the running version.
 - Develop on `develop` and push there. Merge into `main` only when the owner
   explicitly asks. Users download the stable version from `main`.
-- No tiny text. The owner has asked for this many times. Text in windows
-  and dialogs (message boxes, the Remove dialog, their switches) is tooltip
-  size: 15px body, 14px switch descriptions. Never shrink text to make
-  something fit; change the layout instead.
+- No tiny text. The owner has asked for this many times. Nothing anywhere
+  is smaller than 13px (`MIN_TEXT_PX` in common.py; tests/test_text_floor.py
+  fails on any literal size below it, and computed sizes must clamp to it).
+  Text in windows and dialogs (message boxes, the Remove dialog, their
+  switches) is tooltip size: 15px body, 14px switch descriptions. Never
+  shrink text to make something fit; shorten the wording or change the
+  layout instead.
+- Important deletes (installation, Wine prefix, save backups, anything
+  permanent) need a press-and-hold confirm: use `NAGOHoldButton`, or
+  `hold_buttons=` / `NAGOMessageBox.confirm_delete` for message boxes.
 - See [MASTER_PLAN.md](MASTER_PLAN.md) for the roadmap, current phase and original assessment. Update its progress log when a milestone lands.

@@ -349,7 +349,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
                     f"so they go to the Trash with it.")
         if plan.get("only"):
             msg += "\n\nIt's the last one in this folder, so the whole folder goes."
-        if NAGOMessageBox.question(self, "Delete Backup", msg) != QMessageBox.StandardButton.Yes:
+        if not NAGOMessageBox.confirm_delete(self, "Delete Backup", msg):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -389,7 +389,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
                              for f in folders) if self._tagged else ""
         msg = (f"Move all {n} backup(s) of {self._game_name} to the Trash?"
                + (f"\n\nFrom both folders: {where}." if where else ""))
-        if NAGOMessageBox.question(self, "Delete All Backups", msg) != QMessageBox.StandardButton.Yes:
+        if not NAGOMessageBox.confirm_delete(self, "Delete All Backups", msg):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:

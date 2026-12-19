@@ -1612,8 +1612,8 @@ class _ArtPreview(QWidget):
         key = ("preview", tile.full_url, kind)
         self._showing = key
         _tk = LIGHT_TOKENS if _current_theme() == "light" else DARK_TOKENS
-        self._cap.setStyleSheet(f"color: {_tk['__T_TEXT3__']}; font-size: 12px; background: transparent;")
-        self._img.setStyleSheet(f"color: {_tk['__T_TEXT3__']}; font-size: 12px; background: transparent;")
+        self._cap.setStyleSheet(f"color: {_tk['__T_TEXT3__']}; font-size: 13px; background: transparent;")
+        self._img.setStyleSheet(f"color: {_tk['__T_TEXT3__']}; font-size: 13px; background: transparent;")
         self._cap.setText(caption)
         self._cap.setVisible(bool(caption))
         cached = CoverThumb._cache_get(key)
@@ -1767,7 +1767,7 @@ class CoverThumb(QLabel):
         selection indication (the old leaveEvent reset unconditionally)."""
         surf = _t('#2d2d32', '#f0f0f4')
         # Muted "Loading…" / "Couldn't load" text until the image arrives.
-        txt = f"color: {_t('#8b8b94', '#71717a')}; font-size: 12px;"
+        txt = f"color: {_t('#8b8b94', '#71717a')}; font-size: 13px;"
         if self._selected or self._hover:
             self.setStyleSheet(f"background: {surf}; border-radius: 6px; {txt}"
                                f" border: 3px solid {self._accent()};")
@@ -1921,7 +1921,7 @@ class CoverThumb(QLabel):
             q.setRenderHint(QPainter.RenderHint.Antialiasing)
             if self.width() >= 70:
                 f = QFont(self.font())
-                f.setPixelSize(10)
+                f.setPixelSize(13)
                 f.setBold(True)
                 q.setFont(f)
                 fm = QFontMetrics(f)

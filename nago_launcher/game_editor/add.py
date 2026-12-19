@@ -252,7 +252,7 @@ class AddGameLayout:
         self._apply_name_align()
         self._banner.info_v.addWidget(self.name_input)
         self._v2a_name_hint = QLabel("Fills in from the executable you pick")
-        self._v2a_name_hint.setStyleSheet("color: #c4c4cc; font-size: 12px; background: transparent;")
+        self._v2a_name_hint.setStyleSheet("color: #c4c4cc; font-size: 13px; background: transparent;")
         self._banner.info_v.addWidget(self._v2a_name_hint)
         self.name_input.textChanged.connect(
             lambda: self._v2a_name_hint.setVisible(not self.name_input.toPlainText().strip()))
@@ -478,7 +478,7 @@ class AddGameLayout:
         self._v2a_pill.setText(_p[0])
         self._v2a_pill.setStyleSheet(
             f"color: {_p[4] if lt else _p[2]}; background: {_p[3] if lt else _p[1]};"
-            " border-radius: 5px; padding: 2px 9px; font-size: 11px; font-weight: 700;")
+            " border-radius: 5px; padding: 2px 9px; font-size: 13px; font-weight: 700;")
         self._v2a_pill.setVisible(bool(_key))
 
     def _v2a_after_source(self):

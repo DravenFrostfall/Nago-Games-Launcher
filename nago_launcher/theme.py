@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QApplication
 
 from .config import CARD_WIDTH_MAX, CARD_WIDTH_MIN, DEFAULTS, get_setting
 from .assets import _nago_asset
+from .common import MIN_TEXT_PX
 
 
 def _current_theme() -> str:
@@ -340,7 +341,7 @@ def _pill_sizes() -> tuple[int, int, int, int, int]:
     Baseline: icon=13, text=14, pad=4/9, radius=6 at CARD_W=185."""
     scale   = CARD_W / 185.0
     icon_px = max(10, round(13 * scale))
-    text_px = max(11, round(14 * scale))
+    text_px = max(MIN_TEXT_PX, round(14 * scale))
     pad_v   = max(3,  round(4  * scale))
     pad_h   = max(6,  round(9  * scale))
     radius  = max(4,  round(6  * scale))

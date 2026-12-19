@@ -438,7 +438,7 @@ class EditGameLayout:
             _top.addStretch(1)
         self._banner.info.setStyleSheet(
             "QWidget#heroInfo QFrame#statWidget { background: transparent; border: none; }"
-            "QWidget#heroInfo QLabel#statLabel { color: #c4c4cc; font-size: 10px;"
+            "QWidget#heroInfo QLabel#statLabel { color: #c4c4cc; font-size: 13px;"
             " letter-spacing: 0.6px; background: transparent; }"
             "QWidget#heroInfo QLabel#statValue { color: #ffffff; font-size: 13px;"
             " font-weight: 600; background: transparent; }")
@@ -689,8 +689,10 @@ class EditGameLayout:
                 v.addWidget(_uo)
             else:
                 if is_pg:
-                    self._opti_patcher_cb.setSwitch("OptiScaler plugin: DLSS inputs "
-                                                    "without spoofing", label="OptiPatcher")
+                    # Short on purpose: at the 13px text floor the longer
+                    # "OptiScaler plugin: DLSS inputs without spoofing" clipped.
+                    self._opti_patcher_cb.setSwitch("DLSS inputs without spoofing",
+                                                    label="OptiPatcher")
                     _orow = QWidget()
                     _oh = QHBoxLayout(_orow)
                     _oh.setContentsMargins(0, 0, 0, 0)

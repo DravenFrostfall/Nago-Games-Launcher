@@ -25,7 +25,7 @@ from .logs import _NAGOLog
 from .db import db_con
 from .gog import COMET_XDG_DATA
 from .icons import ph_label
-from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox
+from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOHoldButton
 from .prefix import (
     _norm_prefix_path, _trash_or_delete_path, get_prefixes_root, resolve_prefix,
     slugify, _prefix_folder_id, PrefixIndex, PrefixLookupError,
@@ -1307,9 +1307,17 @@ class RemoveEntryDialog(_NAGODialog):
         cancel.setObjectName("secondary")
         cancel.setDefault(True)
         cancel.clicked.connect(self.reject)
-        ok = QPushButton("Remove")
+        # Hold to confirm only when something that matters is switched on
+        # (installation, prefix, save backups); removing just the entry or
+        # its caches stays a plain click.
+        ok = NAGOHoldButton("Remove")
         ok.setObjectName("danger")
         ok.clicked.connect(self._on_ok)
+        self._ok = ok
+        for _k in ("install", "prefix", "backups"):
+            if _k in self.sw:
+                self.sw[_k].toggled.connect(self._sync_hold)
+        self._sync_hold()
         br.addWidget(cancel)
         br.addWidget(ok)
         v.addSpacing(4)
@@ -1331,6 +1339,13 @@ class RemoveEntryDialog(_NAGODialog):
                 for k, ps in jobs:
                     relay.sized.emit(k, sum(_dir_size(p) for p in ps))
             threading.Thread(target=_work, daemon=True).start()
+
+    def _sync_hold(self, *_):
+        on = any(cb.isChecked() and (cb.isEnabled() or k == "install")
+                 for k, cb in self.sw.items()
+                 if k in ("install", "prefix", "backups") and self._paths.get(k))
+        if on != self._ok.holdRequired():
+            self._ok.setHoldRequired(on)
 
     def _install_locked(self) -> bool:
         cb = self.sw.get("prefix")

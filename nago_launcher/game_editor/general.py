@@ -192,7 +192,7 @@ class GameControls:
             runner_badge.setStyleSheet(
                 f"color: {_runner_fg}; background: {_runner_bg};"
                 f"border-radius: 5px; padding: 2px 9px;"
-                f"font-size: 11px; font-weight: 700;"
+                f"font-size: 13px; font-weight: 700;"
             )
             runner_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
@@ -212,7 +212,7 @@ class GameControls:
             f"color: {'#0f766e' if _nw_lt else '#5eead4'};"
             f"background: {'#ccfbf1' if _nw_lt else '#0d2f33'};"
             f"border-radius: 5px; padding: 2px 9px;"
-            f"font-size: 11px; font-weight: 700;"
+            f"font-size: 13px; font-weight: 700;"
         )
         self._nwjs_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._nwjs_pill.setVisible(False)
@@ -307,7 +307,7 @@ class GameControls:
                 f"color: {'#0f766e' if _is_lt2 else '#5eead4'};"
                 f"background: {'#ccfbf1' if _is_lt2 else '#0d2f33'};"
                 f"border-radius: 5px; padding: 2px 9px;"
-                f"font-size: 11px; font-weight: 700;"
+                f"font-size: 13px; font-weight: 700;"
             )
             _nw_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             _nw_badge.setToolTip(

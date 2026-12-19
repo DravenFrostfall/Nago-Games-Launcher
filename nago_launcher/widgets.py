@@ -230,7 +230,7 @@ class _ImportListDelegate(QStyledItemDelegate):
             return
         p.save()
         f = QFont(option.font)
-        f.setPixelSize(11)
+        f.setPixelSize(13)
         p.setFont(f)
         _sel = bool(option.state & QStyle.StateFlag.State_Selected)
         p.setPen(QColor(255, 255, 255, 190) if _sel else QColor(_t("#8b8b94", "#71717a")))
@@ -565,7 +565,7 @@ class _HeroBanner(QWidget):
 
         _btn_css = ("QPushButton { background: rgba(20,20,24,0.62); color: #ffffff;"
                     " border: 1px solid rgba(255,255,255,0.18); border-radius: 8px;"
-                    " padding: 0 12px; font-size: 12px; font-weight: 600; }"
+                    " padding: 0 12px; font-size: 13px; font-weight: 600; }"
                     "QPushButton:hover { background: rgba(40,40,46,0.80); }")
         self.artwork_btn = QPushButton("  Artwork", self)
         self.artwork_btn.setIcon(ph_icon("image", 16, "#ffffff"))
@@ -604,7 +604,7 @@ class _HeroBanner(QWidget):
         self.panel.setStyleSheet(
             "QFrame#heroPanel { background: rgba(20,20,24,0.88);"
             " border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; }"
-            "QFrame#heroPanel QLabel { color: #d4d4d8; font-size: 12px;"
+            "QFrame#heroPanel QLabel { color: #d4d4d8; font-size: 13px;"
             " background: transparent; }"
             + _btn_css.replace("padding: 0 12px", "padding: 0 10px"))
         pv = QVBoxLayout(self.panel)

@@ -36,9 +36,9 @@ class GeneralSettings:
             self._card_size_val.setText(f"{v}px")
             accent = get_setting("accent_color", self.config)
             if v == DEFAULTS["card_width"]:
-                self._card_size_val.setStyleSheet(f"color: {accent}; font-size: 12px; font-weight: 700;")
+                self._card_size_val.setStyleSheet(f"color: {accent}; font-size: 13px; font-weight: 700;")
             else:
-                self._card_size_val.setStyleSheet(f"color: {_t('#7e7e88', '#71717a')}; font-size: 12px; font-weight: 400;")
+                self._card_size_val.setStyleSheet(f"color: {_t('#7e7e88', '#71717a')}; font-size: 13px; font-weight: 400;")
         self._card_size_slider.valueChanged.connect(_update_card_size_label)
         _update_card_size_label(self._card_size_slider.value())
         self._update_card_size_label = _update_card_size_label

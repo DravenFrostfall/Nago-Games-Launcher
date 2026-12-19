@@ -1549,7 +1549,7 @@ class MainWindow(QMainWindow):
             "QPushButton#logsToggle { padding: 0 10px; border-radius: 6px;"
             f" border: 1px solid {_t('#333438', '#d4d4da')};"
             f" background: {_t('#222327', '#ffffff')}; color: {_t('#a1a1aa', '#52525b')};"
-            " font-size: 12px; font-weight: 600; }"
+            " font-size: 13px; font-weight: 600; }"
             f"QPushButton#logsToggle:hover {{ color: {_t('#f4f4f5', '#18181b')}; }}"
             f"QPushButton#logsToggle:checked {{ border-color: {acc};"
             f" color: {_t('#ffffff', '#18181b')};"

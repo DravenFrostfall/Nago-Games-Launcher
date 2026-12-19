@@ -769,7 +769,8 @@ class LibraryPage(QWidget):
             "warning", "Trash Unavailable",
             f"These couldn't be moved to the Trash:<br><br>{where}"
             "<br><br>Delete them permanently instead? This can't be undone.",
-            parent=self, buttons=("Delete Permanently", "Keep"), default_button="Keep")
+            parent=self, buttons=("Delete Permanently", "Keep"), default_button="Keep",
+            hold_buttons=("Delete Permanently",))
         box.exec()
         if box.result_label() != "Delete Permanently":
             self.status_message.emit(f"Removed {name} — kept what the Trash refused")
@@ -1079,6 +1080,7 @@ class LibraryPage(QWidget):
         box = NAGOMessageBox(
             "warning", "Delete Prefix", warn_html,
             parent=self, buttons=("Delete", "Cancel"), default_button="Cancel",
+            hold_buttons=("Delete",),
         )
         box.exec()
         if box.result_label() != "Delete":
@@ -1111,7 +1113,8 @@ class LibraryPage(QWidget):
                     "The prefix couldn't be moved to the Trash.<br><br>"
                     f"<code>{html.escape(pfx_str)}</code><br><br>"
                     "Delete it permanently instead? This can't be undone.",
-                    parent=self, buttons=("Delete Permanently", "Keep"), default_button="Keep")
+                    parent=self, buttons=("Delete Permanently", "Keep"), default_button="Keep",
+            hold_buttons=("Delete Permanently",))
                 ask.exec()
                 if ask.result_label() != "Delete Permanently":
                     return

@@ -498,7 +498,7 @@ class HistoryPage(QWidget):
             col = _t("#e4e4e7", "#18181b") if key == k else _t("#71717a", "#71717a")
             b.setStyleSheet(
                 "QPushButton#histHead { background: transparent; border: none;"
-                " padding: 0; text-align: left; font-size: 11px; font-weight: 700;"
+                " padding: 0; text-align: left; font-size: 13px; font-weight: 700;"
                 f" letter-spacing: 1px; color: {col}; }}")
 
     def _sort_key(self, r: dict):
@@ -725,7 +725,7 @@ class LogsPage(QWidget):
         # Monospace like a terminal; old lines drop off past the cap so a
         # chatty driver can't slow the view down.
         self._terminal_edit.setStyleSheet(
-            "font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 12px;")
+            "font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 13px;")
         self._terminal_edit.document().setMaximumBlockCount(5000)
         self._terminal_edit.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         self._tabs.addTab(self._terminal_edit, "Terminal")
@@ -757,7 +757,7 @@ class LogsPage(QWidget):
             b.setCheckable(True)
             b.setFixedHeight(28)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setStyleSheet("padding: 0 12px; font-size: 12px;")
+            b.setStyleSheet("padding: 0 12px; font-size: 13px;")
             bh.addWidget(b)
             self._seg_btns.append(b)
 

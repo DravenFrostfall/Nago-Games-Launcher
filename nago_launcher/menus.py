@@ -66,7 +66,7 @@ def _make_menu_row(menu: "QMenu", icon_name: str, label: str, disabled: bool = F
         hl.addSpacing(18)
         det = QLabel(detail)
         det.setStyleSheet(f"color: {_t('#71717a', '#a1a1aa') if not disabled else _t('#45454c', '#c4c4cf')};"
-                          " background: transparent; font-size: 12px;")
+                          " background: transparent; font-size: 13px;")
         det.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         hl.addWidget(det)
     wa = QWidgetAction(menu)
