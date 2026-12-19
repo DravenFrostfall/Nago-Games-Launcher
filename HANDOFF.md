@@ -82,6 +82,12 @@ Committed with tests.
   the folder itself being a link is not. Ownership checks compare resolved
   paths. A '<slug>@<id>' name marks an entry's prefix only when the entry
   stores no prefix_path (the Two Prefixes "Use Old" case needs that).
+  Remove dialog: an install folder INSIDE another entry's folder (a mod
+  manager in its own subfolder of the game) may be deleted, Trash only; it
+  still may not hold that entry's exe or prefix. The Wine prefix row always
+  shows for Proton/GOG, greyed out with the reason when refused (it used to
+  vanish silently). Refusal there is still strict: a shared prefix is kept
+  (the Delete Prefix tool handles owner/borrower).
 - Delete Prefix (prefix_delete_plan): the entry that created a prefix can
   delete it even when others borrow it; the confirmation names them. A
   borrower is told which entry owns it, or may delete it once that owner is

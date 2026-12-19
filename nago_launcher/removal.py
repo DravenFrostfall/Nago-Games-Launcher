@@ -360,6 +360,18 @@ def prefix_wipe_check(game: dict) -> "tuple[Path | None, str]":
     return (None, why) if why else (Path(pfx), "")
 
 
+def _short_prefix_why(why: str) -> str:
+    """prefix_wipe_check's sentence, cut to fit one switch description line
+    (the full sentence stays in the row's tooltip)."""
+    if not why:
+        return ""
+    if why.startswith("This entry uses a prefix it didn't create"):
+        return "Refused: borrowed from another entry"
+    if why.startswith("The prefix couldn't be found"):
+        return "Refused: the prefix couldn't be found"
+    return "Refused: " + why.rstrip(".")
+
+
 def _install_inside(game: dict, folder) -> bool:
     """The game's own exe or folder lies inside `folder` (a prefix): GOG
     installers and Run File in Prefix install into drive_c."""
@@ -450,7 +462,13 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
     really is that game's folder: it exists, isn't a link, holds the game's
     own exe, sits inside no system or personal folder's place, and holds no
     other entry's files, prefix or Steam library. Steam games are never
-    eligible — uninstalling them is Steam's job."""
+    eligible — uninstalling them is Steam's job.
+
+    A folder INSIDE another entry's folder (a mod manager in its own
+    subfolder of the game) is allowed, but only when it can go to the Trash:
+    the checks above prove it holds none of that entry's exe or prefix, yet
+    can't prove the parent game needs nothing in it, so it must be
+    recoverable. The dialog names the parent (_inside_entry_folder)."""
     if (game.get("game_type") or "") == "steam":
         return None, "Steam handles its own installs"
     raw = (game.get("install_dir") or "").strip()
@@ -493,8 +511,11 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
             rv = _real(v)
             if _is_within(rv, rp):
                 return None, f"Refused: holds files of {r.get('name') or 'another entry'}"
-            if k == "install_dir" and _is_within(rp, rv):
-                return None, f"Refused: inside {r.get('name') or 'another entry'}'s folder"
+            # rp == rv was refused just above ("holds files of"), so this is
+            # a strict subfolder of the other entry's folder.
+            if k == "install_dir" and _is_within(rp, rv) and not _can_trash(rp):
+                return None, (f"Refused: inside {r.get('name') or 'another entry'}'s "
+                              "folder and can't go to Trash")
     # Stored prefix paths (custom locations) are checked above. An entry with
     # none uses <prefixes folder>/<slug>@<id>, covered by this check:
     if _is_within(rp, _real(NAGO_SAVE_BACKUPS)):
@@ -503,6 +524,16 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
         if _is_within(_real(prot), rp):
             return None, "Refused: holds NAGO's own files"
     return Path(rp), ""
+
+
+def _inside_entry_folder(path, others) -> str:
+    """Name of another entry whose folder holds `path` as a subfolder, or ''."""
+    rp = _real(path)
+    for r in others or ():
+        v = (r.get("install_dir") or "").strip()
+        if v and _is_within(rp, _real(v)) and rp != _real(v):
+            return r.get("name") or "another entry"
+    return ""
 
 
 def _can_trash(path) -> bool:
@@ -1059,9 +1090,11 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
 class RemoveEntryDialog(_NAGODialog):
     """Remove a game or tool: the entry itself always goes (playtime,
     settings, cover, logs); switches pick which on-disk leftovers go with it.
-    Only things that exist and that NAGO may delete get a switch. The game
-    folder is the one dangerous choice — off, red when on, and only offered
-    when _install_delete_target vouches for the path."""
+    Only things that exist and that NAGO may delete get a working switch;
+    the Wine prefix and the installation always show, greyed out with the
+    reason when refused. The game folder is the one dangerous choice — off,
+    red when on, and only enabled when _install_delete_target vouches for
+    the path."""
 
     _sized = pyqtSignal(str, object)
 
@@ -1076,12 +1109,14 @@ class RemoveEntryDialog(_NAGODialog):
         others = _db_rows(exclude_id=game.get("id"))
         if others is None:
             raise RuntimeError("Could not verify file ownership.")
-        self.t_prefix = _prefix_wipe_target(game)
+        self.t_prefix, self._prefix_why = prefix_wipe_check(game)
         self.t_shader = _shader_cache_target(game)
         self.t_backups = _game_backup_dirs(game, others)
         self.t_comet = _comet_gameplay_dirs(game, others)
         self.t_install, self._install_why = _install_delete_target(game, others)
         self._install_trash = bool(self.t_install) and _can_trash(self.t_install)
+        self._install_parent = (_inside_entry_folder(self.t_install, others)
+                                if self.t_install else "")
         if is_tool and self._install_why:
             self._install_why = (self._install_why.replace("Game folder", "Folder")
                                  .replace("the game's exe", "its exe"))
@@ -1117,8 +1152,11 @@ class RemoveEntryDialog(_NAGODialog):
         self.sw = {}
         rows = []
         self._pfx_has_game = _install_inside(game, self.t_prefix)
-        if self.t_prefix:
-            rows.append(("prefix", "Wine prefix", False, [self.t_prefix]))
+        # Proton/GOG always get the row: refused, it shows why (greyed out,
+        # like the installation row) instead of silently missing.
+        if (game.get("game_type") or "") in ("proton", "gog"):
+            rows.append(("prefix", "Wine prefix", False,
+                         [self.t_prefix] if self.t_prefix else []))
         if self.t_shader:
             rows.append(("shader", "Shader cache", True, [self.t_shader]))
         if self.t_backups:
@@ -1146,11 +1184,13 @@ class RemoveEntryDialog(_NAGODialog):
             self._paths[key] = paths
             if key == "install":
                 cb._danger = True
-                if not self.t_install:
-                    cb.setSwitch(self._install_why, label=label)
-                    cb.setEnabled(False)
-                else:
-                    cb.setSwitch(self._desc(key, None), label=label)
+            refused = {"install": self._install_why,
+                       "prefix": _short_prefix_why(self._prefix_why)}.get(key)
+            if key in ("install", "prefix") and not paths:
+                cb.setSwitch(refused, label=label)
+                cb.setEnabled(False)
+                if key == "prefix":
+                    cb.setToolTip(self._prefix_why)
             else:
                 cb.setSwitch(self._desc(key, None), label=label)
             cb.setChecked(on)
@@ -1192,7 +1232,8 @@ class RemoveEntryDialog(_NAGODialog):
         sz = _human_size(size) if size is not None else "…"
         if key == "install":
             how = "Moves to Trash" if self._install_trash else "Deletes permanently"
-            return f"{how} · {sz} · {_home_short(self.t_install)}"
+            inside = f"Inside {self._install_parent}'s folder · " if self._install_parent else ""
+            return f"{inside}{how} · {sz} · {_home_short(self.t_install)}"
         paths = self._paths.get(key) or []
         where = _home_short(paths[0]) if len(paths) == 1 else f"{len(paths)} folders"
         if key == "prefix":

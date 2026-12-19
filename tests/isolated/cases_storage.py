@@ -282,3 +282,26 @@ class PrefixTests(ProfileCase):
                 self.assertTrue(reason)
             outside = dict(game, exe_path=str(self.root / "Game2" / "game.exe"))
             self.assertIsNone(removal._install_delete_target(outside, [])[0])
+
+    def test_install_deletion_allows_own_subfolder_of_another_entry(self):
+        # A mod manager in its own subfolder of the game: deletable, but only
+        # via the Trash, and never when it holds the game's exe or prefix.
+        parent = self.root / "Game"
+        tool = parent / "ModManager"
+        tool.mkdir(parents=True)
+        entry = dict(self.game, install_dir=str(tool), exe_path=str(tool / "mm.exe"))
+        owner = dict(name="Game", install_dir=str(parent), exe_path=str(parent / "game.exe"))
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            with patch.object(removal, "_can_trash", return_value=True):
+                self.assertEqual(removal._install_delete_target(entry, [owner]), (tool, ""))
+                self.assertEqual(removal._inside_entry_folder(tool, [owner]), "Game")
+                self.assertEqual(removal._inside_entry_folder(parent, [owner]), "")
+                for k, v in (("exe_path", tool / "game.exe"), ("prefix_path", tool / "pfx")):
+                    target, reason = removal._install_delete_target(
+                        entry, [dict(owner, **{k: str(v)})])
+                    self.assertIsNone(target)
+                    self.assertIn("holds files of Game", reason)
+            with patch.object(removal, "_can_trash", return_value=False):
+                target, reason = removal._install_delete_target(entry, [owner])
+                self.assertIsNone(target)
+                self.assertIn("can't go to Trash", reason)

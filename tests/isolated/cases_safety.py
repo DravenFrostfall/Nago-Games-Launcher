@@ -120,6 +120,18 @@ class RemovalSafety(DesktopCase):
         game = dict(self.game, install_dir=str(install), exe_path=str(install / "demo.exe"))
         self.assertIsNone(removal._install_delete_target(game)[0])
 
+    def test_remove_dialog_shows_a_refused_prefix_with_its_reason(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        own = removal.RemoveEntryDialog(dict(self.game, prefix_owned=1), False)
+        self.assertTrue(own.sw["prefix"].isEnabled())
+        borrowed = removal.RemoveEntryDialog(dict(self.game, prefix_owned=0), False)
+        sw = borrowed.sw["prefix"]
+        self.assertFalse(sw.isEnabled())
+        self.assertFalse(sw.isChecked())
+        self.assertEqual(sw._desc, "Refused: borrowed from another entry")
+        self.assertIn("didn't create", sw.toolTip())
+        self.assertEqual(borrowed.choice().get("prefix", []), [])
+
     def test_install_deletion_cannot_bypass_prefix_protection(self):
         self.replace(removal, "_unsafe_delete_target", return_value="")
         game = dict(self.game, install_dir=str(self.pfx), exe_path=str(self.save))
