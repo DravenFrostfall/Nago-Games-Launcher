@@ -8,7 +8,15 @@ from pathlib import Path
 from ..prefix import _norm_prefix_path, mangohud_launchers_in_prefix
 from ..prefix_paths import wine_data_root
 from ..programs import is_helper, launcher_kind, windows_image
-from ..wine_reg import _wine_procs_by_prefix
+from ..wine_reg import _prefix_service_images, _wine_procs_by_prefix
+
+# Store stubs and the game they hand off to, in the same folder. Spell every
+# real name out: GTA V's game is GTA5.exe (Legacy) or GTA5_Enhanced.exe, so
+# "drop the Play prefix" looked for a GTAV.exe that doesn't exist.
+_STORE_HANDOFFS = {
+    "playgtav.exe": ("gta5.exe", "gta5_enhanced.exe"),
+    "playrdr2.exe": ("rdr2.exe",),
+}
 
 
 def birth(pid):
@@ -80,6 +88,7 @@ class WindowsSession:
         self.clients = set()
         self.clients_seen = False
         self.store_installed = False
+        self.warm = self.warm_in(before)
 
     def _host_path(self, path):
         path = path.replace("\\", "/").lower()
@@ -116,8 +125,20 @@ class WindowsSession:
                     related.add(pid)
         return exact, related, helpers
 
+    def warm_in(self, rows):
+        """A program from before Play (a game, a launcher window) is still up.
+        Registered services and store helpers don't count: one left over from
+        an earlier run used to switch off leftover-service cleanup for the
+        whole session, so the runner never exited after the game quit."""
+        if not self.existing:
+            return False
+        services = _prefix_service_images(self.prefix)
+        return any(pid in self.existing and path not in services and not is_helper(path)
+                   for pid, path in rows)
+
     def observe(self, now, rows, tree, scan, roles=None):
         exact, related, helpers = roles or self.classify(rows)
+        self.warm = self.warm_in(rows)
         self.clients = {pid for pid, path in rows if launcher_kind(path)}
         self.launcher |= bool(self.clients)
         self.clients_seen |= bool(self.clients)
@@ -128,10 +149,12 @@ class WindowsSession:
         candidates = (exact - self.bootstrap) | (related & tree) | retained
         # A detached game with a different name must match an explicit
         # handoff, otherwise a sibling mod manager could become a kill target.
-        if self.launcher and self.base in ("playgtav.exe", "playrdr2.exe"):
-            expected = self.exe.rsplit("/", 1)[0] + "/" + self.base[4:]
+        handoff = _STORE_HANDOFFS.get(self.base) if self.launcher else None
+        if handoff:
+            folder = self.exe.rsplit("/", 1)[0] + "/"
+            expected = {folder + name for name in handoff}
             candidates.update(pid for pid, path in rows
-                              if pid in related and self._host_path(path) == expected)
+                              if pid in related and self._host_path(path) in expected)
         sample = scan(candidates, self.base.encode()) if candidates and not self.tool else None
         if sample and (sample.launcher or not sample.api):
             sample = None
@@ -178,4 +201,4 @@ class WindowsSession:
     def protect_services(self):
         # awaiting_client() is deliberately not here: it only lengthens the
         # leftover-service grace (monitor.py), it never blocks it.
-        return bool(self.before or self.failed or self.clients)
+        return bool(self.warm or self.failed or self.clients)

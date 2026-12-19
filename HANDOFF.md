@@ -161,6 +161,10 @@ Disabling upscaling preserves both settings.
   Otherwise a second prompt names them and offers Stop Everything; never
   refuse outright (frozen game + launcher Utility deadlocked). The sweep
   matches the literal WINEPREFIX, then every alias of the real folder.
+  Programs from before Play protect services only while a non-service,
+  non-helper one is still up (warm_in): stale services must not.
+  _STORE_HANDOFFS spells out stub → game names (PlayGTAV → GTA5.exe or
+  GTA5_Enhanced.exe); never derive them from the stub's name.
   awaiting_client only lengthens the leftover-service grace (45 s), and
   ends once a client came and went (cancelled sign-in): protecting
   services forever left the card on Running. Test sign-in, playtime, HDR,

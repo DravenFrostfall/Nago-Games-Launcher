@@ -256,7 +256,7 @@ class Termination:
                 _, current = snapshot(pfx)
             except OSError:
                 return None
-            if any(pid in session.existing for pid, _ in current):
+            if session.warm_in(current):
                 names.append("a program that was already running")
         return names
 

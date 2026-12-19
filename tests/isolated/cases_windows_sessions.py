@@ -378,3 +378,45 @@ class StuckSessionTests(SessionCase):
         self.assertFalse(self.session.protect_services())
         self.assertTrue(self.session.awaiting_client())
         self.services_end_after(monitor._SVC_HANDOFF_GRACE_S)
+
+    def test_gta_v_handoff_from_warm_launcher(self):
+        for real in ("gta5.exe", "gta5_enhanced.exe"):
+            game = dict(self.game, exe_path="/games/GTAV/PlayGTAV.exe")
+            self.session = windows.WindowsSession(game, self.root, [CLIENT], self.proc)
+            self.host._windows[1] = self.session
+            self.graphics.return_value = SimpleNamespace(name=real.encode(), api="dx11", launcher=False)
+            # The warm Rockstar launcher starts the game outside the runner's tree.
+            self.observe(1, [CLIENT, (9, r"z:\games\gtav\playgtav.exe")], tree=[9])
+            self.observe(20, [CLIENT, (41, "z:\\games\\gtav\\" + real)])
+            self.assertEqual(self.session.alive(), {41}, real)
+
+    def test_other_program_in_game_folder_is_not_a_handoff(self):
+        game = dict(self.game, exe_path="/games/GTAV/PlayGTAV.exe")
+        self.session = windows.WindowsSession(game, self.root, [CLIENT], self.proc)
+        self.host._windows[1] = self.session
+        self.observe(20, [CLIENT, (42, r"z:\games\gtav\modmanager.exe")])
+        self.assertEqual(self.session.alive(), set())
+
+    def stale_service_session(self):
+        self.session = windows.WindowsSession(self.game, self.root, [SERVICE], self.proc)
+        self.host._windows[1] = self.session
+        self.observe(1, [SERVICE, GAME])
+        self.observe(60, [SERVICE])
+
+    def test_stale_service_from_earlier_run_is_still_cleaned_up(self):
+        self.stale_service_session()
+        self.assertFalse(self.session.protect_services())
+        self.services_end_after(monitor._SVC_GRACE_S)
+
+    def test_stale_service_does_not_count_as_sharing_the_prefix(self):
+        self.stale_service_session()
+        self.replace(termination, "snapshot", return_value=(self.session.prefix, [SERVICE]))
+        self.assert_whole_launch_stopped(*self.force())
+
+    def test_registered_service_is_not_a_warm_program(self):
+        svc = (81, r"c:\program files (x86)\gog galaxy\galaxycommunication.exe")
+        self.replace(windows, "_prefix_service_images", return_value=frozenset({svc[1]}))
+        self.session = windows.WindowsSession(self.game, self.root, [svc], self.proc)
+        self.assertFalse(self.session.warm)
+        self.session = windows.WindowsSession(self.game, self.root, [svc, OTHER], self.proc)
+        self.assertTrue(self.session.warm)
