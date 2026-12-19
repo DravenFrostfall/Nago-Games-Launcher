@@ -27,7 +27,7 @@ from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothScroller
 from .prefix import (
     _trash_or_delete_path, derive_prefix_path,
-    prepare_prefix_for_run, resolve_prefix, slugify,
+    prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix, slugify,
 )
 from .optiscaler import optiscaler_forget_game
 from .tools import SteamPlaytimeWorker
@@ -984,26 +984,21 @@ class LibraryPage(QWidget):
         pfx_str = str(pfx)
 
         # Never delete a prefix something is still running in.
-        _busy = []
-        if self.lifecycle.busy(gid):
-            _busy.append(gname)
-        try:
-            _busy += [n for n in self.lifecycle._prefix_peers_running(pfx_str, gid) if n not in _busy]
-        except Exception:
-            pass
-        try:
-            _left = 0 if _busy else _count_wineprefix_processes(pfx_str)
-        except Exception:
-            _left = 0
-        if _busy or _left > 0:
-            _why = (f"<b>{', '.join(_busy)}</b> {'is' if len(_busy) == 1 else 'are'} "
-                    f"still running in it. Close {'it' if len(_busy) == 1 else 'them'} first."
-                    if _busy else
-                    f"{_left} Wine process(es) are still running in it. Use "
-                    f"<b>Kill Prefix Processes</b> first.")
+        def running_entries_reason():
+            try:
+                names = [gname] if self.lifecycle.busy(gid) else []
+                names.extend(self.lifecycle._prefix_peers_running(pfx_str, gid))
+            except Exception:
+                return "NAGO couldn't check which games are running. Please try again."
+            if names:
+                return f"Close {', '.join(names)} before deleting this prefix."
+            return ""
+
+        reason = running_entries_reason() or prefix_in_use_reason(pfx)
+        if reason:
             NAGOMessageBox(
                 "warning", "Prefix In Use",
-                f"Can't delete this prefix yet — {_why}<br><br><code>{pfx_str}</code>",
+                f"{html.escape(reason)}<br><br><code>{html.escape(pfx_str)}</code>",
                 parent=self).exec()
             return
 
@@ -1034,10 +1029,13 @@ class LibraryPage(QWidget):
             # Same folder, same sharers as confirmed: a new one since the
             # question was asked has to be asked about.
             if (not identity or not current or again.get("pfx") != pfx
-                    or set(again.get("sharers") or []) != set(sharers)
-                    or _identity(pfx) != identity or self._refuse_if_running(gid, "delete")):
-                return
-            _how = _trash_or_delete_path(pfx, exclude_id=gid, allow_shared=bool(sharers))
+                    or again.get("confirmed") != plan["confirmed"]
+                    or _identity(pfx) != identity):
+                raise RuntimeError("The prefix or its users changed. Please check again.")
+            reason = running_entries_reason()
+            if reason:
+                raise RuntimeError(html.escape(reason))
+            _how = _trash_or_delete_path(pfx, exclude_id=gid, confirmed=plan["confirmed"])
             if _how == "failed":
                 raise RuntimeError("Could not move the prefix to the Trash. The folder was kept.")
             self.status_message.emit(f"Prefix deleted: {gname}")

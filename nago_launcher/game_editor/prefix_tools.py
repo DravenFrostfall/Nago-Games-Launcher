@@ -4,7 +4,6 @@ import datetime
 import os
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, QSize, Qt
@@ -13,17 +12,17 @@ from PyQt6.QtWidgets import QFileDialog, QMessageBox, QPushButton, QVBoxLayout, 
 from ..launch_env import prefix_tool_env, prefix_locale
 from ..runners import LaunchAbort, Runner, configured_proton, windows_runner
 from ..config import browse_dir, remember_browse_dir
-from ..common import _fmt_stamp, _util, PREFIXES_PATH
+from ..common import _fmt_stamp, _util
 from ..logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .. import editor_data
 from ..db import db_get_game
 from ..gog import proton_supports_winetricks
 from ..icons import _ButtonSpinner, ph_icon
 from ..widgets_base import NAGOMessageBox
+from ..prefix_install import create_pending_prefix, pending_identity, verify_pending
 from ..prefix import (
-    _norm_prefix_path, derive_prefix_path, get_prefixes_root,
-    host_locale_available, is_wine_prefix, PREFIX_ID_SEP,
-    prepare_prefix_for_run, resolve_prefix, slugify,
+    derive_prefix_path, get_prefixes_root, host_locale_available,
+    is_wine_prefix, prepare_prefix_for_run, resolve_prefix,
 )
 from ..threads import _NAGOThread
 from ..tools import find_winetricks
@@ -454,7 +453,11 @@ class PrefixTools:
             pfx, _pfx_err = prepare_prefix_for_run(self.game, override=_dlg_override)
             if _pfx_err:
                 return {}, None, _pfx_err
-        elif self._tmp_prefix_path and self._tmp_prefix_path.exists():
+        elif self._tmp_prefix_path:
+            try:
+                verify_pending(self._tmp_prefix_path, self._tmp_prefix_identity)
+            except OSError as exc:
+                return {}, None, str(exc)
             pfx = str(self._tmp_prefix_path)
         else:
             return {}, None, "Run an executable in the prefix first to create it."
@@ -848,38 +851,16 @@ class PrefixTools:
                 NAGOMessageBox.warning(self, "Prefix Not Available", _pfx_err)
                 return
         else:
-            # Unsaved game — reuse existing tmp prefix or create a new one
-            if self._tmp_prefix_path and self._tmp_prefix_path.exists():
+            try:
+                if self._tmp_prefix_path is None:
+                    self._tmp_prefix_path = create_pending_prefix(self.name_input.toPlainText().strip())
+                    self._tmp_prefix_identity = pending_identity(self._tmp_prefix_path)
+                else:
+                    verify_pending(self._tmp_prefix_path, self._tmp_prefix_identity)
                 pfx = str(self._tmp_prefix_path)
-            else:
-                ts = int(time.time())
-                # Use whatever the user has typed in the name field; fall back to NewGame
-                _dlg_name = self.name_input.toPlainText().strip()
-                _slug = slugify(_dlg_name) if _dlg_name else f"NewGame_{ts}"
-                _root = get_prefixes_root()
-                tmp_dir = _root / f"{_slug}{PREFIX_ID_SEP}tmp{ts}"
-                # Same rule as prepare_prefix_for_run: only NAGO's own default
-                # prefixes folder may be created. A missing custom one is an
-                # unmounted drive or a deleted folder — mkdir(parents=True)
-                # used to build it on the wrong disk.
-                if (not _root.is_dir()
-                        and _norm_prefix_path(_root) != _norm_prefix_path(PREFIXES_PATH)):
-                    NAGOMessageBox.warning(
-                        self, "Prefix Not Available",
-                        f"The prefixes folder isn't available:\n{_root}\n\n"
-                        f"If it's on another drive, make sure the drive is mounted. "
-                        f"NAGO won't create the folder itself — that could put the "
-                        f"prefix on the wrong disk.")
-                    return
-                try:
-                    _root.mkdir(parents=True, exist_ok=True)
-                    tmp_dir.mkdir(exist_ok=True)
-                except OSError as _me:
-                    NAGOMessageBox.warning(self, "Prefix Not Available",
-                                           f"Couldn't create the prefix folder:\n{tmp_dir}\n\n{_me}")
-                    return
-                self._tmp_prefix_path = tmp_dir
-                pfx = str(tmp_dir)
+            except OSError as exc:
+                NAGOMessageBox.warning(self, "Prefix Not Available", str(exc))
+                return
 
         # Environment for the runner picked above (umu or system wine).
         proton_arg = runner.proton_arg

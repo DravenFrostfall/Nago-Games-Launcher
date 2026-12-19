@@ -266,7 +266,6 @@ class SessionMonitor:
             for gid, post_cmd, do_auto_bk, _exit_code in exited:
                 self._running_games.pop(gid, None)
                 self._svc_watch.pop(gid, None)
-                self._entries.pop(gid, None)
                 self._finish_game(gid, post_cmd, do_auto_bk, _exit_code)
 
         if self._steam_watched:
@@ -431,6 +430,8 @@ class SessionMonitor:
 
         Each step runs on its own: one failing (a locked DB, say) never skips
         the ones after it, so the display always goes back to SDR."""
+        launched = self._entries.pop(gid, None)
+
         def step(what, fn):
             try:
                 fn()
@@ -474,7 +475,8 @@ class SessionMonitor:
         def after():
             if do_auto_bk:
                 self._auto_backup_game(
-                    gid, on_finished=(lambda c=post_cmd: self._run_post_exit(c)) if post_cmd else None)
+                    gid, launched=launched,
+                    on_finished=(lambda c=post_cmd: self._run_post_exit(c)) if post_cmd else None)
             elif post_cmd:
                 self._run_post_exit(post_cmd)
 

@@ -130,14 +130,16 @@ def slugify(name: str, fallback: str = "game", max_len: int = 100) -> str:
     """
     Turn an arbitrary game name into a filesystem-safe slug.
     'Kingdom Come: Deliverance II' → 'Kingdom_Come_Deliverance_II'
-    Capped at max_len characters to keep filenames sane.
+    Also reserve 31 bytes of Linux's 255-byte component limit for IDs,
+    random installer tokens and artwork/log extensions.
     """
     if not name:
         return fallback
     cleaned = "".join(c if c.isalnum() or c in " -_" else "" for c in name)
     cleaned = "_".join(cleaned.split())
     cleaned = cleaned.strip("_-")
-    return (cleaned or fallback)[:max_len]
+    slug = (cleaned or fallback)[:max_len]
+    return slug.encode("utf-8")[:224].decode("utf-8", errors="ignore")
 
 
 def clean_game_name(name: str) -> str:
@@ -259,24 +261,6 @@ def derive_prefix_path(name: str, game_id) -> Path:
     return get_prefixes_root() / f"{slugify(name)}{PREFIX_ID_SEP}{game_id}"
 
 
-def _current_prefix_base(game: dict) -> str:
-    """The game's current prefix folder (base, without the umu 'pfx' symlink
-    segment). Prefers an explicit prefix_path override, else derives it from the
-    current id via derive_prefix_path. Used as the redirect target when a
-    backup's baked paths point at an old prefix. '' when it can't be resolved."""
-    override = (game.get("prefix_path") or "").strip()
-    if override:
-        base = Path(override)
-    else:
-        gid = game.get("id")
-        if not gid:
-            return ""
-        base = derive_prefix_path(game.get("name", ""), gid)
-    if base.name == "pfx":
-        base = base.parent
-    return str(base)
-
-
 def _prefix_folder_id(folder_name: str):
     """The game id a prefix folder belongs to (as str), or None. Handles the
     current '<slug><SEP><id>' scheme and the legacy '<slug>_<id>' scheme so
@@ -342,7 +326,9 @@ def resolve_prefix(game: dict, *, persist: bool = True) -> Path:
     name = game.get("name", "")
     found = find_prefix_by_id(gid) if gid else None
     pfx = found if found is not None else derive_prefix_path(name, gid)
-    if persist and gid:
+    # An offline custom root hides any legacy ID match. Pinning the guessed
+    # name before launch aborts would hide the real folder even after remount.
+    if persist and gid and (found is not None or not prefix_location_error(pfx)):
         try:
             _con = db_con()
             _con.execute("UPDATE games SET prefix_path=? WHERE id=?", (str(pfx), gid))
@@ -459,6 +445,10 @@ def _prefix_is_claimed(path, ids: set, paths: set) -> bool:
     return _prefix_folder_id(p.name) in ids or str(p) in paths
 
 
+PENDING = ".pending"
+PENDING_NAME = re.compile(r".+@tmp-[0-9a-f]{16}")
+
+
 def prefix_location_error(pfx) -> str:
     """'' when this prefix can be used or created where it is; otherwise the
     message to show. Creates nothing. A prefix that doesn't exist yet is fine
@@ -468,6 +458,9 @@ def prefix_location_error(pfx) -> str:
     would build a new, empty prefix on the wrong disk and the game would come
     up without its saves."""
     p = Path(pfx)
+    if p.parent.name == PENDING and PENDING_NAME.fullmatch(p.name):
+        if not p.is_dir() or p.is_symlink() or p.parent.is_symlink():
+            return f"The installer prefix is missing or has changed:\n{p}"
     if p.is_dir() or p.parent.is_dir():
         return ""
     if _norm_prefix_path(p.parent) == _norm_prefix_path(PREFIXES_PATH):
@@ -498,20 +491,17 @@ def prepare_prefix_for_run(game: dict, override: str = "") -> "tuple[str, str]":
     location that isn't there (unmounted drive, deleted folder), and creating
     it would put the prefix on the wrong disk."""
     pfx = Path(override) if override else resolve_prefix(game, persist=True)
+    error = prefix_location_error(pfx)
+    if error:
+        return "", error
     if pfx.is_dir():
         return str(pfx), ""
     parent = pfx.parent
-    if not parent.is_dir():
-        if _norm_prefix_path(parent) == _norm_prefix_path(PREFIXES_PATH):
-            try:
-                parent.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                return "", f"Couldn't create NAGO's prefixes folder:\n{parent}\n\n{e}"
-        else:
-            return "", (f"The prefix location isn't available:\n{parent}\n\n"
-                        f"If it's on another drive, make sure the drive is mounted. "
-                        f"NAGO won't create the folder itself — that could put the "
-                        f"prefix on the wrong disk.")
+    if not parent.is_dir() and _norm_prefix_path(parent) == _norm_prefix_path(PREFIXES_PATH):
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return "", f"Couldn't create NAGO's prefixes folder:\n{parent}\n\n{e}"
     try:
         pfx.mkdir(exist_ok=True)
     except OSError as e:
@@ -953,12 +943,24 @@ def is_wine_prefix(path) -> bool:
         return False
 
 
-def _trash_or_delete_path(path, *, exclude_id=None, allow_shared=False) -> str:
+def prefix_in_use_reason(path) -> str:
+    """Deletion must catch aliases even though process killing stays literal."""
+    target = _norm_prefix_path(path)
+    try:
+        if any(active == target for _, active in iter_wine_prefixes()):
+            return "Wine is still using this prefix. Close its programs and try again."
+    except OSError:
+        return "NAGO couldn't check running Wine processes. Please try again."
+    return ""
+
+
+def _trash_or_delete_path(path, *, exclude_id=None, confirmed=None) -> str:
     """Trash a prefix only if still safe. Never fall back to permanent deletion."""
-    from .removal import _safe_prefix_folder
-    from .processes import _count_wineprefix_processes
-    if (not _safe_prefix_folder(path, exclude_id, allow_shared=allow_shared)
-            or _count_wineprefix_processes(str(path))):
+    from .removal import _identity, _safe_prefix_folder
+    identity = _identity(path)
+    if (not identity or prefix_in_use_reason(path)
+            or not _safe_prefix_folder(path, exclude_id, confirmed=confirmed)
+            or _identity(path) != identity):
         return "failed"
     p = str(path)
     gio_bin = shutil.which("gio")

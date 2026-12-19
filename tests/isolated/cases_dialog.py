@@ -335,6 +335,35 @@ class DialogTests(DialogCase):
             self.assertIn(text, line)
         self.assertEqual(self.plan().cmd, ["/fixture/steam", "steam://rungameid/123"])
 
+    def test_installer_must_finish_before_save_or_cancel(self):
+        from nago_launcher import prefix_install
+        profile.merge_save_config({"prefixes_path": str(self.root)})
+        d = GameDialog(self.config)
+        d.type_combo.setCurrentIndex(d.type_combo.findData("proton"))
+        source = prefix_install.create_pending_prefix("Untitled")
+        d._tmp_prefix_path = source
+        d._tmp_prefix_identity = prefix_install.pending_identity(source)
+        exe = source / "drive_c" / "New.exe"
+        exe.parent.mkdir()
+        exe.touch()
+        d._install_dir_input.setText(str(exe.parent))
+        d.exe_input.setText(str(exe))
+        d.name_input.setPlainText("New")
+        with (patch.object(d, "_run_in_prefix_worker", Mock(), create=True),
+              patch.object(game_dialog.NAGOMessageBox, "warning") as warn):
+            d._save()
+            d.reject()
+            self.assertEqual(warn.call_count, 2)
+            self.assertTrue(exe.exists())
+        d._save()
+        self.assertEqual(d.result(), QDialog.DialogCode.Accepted)
+        self.add_dialog(d)
+        row = db.db_get_game(self.game_id)
+        target = self.root / f"New@{self.game_id}"
+        self.assertEqual(row["prefix_path"], str(target))
+        self.assertEqual(row["exe_path"], str(target / "drive_c" / "New.exe"))
+        self.assertFalse(source.exists())
+
     def test_new_game_umu_default_survives_reopen(self):
         exe = self.root / "New.exe"
         exe.touch()

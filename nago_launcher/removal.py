@@ -28,7 +28,7 @@ from .icons import ph_label
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox
 from .prefix import (
     _norm_prefix_path, _trash_or_delete_path, get_prefixes_root, is_wine_prefix, resolve_prefix,
-    slugify, _prefix_folder_id,
+    slugify, _prefix_folder_id, PENDING,
 )
 from .tools import _game_shader_cache_dir
 from .stores import _load_gog_title_cache, _save_gog_title_cache
@@ -161,7 +161,9 @@ def _protected_dirs() -> set:
               NAGO_SAVE_BACKUPS):
         out.add(_real(p))
     try:
-        out.add(_real(get_prefixes_root()))
+        root = get_prefixes_root()
+        out.add(_real(root))
+        out.add(_real(root / PENDING))
     except Exception:
         pass
     for s in ("/", "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/boot",
@@ -171,7 +173,7 @@ def _protected_dirs() -> set:
     return out
 
 
-def _unsafe_delete_target(rp: str) -> str:
+def _unsafe_delete_target(rp: str, *, prefix_trash=False) -> str:
     """'' when the real path rp may be deleted as far as general safety goes,
     otherwise why not. Callers add their own ownership checks on top."""
     if not rp or not os.path.isabs(rp):
@@ -192,6 +194,12 @@ def _unsafe_delete_target(rp: str) -> str:
                  "/boot", "/efi", "/proc", "/sys", "/dev", "/run", "/var",
                  "/srv", "/root", "/snap", "/nix", "/tmp"):
         if _is_within(rp, sysd):
+            # Fedora Atomic maps /home to /var/home. Only the user's own
+            # home subtree qualifies, and only for recoverable prefix trash.
+            if sysd == "/var" and prefix_trash:
+                home = _real(Path.home())
+                if _is_within(home, "/var/home") and _is_within(rp, home):
+                    continue
             return "inside a system folder"
     try:
         if os.lstat(rp).st_uid != os.getuid():
@@ -235,31 +243,39 @@ def _identity(path):
         return None
 
 
-def _safe_prefix_folder(path, exclude_id=None, *, allow_shared=False):
-    """allow_shared: other entries using it don't block (the user confirmed
-    deleting it from under them); every other check still does."""
-    return not _prefix_refusal(path, exclude_id, [] if allow_shared else None)
+def _safe_prefix_folder(path, exclude_id=None, *, confirmed=None):
+    """Only the exact entries the user saw may share the target at deletion."""
+    sharers = {}
+    return (not _prefix_refusal(path, exclude_id, sharers)
+            and sharers == (confirmed or {}))
 
 
-def _prefix_refusal(path, exclude_id=None, sharers: "list | None" = None) -> str:
-    """'' when the prefix folder may go, otherwise why not, in words for the
-    "Prefix kept" message. One catch-all sentence used to cover all of these,
-    so nobody could tell which check had stopped it.
+def _has_prefix_files(folder: Path) -> bool:
+    # A name ending in @42 or _42 is only a discovery hint. Do not let a
+    # symlink to another prefix authorize trashing the containing directory.
+    return (not folder.is_symlink() and is_wine_prefix(folder)
+            and not (folder / "drive_c").is_symlink()
+            and not (folder / "system.reg").is_symlink())
 
-    sharers: a list to collect the entries that use the prefix too, instead
-    of refusing for them (the caller asks the user first)."""
-    if not Path(path).exists():
-        return "The prefix folder doesn't exist."
-    if not _identity(path):
-        return "The prefix folder is a link to another folder."
-    why = _unsafe_delete_target(str(path))
-    if why:
-        return f"NAGO doesn't delete this location ({why})."
+
+def _prefix_refusal(path, exclude_id=None, sharers: "dict | None" = None) -> str:
+    """Return a refusal reason, or collect sharers by stable row ID for confirmation."""
     p = Path(path)
-    if {"steamapps", "compatdata"} & set(p.parts):
-        return "It's inside a Steam library; Steam manages it."
-    managed = p.parent in (get_prefixes_root(), PREFIXES_PATH) and _prefix_folder_id(p.name)
-    if not (managed or is_wine_prefix(p) or is_wine_prefix(p / "pfx")):
+    if not p.exists():
+        return "The prefix folder doesn't exist."
+    if not _identity(p):
+        return "The prefix folder is a link to another folder."
+    try:
+        resolved = p.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return "The prefix location couldn't be verified."
+    for location in dict.fromkeys((p, resolved)):
+        if {"steamapps", "compatdata"} & set(location.parts):
+            return "It's inside a Steam library; Steam manages it."
+        why = _unsafe_delete_target(str(location), prefix_trash=True)
+        if why:
+            return f"NAGO doesn't delete this location ({why})."
+    if not (_has_prefix_files(p) or _has_prefix_files(p / "pfx")):
         return "The folder doesn't look like a Wine prefix."
     rows = _db_rows(exclude_id)
     if rows is None:
@@ -268,7 +284,7 @@ def _prefix_refusal(path, exclude_id=None, sharers: "list | None" = None) -> str
     def who(row):
         name = row.get("name") or "Another entry"
         return f"{name} (in History)" if str(row["id"]).startswith("history-") else name
-    rp = _real(p)       # p may sit under a linked folder; claims are real paths
+    rp = str(resolved)
     for row in rows:
         stored = (row.get("prefix_path") or "").strip()
         other = stored
@@ -282,22 +298,24 @@ def _prefix_refusal(path, exclude_id=None, sharers: "list | None" = None) -> str
                 (other and (_is_within(other, rp) or _is_within(rp, other)))):
             if sharers is None:
                 return f"{who(row)} uses this prefix too."
-            sharers.append(who(row))
+            sharers[row["id"]] = who(row)
             continue
         for key in ("exe_path", "install_dir"):
             value = row.get(key)
             if value and _is_within(_real(value), rp):
                 if sharers is None:
                     return f"{who(row)} is installed inside this prefix."
-                sharers.append(who(row))
+                sharers[row["id"]] = who(row)
                 break
     return ""
 
 
-def _prefix_owner(game: dict, pfx) -> str:
+def _prefix_owner(game: dict, pfx) -> str | None:
     """Name of the entry that created `pfx` (prefix_owned=1, same folder),
-    other than `game`; '' when there is none any more."""
-    rows = _db_rows(game.get("id"), include_history=False) or []
+    other than `game`; empty if absent, None if ownership is unknown."""
+    rows = _db_rows(game.get("id"), include_history=False)
+    if rows is None:
+        return None
     want = _norm_prefix_path(str(pfx))
     for row in rows:
         if row.get("prefix_owned") not in (1, "1") or row.get("game_type") not in ("proton", "gog"):
@@ -306,7 +324,7 @@ def _prefix_owner(game: dict, pfx) -> str:
             if _norm_prefix_path(str(resolve_prefix(row, persist=False))) == want:
                 return row.get("name") or "another entry"
         except Exception:
-            continue
+            return None
     return ""
 
 
@@ -328,16 +346,21 @@ def prefix_delete_plan(game: dict) -> dict:
         return out
     if game.get("prefix_owned") not in (1, "1"):
         out["owner"] = _prefix_owner(game, pfx)
+        if out["owner"] is None:
+            out["why"] = "The prefix owner couldn't be verified. Please try again."
+            return out
         if out["owner"]:
             out["why"] = (f"This prefix was created by {out['owner']}. "
                           f"Delete it from there (right-click {out['owner']} → Delete Prefix).")
             return out
-    sharers: list = []
+    sharers = {}
     why = _prefix_refusal(pfx, game.get("id"), sharers)
     if why:
         out["why"] = why
         return out
-    out["pfx"], out["sharers"] = Path(pfx), list(dict.fromkeys(sharers))
+    out["pfx"] = Path(pfx)
+    out["confirmed"] = sharers
+    out["sharers"] = list(sharers.values())
     return out
 
 

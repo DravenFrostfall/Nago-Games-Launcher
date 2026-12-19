@@ -35,10 +35,10 @@ from .common import (
 )
 from .logs import _NAGOLog
 from .save_safety import file_state, rollback_files
-from .prefix import _current_prefix_base
+from .prefix import prefix_location_error
 from .saves import (
     _detect_renpy, _find_install_dir, _renpy_save_globs, ludusavi_roots_for_game,
-    resolve_steam_prefix,
+    resolve_steam_prefix, save_prefix, wine_save_root,
 )
 from .tools import find_ludusavi
 
@@ -582,11 +582,25 @@ def _lock_for(game: dict) -> threading.Lock:
         return _game_locks.setdefault(str(game.get("backup_key") or game.get("id")), threading.Lock())
 
 
+def _operation_game(game: dict) -> dict:
+    """Keep the same prefix through Ludusavi preview, config rewrites and writes."""
+    if game.get("game_type") not in ("proton", "gog"):
+        return game
+    base = save_prefix(game)
+    if base is None:
+        raise EngineError("No Wine prefix is selected for this game.")
+    error = prefix_location_error(base)
+    if error:
+        raise EngineError(error)
+    return dict(game, prefix_path=str(base))
+
+
 def backup(game: dict, title: str, kind: str = "manual") -> dict:
     """Back up one game. Returns {fileCount, totalBytes, anyFailed, title,
     root}. fileCount 0 means the match found nothing to back up."""
     if not title:
         raise EngineError("This game has no Ludusavi match yet.")
+    game = _operation_game(game)
     root = backup_root(game, kind)
     root.mkdir(parents=True, exist_ok=True)
     with _lock_for(game), _Session(game, [title], backup_path=root) as s:
@@ -677,11 +691,8 @@ def _prefix_now(game: dict) -> str:
     """Folder holding drive_c for this game right now ('' = no prefix)."""
     gt = (game.get("game_type") or "").strip()
     if gt in ("proton", "gog"):
-        base = _current_prefix_base(game)
-        if not base:
-            return ""
-        nested = Path(base) / "pfx"
-        return str(nested) if nested.is_dir() and not nested.is_symlink() else base
+        target = wine_save_root(game)
+        return str(target) if target else ""
     if gt == "steam":
         p = resolve_steam_prefix((game.get("exe_path") or "").strip())
         return str(p) if p else ""
@@ -701,6 +712,7 @@ def restore_plan(game: dict, title: str, version: dict | None = None) -> dict:
     overwrite: n files that exist and differ, redirects: [...]}. A backup made
     in an older prefix (game re-added) is retargeted to the current one."""
     title = (version or {}).get("title") or title
+    game = _operation_game(game)
     root = Path(version["root"]) if version else backup_root(game)
     args = ["restore", "--preview", "--api", "--path", str(root)]
     if version and version.get("name") and version["name"] != ".":
@@ -720,9 +732,16 @@ def _plan_from(game: dict, data: dict) -> dict:
                 baked.append(p)
     redirects = []
     cur = _prefix_now(game)
+    sources = {p.partition("/drive_c/")[0] for p in baked if "/drive_c/" in p}
+    if sources and game.get("game_type") in ("proton", "gog"):
+        if not cur:
+            raise EngineError("No Wine prefix is selected for this game.")
+        error = prefix_location_error(cur)
+        if error:
+            raise EngineError(error)
     if cur:
         cur_real = os.path.realpath(cur)
-        for src in sorted({p[:p.find("/drive_c/")] for p in baked if "/drive_c/" in p}):
+        for src in sorted(sources):
             if os.path.realpath(src) != cur_real:
                 redirects.append({"source": src, "target": cur})
     targets = [_retarget(p, redirects) for p in baked]
@@ -762,6 +781,7 @@ def restore(game: dict, title: str, version: dict | None = None, approved=None) 
     title = (version or {}).get("title") or title
     if not title:
         raise EngineError("This game has no Ludusavi match yet.")
+    game = _operation_game(game)
     root = Path(version["root"]) if version else backup_root(game)
     sel = ["--backup", version["name"]] if version and version.get("name") not in (None, "", ".") else []
     with _lock_for(game), _Session(game, [title], backup_path=root) as s:

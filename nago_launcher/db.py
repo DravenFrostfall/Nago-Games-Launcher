@@ -430,6 +430,13 @@ def init_db():
         for _t in ("games", "playtime_archive"):
             con.execute(f"UPDATE {_t} SET optiscaler_dll = optiscaler_dll || '+proton' "
                         "WHERE optiscaler_dll != '' AND optiscaler_dll NOT LIKE '%+proton%'")
+    from .prefix_install import recover_prefix_moves
+    con.execute("""CREATE TABLE IF NOT EXISTS prefix_moves (
+        game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+        source TEXT NOT NULL, target TEXT NOT NULL,
+        device TEXT NOT NULL, inode TEXT NOT NULL
+    )""")
+    recover_prefix_moves(con)
     # Explicit COMMIT — con.commit() is a no-op under isolation_level=None
     # (the module isn't tracking the transaction; we opened it with BEGIN).
     con.execute("COMMIT")

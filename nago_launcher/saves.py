@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from .common import XDG_DATA
-from .prefix import derive_prefix_path
+from .prefix import resolve_prefix
 
 
 #
@@ -370,6 +370,30 @@ def _detect_renpy(exe_path: str) -> bool:
     return False
 
 
+def save_prefix(game: dict) -> Path | None:
+    """Read the launch prefix without pinning a row or inventing an ID for an unsaved entry."""
+    if (game.get("game_type") or "").strip() not in ("proton", "gog"):
+        return None
+    if not game.get("id") and not (game.get("prefix_path") or "").strip():
+        return None
+    return resolve_prefix(game, persist=False)
+
+
+def wine_save_root(game: dict) -> Path | None:
+    """Find drive_c inside the launch prefix without creating or pinning it.
+
+    A real Proton layout nests drive_c under pfx. umu's pfx -> . alias
+    already has drive_c at the top level. An explicitly chosen folder named
+    pfx is itself a valid prefix, even before Wine has initialized it.
+    """
+    base = save_prefix(game)
+    if base is None:
+        return None
+    if not (base / "drive_c").is_dir() and (base / "pfx" / "drive_c").is_dir():
+        return base / "pfx"
+    return base
+
+
 def _renpy_save_globs(game: dict) -> list[str]:
     """
     Return ludusavi file glob paths covering all RenPy save locations.
@@ -423,16 +447,9 @@ def _renpy_save_globs(game: dict) -> list[str]:
                 globs.append(f"{home_str}/.renpy/{stripped}*/**")
 
     elif gt in ("proton", "gog"):
-        override = (game.get("prefix_path") or "").strip()
-        if override and Path(override).exists():
-            base = Path(override)
-        else:
-            gid = game.get("id")
-            if not gid:
-                return []
-            base = derive_prefix_path(game.get('name', ''), gid)
-        pfx = base / "pfx"
-        target = pfx if (pfx / "drive_c").exists() else base
+        target = wine_save_root(game)
+        if target is None:
+            return []
         drive_c = target / "drive_c"
         globs.append(f"{drive_c}/users/*/AppData/Roaming/RenPy/{stripped}*/*")
         globs.append(f"{drive_c}/users/*/AppData/Roaming/RenPy/{stripped}*/**")
@@ -513,21 +530,14 @@ def ludusavi_roots_for_game(game: dict) -> list[dict]:
         # ── Wine prefix root ───────────────────────────────────────────────
         # Build the prefix path without creating the directory, which would
         # leave empty prefix folders for games that have never been launched.
-        override = (game.get("prefix_path") or "").strip()
-        if override and Path(override).exists():
-            base = Path(override)
-        else:
-            gid = game.get("id")
-            if not gid:
-                return []
-            base = derive_prefix_path(game.get('name', ''), gid)
-        pfx = base / "pfx"
-        target = pfx if (pfx / "drive_c").exists() else base
+        target = wine_save_root(game)
+        if target is None:
+            return []
         roots = [{"store": "otherWine", "path": str(target)}]
 
         # ── Ubisoft Connect (proton only) ──────────────────────────────────
         if gt == "proton":
-            ubi = _find_ubisoft_launcher(Path(target) / "drive_c")
+            ubi = _find_ubisoft_launcher(target / "drive_c")
             if ubi:
                 roots.append({"store": "uplay", "path": ubi})
 

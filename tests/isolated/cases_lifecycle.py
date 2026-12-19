@@ -7,7 +7,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QStackedWidget, QWidget
 from nago_launcher.game_dialog import GameDialog
 from nago_launcher import config, db, launch, launch_build, runners
-from nago_launcher.lifecycle import controller, monitor, termination
+from nago_launcher.lifecycle import backups, controller, monitor, termination
 from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
 
@@ -141,6 +141,32 @@ class LifecycleTests(DesktopCase):
             self.card.force_terminate_requested.emit(self.game)
             retry.finished.emit()
             self.assertFalse(self.sessions.busy(1))
+
+    def test_exit_backup_uses_launched_prefix_and_current_backup_preferences(self):
+        active = self.root / "shared"
+        changed = self.root / "changed"
+        game = dict(self.game, game_type="proton", auto_backup=1, prefix_path="")
+        plan = SimpleNamespace(game=game, gtype="proton", pfx=str(active),
+                               runner=runners.Runner("umu", "/fixture/umu-run"),
+                               env={"NAGO_KEEP_SERVICES": "1"}, tool_dpi_wrapped=False)
+        self.replace(self.sessions, "_dx_arm")
+        self.replace(self.sessions, "_log_resolved_proton")
+        self.replace(self.sessions, "_report_crash_hint")
+        proc = Mock(pid=123)
+        proc.poll.return_value = 0
+        self.sessions._register_launch(plan, proc)
+        self.con.execute("UPDATE games SET game_type='proton', prefix_path=?, "
+                         "ludusavi_title='Latest match', ludusavi_confirmed=1, use_ludusavi=1 WHERE id=1",
+                         (str(changed),))
+        self.con.commit()
+        self.replace(backups._engine, "available", return_value=True)
+        job = self.replace(backups, "run_job")
+        self.sessions._poll_running_games()
+        job.assert_called_once()
+        _, snapshot, title, mode = job.call_args.args
+        self.assertEqual((snapshot["prefix_path"], title, mode), (str(active), "Latest match", "auto"))
+        self.assertEqual(db.db_get_game(1)["prefix_path"], str(changed))
+        self.assertNotIn(1, self.sessions._entries)
 
     def test_umu_uses_active_tool_prefix_even_after_edit(self):
         tools = LibraryPage(self.page.config, is_tool=1)

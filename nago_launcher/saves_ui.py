@@ -734,6 +734,8 @@ def raw_approval(source, paths):
 def raw_restore(game, paths, approved=None):
     from .backup_engine import _lock_for
     from .save_safety import atomic_copy, rollback_files
+    from .prefix import prefix_location_error
+    from .saves import save_prefix
     with _lock_for(game):
         source = raw_source(game)
         if approved is not None and raw_approval(source, paths) != approved:
@@ -741,7 +743,13 @@ def raw_restore(game, paths, approved=None):
         if source.parent == NAGO_MANUAL_BACKUPS and approved is None:
             raise ValueError("Confirm the legacy backup first.")
         copies = []
+        # Explicit paths outside Wine remain usable with the prefix drive offline.
+        base = save_prefix(game)
         for dst in _save_paths(paths):
+            if base and dst.resolve().is_relative_to(base.resolve()):
+                error = prefix_location_error(base)
+                if error:
+                    raise ValueError(error)
             src = source / dst.name
             if (dst.resolve().is_relative_to(source.resolve())
                     or source.resolve().is_relative_to(dst.resolve())):

@@ -49,12 +49,33 @@ class RemovalSafety(DesktopCase):
             self.page._delete_prefix(game)
         asked = self.box.call_args_list[-1].args[2]
         self.assertIn("Rockstar Launcher", asked)
-        trash.assert_called_once_with(self.pfx, exclude_id=1, allow_shared=True)
+        trash.assert_called_once_with(self.pfx, exclude_id=1, confirmed={2: "Rockstar Launcher"})
         # Cancelled: nothing goes.
         trash.reset_mock()
         self.box.return_value.result_label.return_value = "Cancel"
         with patch.object(removal, "_unsafe_delete_target", return_value=""):
             self.page._delete_prefix(game)
+        trash.assert_not_called()
+
+    def test_prefix_becomes_busy_while_confirmation_is_open(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        self.replace(prefix.shutil, "which", return_value="gio")
+        trash = self.replace(prefix.subprocess, "run")
+        self.box.return_value.result_label.return_value = "Delete"
+        self.replace(prefix, "iter_wine_prefixes", side_effect=[iter(()), iter([(None, str(self.pfx))])])
+        self.page._delete_prefix(self.game)
+        self.assertEqual(self.box.call_args_list[0].args[1], "Delete Prefix")
+        self.assertEqual(self.box.call_args_list[-1].args[1], "Delete Failed")
+        trash.assert_not_called()
+        self.assertTrue(self.save.exists())
+
+    def test_busy_prefix_warning_does_not_offer_to_kill_unmatched_processes(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        self.replace(prefix, "iter_wine_prefixes", return_value=iter([(None, str(self.pfx))]))
+        trash = self.replace(library_page, "_trash_or_delete_path")
+        self.page._delete_prefix(self.game)
+        self.assertEqual(self.box.call_args.args[1], "Prefix In Use")
+        self.assertNotIn("Kill Prefix Processes", self.box.call_args.args[2])
         trash.assert_not_called()
 
     def test_no_trash_never_means_hard_delete(self):

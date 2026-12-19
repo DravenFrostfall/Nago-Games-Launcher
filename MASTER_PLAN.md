@@ -30,6 +30,9 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 14 Dec 2026 | [Phase 4 audit](docs/performance-phase4.md) measured 64 startup samples and four interaction profiles. With 1,000 plain games, only 15 cards intersected the viewport. Creating and positioning cards accounted for 99% of the instrumented reload. |
 | 14 Dec 2026 | [Startup optimization](docs/performance-startup.md) reduced warm readiness at 1,000 games from 4.22 to 1.79 seconds without artwork and from 5.31 to 2.53 seconds with cached covers. All 148 tests passed at both scales. Recheck first-scroll latency in the grid prototype. |
 | 18 Dec 2026 | [Grid prototype](docs/performance-grid.md) used at most 30 cards across nine paired runs. Large libraries loaded faster, but cached-cover scroll latency increased. Benchmark only. |
+| 19 Dec 2026 | Prefix overhaul, Stage 1. Added 14 regression tests. Prefix deletion checks Wine files, resolved paths, running processes and the IDs of confirmed sharers. Real Wine and umu verification remains open. |
+| 19 Dec 2026 | Prefix overhaul, Stage 2. Launch, Ludusavi, Ren’Py and restore use the same prefix lookup. Exit backups retain the session prefix. Added 11 regression tests for path selection, offline drives and exit behavior. |
+| 19 Dec 2026 | Prefix overhaul, Stage 3. Reserve unique installer folders, bound Unicode filenames by byte length and recover interrupted saves without overwriting existing prefixes. Added 16 regression tests. Real installer checks remain open. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 

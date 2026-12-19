@@ -10,10 +10,8 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import _util, UTIL_NOUN
-from .logs import _NAGOLog
 from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOMessageBox
-from .prefix import _trash_or_delete_path
 from .combos import NAGOComboBox
 from .game_editor import saving
 from .game_editor.environment import build_launch_fields
@@ -64,6 +62,7 @@ class GameDialog(
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._pending_cover_path = ""
+        self._tmp_prefix_identity = None
         self._tmp_prefix_path: "Path | None" = None   # prefix created before game is saved
         self._browse_exe_stash: str = ""   # exe path stashed when switching to Install mode
         self._run_in_prefix_worker = None   # set while an installer/exe is running in the prefix
@@ -356,7 +355,21 @@ class GameDialog(
         if (x, y) != (geo.left(), geo.top()):
             self.move(x, y)
 
+    def _prefix_job_running(self):
+        for attr in ("_run_in_prefix_worker", "_winecfg_worker", "_winetricks_worker"):
+            worker = getattr(self, attr, None)
+            try:
+                if worker is not None and worker.isRunning():
+                    return True
+            except RuntimeError:
+                continue  # Qt already disposed of this worker.
+        return False
+
     def _save(self):
+        if self._tmp_prefix_path and self._prefix_job_running():
+            NAGOMessageBox.warning(self, "Prefix In Use",
+                                   "Finish the installer or close the Wine tool before saving.")
+            return
         entry = saving.validate(self)
         if entry is None:
             return
@@ -370,25 +383,9 @@ class GameDialog(
     def reject(self):
         """Clean up any pending cover — DB was never touched so nothing to restore.
         If a temporary prefix was created during Add Game, ask the user whether to keep it."""
-        # An installer/exe running in the prefix blocks Cancel/Esc outright:
-        # closing here would orphan the wine process with no Stop button left
-        # anywhere, and the tmp-prefix prompt below could rmtree a prefix the
-        # installer is actively writing into. Blocking (vs auto-terminate) is
-        # deliberate — terminate_now() is async, and waiting on it inside
-        # reject() would need re-entry handling for zero user benefit over
-        # one click on the existing Stop button.
-        try:
-            _installing = (self._run_in_prefix_worker is not None and
-                           self._run_in_prefix_worker.isRunning())
-        except RuntimeError:
-            _installing = False
-        if _installing:
-            NAGOMessageBox.warning(
-                self, "Installer Still Running",
-                f"An installer is still running in this {self._noun}'s prefix.\n\n"
-                "Stop it first (the Stop button on the exe row), then close "
-                "the dialog."
-            )
+        if self._prefix_job_running():
+            NAGOMessageBox.warning(self, "Prefix In Use",
+                                   "Finish the installer or close the Wine tool before closing this window.")
             return
         # Stop any in-flight cover-download worker first so it can't fire into the
         # dialog as it tears down.
@@ -413,11 +410,7 @@ class GameDialog(
             )
             box.exec()
             if box.result_label() == "Delete":
-                try:
-                    _how = _trash_or_delete_path(self._tmp_prefix_path)
-                    _NAGOLog.session(f"[add-game] cancelled Add: temp prefix removed ({_how}): {self._tmp_prefix_path}")
-                except Exception as e:
-                    _NAGOLog.session(f"[warn] GameDialog.reject: failed to delete tmp prefix {self._tmp_prefix_path}: {e}")
+                saving.trash_temp_prefix(self, self._tmp_prefix_path)
         self._tmp_prefix_path = None
 
         super().reject()

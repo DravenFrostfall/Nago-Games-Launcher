@@ -22,6 +22,7 @@ from .common import (
 from .logs import _NAGOLog, log_command, log_env
 from .gog import COMET_BIN, gog_tokens, spawn_comet, UMU_DEFAULT_SENTINEL
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
+from .prefix_install import prefix_directories
 from .display import (
     _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
     _hdr_connector_states, _hdr_tool_choice, invalidate_display_probe,
@@ -779,10 +780,8 @@ class PrefixStats(QObject):
         out: set[str] = set()
         root = get_prefixes_root()
         try:
-            with os.scandir(root) as it:
-                for e in it:
-                    if e.is_dir(follow_symlinks=False):
-                        out.add(os.path.realpath(e.path))
+            for folder in prefix_directories(root):
+                out.add(os.path.realpath(folder))
         except OSError:
             pass
         # Custom per-game prefixes outside the root count too.

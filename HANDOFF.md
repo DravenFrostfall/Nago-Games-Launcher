@@ -1,11 +1,25 @@
 # NAGO handoff
 
-_Last updated 18 Dec 2026 by Codex on `develop`._
+_Last updated 19 Dec 2026 by Codex on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
 
 ## Current state
+
+**Prefix overhaul — Stages 1–3 checkpoint on develop.** Stage 1 hardens
+Trash checks. A numeric suffix alone never authorizes deletion. Keep
+unverified installer folders and report their paths. Check both path
+spellings and normalized Wine processes, but keep kill targets literal.
+Stage 2 uses resolve_prefix(persist=False) for save discovery and restore.
+Keep the launch path for exit backups even after edits. Use wine_save_root
+for drive_c and never substitute a new folder for an offline pin.
+Stage 3 reserves .pending/<slug>@tmp-<random> for installers. Keep the
+original pin on conflicts. Recover interrupted moves via prefix_moves only
+when device and inode match. Never auto-delete pending folders. Verify
+Save, Cancel and relaunch with real Wine and umu on a disposable prefix.
+Next, sharing, History, external roots and ambiguous recovery (4),
+dropdown performance (5) and cleanup (6).
 
 General → System tray → Show icons in tray menu defaults on. Saving updates
 recent games, Show NAGO and Quit together. Text-only entries omit the icon

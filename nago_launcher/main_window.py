@@ -1,5 +1,6 @@
 """MainWindow, the top-level window."""
 
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ from .common import (
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .db import (
-    db_get_game, db_insert_game,
+    db_get_game,
     db_add_category, db_con, db_delete_category, db_get_categories,
     db_get_game_categories, db_rename_category, db_set_game_categories, init_db,
     steam_playtime_for_appid,
@@ -50,6 +51,7 @@ from .removal import (
 from .art_workers import _prune_thumb_cache
 from .cards import _CatDropContainer, _RunDot, _RunDotPlacer, DraggableCategoryButton
 from .install_detect import _remap_prefix_path
+from .prefix_install import insert_entry, prefix_directories
 from .game_dialog import GameDialog
 from .settings_page import SettingsPage
 from .library_page import DragBar, LibraryPage
@@ -1850,8 +1852,16 @@ class MainWindow(QMainWindow):
             _prefix_override_applied = bool(_prefix_override_path)
             con = db_con()
             try:
-                new_id = db_insert_game(con, d, _prefix_override_path)
-                con.commit()
+                try:
+                    new_id, _installed_pfx, warning = insert_entry(con, d, _prefix_override_path)
+                except (sqlite3.Error, OSError) as exc:
+                    _NAGOLog.session(f"[error] add failed: {exc}")
+                    folder = d.get("tmp_prefix_path") or ""
+                    NAGOMessageBox.critical(self, "Could Not Finish Adding",
+                                            f"Your installation files were kept.\n{folder}\n\n{exc}")
+                    return
+                if warning:
+                    NAGOMessageBox.warning(self, "Prefix Kept", warning)
                 # Remember whether this entry belongs to the Tools grid so the
                 # post-add view switch lands on the page that shows it.
                 self._added_is_tool = bool(d.get("is_tool", 0))
@@ -1938,73 +1948,6 @@ class MainWindow(QMainWindow):
                     cover_worker.finished.connect(cover_worker.deleteLater)
                     self._single_cover_workers.add(cover_worker)
 
-                # If a tmp prefix was created via Run in Prefix before saving,
-                # rename it to the canonical slug_id path and persist it.
-                # _installed_pfx tracks the resulting path so the prefix restore
-                # block below knows a fresh install prefix already exists.
-                _installed_pfx = ""
-                tmp_pfx = d.get("tmp_prefix_path", "")
-                if tmp_pfx and Path(tmp_pfx).exists() and not _prefix_override_applied:
-                    real_pfx = derive_prefix_path(d["name"], new_id)
-                    try:
-                        Path(tmp_pfx).rename(real_pfx)
-                        con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                    (str(real_pfx), new_id))
-                        # exe_path may point INSIDE the prefix just renamed — a
-                        # Proton install writes the program into drive_c, and
-                        # Stage 3a auto-fills exactly such a path. Remap it or
-                        # the entry launches nothing. Only on a successful
-                        # rename; the except branch keeps tmp_pfx, still valid.
-                        _new_exe = _remap_prefix_path(d.get("exe_path", ""),
-                                                      tmp_pfx, str(real_pfx))
-                        if _new_exe:
-                            con.execute("UPDATE games SET exe_path=? WHERE id=?",
-                                        (_new_exe, new_id))
-                            # Keep the in-memory row in sync — it feeds the
-                            # playtime-archive lookup further down.
-                            d["exe_path"] = _new_exe
-                            _NAGOLog.session(
-                                f"[add-game] exe_path remapped into renamed prefix: {_new_exe}")
-                        # install_dir was derived FROM that in-prefix exe
-                        # (_auto_populate_install_dir), so it points into the
-                        # tmp prefix too — remap it the same way or the DB
-                        # keeps a dead folder path that Edit (Proton) never
-                        # surfaces, so the user could never see or fix it.
-                        _new_inst = _remap_prefix_path(d.get("install_dir", ""),
-                                                       tmp_pfx, str(real_pfx))
-                        if _new_inst:
-                            con.execute("UPDATE games SET install_dir=? WHERE id=?",
-                                        (_new_inst, new_id))
-                            d["install_dir"] = _new_inst
-                            _NAGOLog.session(
-                                f"[add-game] install_dir remapped into renamed prefix: {_new_inst}")
-                        con.commit()
-                        _installed_pfx = str(real_pfx)
-                        _NAGOLog.session(f"[add-game] tmp prefix renamed: {tmp_pfx} → {real_pfx}")
-                    except Exception as e:
-                        # Rename failed (e.g. cross-device) — keep tmp path as-is
-                        con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                    (tmp_pfx, new_id))
-                        con.commit()
-                        _installed_pfx = tmp_pfx
-                        _NAGOLog.session(f"[warn] _add_game: prefix rename failed, keeping tmp path {tmp_pfx}: {e}")
-
-                # No tmp prefix (normal Add) — pin the canonical prefix path now
-                # so every later read is direct (no scan) and rename-proof; the
-                # folder itself is bootstrapped by umu on first launch. Skipped
-                # for native/steam (no Wine prefix) and when a tmp prefix already
-                # set the path above. The archive-restore/orphan passes below may
-                # still override this with a recovered prefix, which is correct.
-                if not _installed_pfx and not _prefix_override_applied and d["game_type"] in ("proton", "gog"):
-                    _canon_pfx = str(derive_prefix_path(d["name"], new_id))
-                    try:
-                        con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                    (_canon_pfx, new_id))
-                        con.commit()
-                        _NAGOLog.session(f"[add-game] pinned prefix path: {_canon_pfx}")
-                    except Exception as _pe:
-                        _NAGOLog.session(f"[warn] _add_game: failed to pin prefix_path for game {new_id}: {_pe}")
-
                 # Import Steam playtime immediately for Steam-type games
                 if d["game_type"] == "steam" and d.get("exe_path"):
                     minutes = steam_playtime_for_appid(
@@ -2060,7 +2003,7 @@ class MainWindow(QMainWindow):
                 #          EXCEPTION: if an installer prefix also exists, show conflict
                 #          dialog instead of silently restoring (see below).
                 # Stage 2: fuzzy ratio >= 0.85 → prompt user
-                if _gt in ("proton", "gog"):
+                if _gt in ("proton", "gog") and not warning:
                     import difflib, re as _re
 
                     def _norm(s: str) -> str:
@@ -2193,9 +2136,8 @@ class MainWindow(QMainWindow):
                                         for p in [_installed_pfx, _arc_match_path] if p}
                     try:
                         _disk_orphans = sorted(
-                            [_p for _p in _pfx_root.iterdir()
-                             if _p.is_dir()
-                             and _prefix_folder_slug(_p.name).lower() == _slug_new_fs
+                            [_p for _p in prefix_directories(_pfx_root)
+                             if _prefix_folder_slug(_p.name).lower() == _slug_new_fs
                              and _norm_prefix_path(_p) not in _already_handled
                              and not _prefix_is_claimed(_p, _live_ids, _live_paths)],
                             key=lambda _p: _p.stat().st_mtime,
@@ -2203,7 +2145,7 @@ class MainWindow(QMainWindow):
                         )
                     except OSError:
                         _disk_orphans = []
-                    if _disk_orphans and not _prefix_override_applied:
+                    if _disk_orphans and not _prefix_override_applied and not _arc_match_path:
                         _disk_old = str(_disk_orphans[0])
                         if _installed_pfx and Path(_installed_pfx).exists():
                             # Two prefixes on disk — user must pick one. Only the one
@@ -2211,10 +2153,7 @@ class MainWindow(QMainWindow):
                             _prefix_restore_msg = self._settle_prefix_conflict(
                                 con, new_id, _gname, _installed_pfx, _disk_old,
                                 _exe_filename, _store_key_new, "pfx-scan")
-                        elif not _arc_match_path:
-                            # No new install prefix. Skipped when the archive pass
-                            # already matched a prefix — this orphan is then a
-                            # secondary stale dir that isn't needed.
+                        else:
                             _box = NAGOMessageBox(
                                 "question",
                                 "Reuse Existing Prefix?",

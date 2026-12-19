@@ -17,7 +17,7 @@ class ExitBackups:
     # Longest a post-exit command waits for the auto-backup.
     _POST_EXIT_WAIT_MS = 5 * 60 * 1000
 
-    def _auto_backup_game(self, gid: int, on_finished=None) -> None:
+    def _auto_backup_game(self, gid: int, on_finished=None, *, launched=None) -> None:
         """
         Run find→backup silently after game exit.
         Shows a pill on the GameCard: "Backing up…" → "Saved ✓" or "Backup failed".
@@ -55,6 +55,11 @@ class ExitBackups:
         if not game:
             _finished()
             return
+
+        # Edits during play apply to the next launch. Back up the prefix
+        # that just ran, using the latest backup preferences from the DB.
+        if launched and launched.get("game_type") in ("proton", "gog") and launched.get("prefix_path"):
+            game = dict(game, game_type=launched["game_type"], prefix_path=launched["prefix_path"])
 
         def _set_pill(state: str) -> None:
             if state != "running":

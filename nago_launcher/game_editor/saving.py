@@ -1,6 +1,7 @@
 """Validate editor fields, collect the library record and resolve temporary prefixes."""
 
 from dataclasses import dataclass
+import html
 import json
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from .. import editor_data
 from ..icons import WINDOWS_EXE_EXTS
 from ..widgets_base import NAGOMessageBox
 from ..prefix import _norm_prefix_path, _path_within, _trash_or_delete_path, clean_game_name
+from ..prefix_install import verify_pending
 from ..saves import _find_install_dir
 from ..proton import _resolve_game_folder
 from ..stores import scan_install_dir_for_store
@@ -280,9 +282,26 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         # non-GOG games are unaffected.
         "gog_id":              (scan_install_dir_for_store(exe_value).get("store_id", "")
                                 if exe_value else ""),
+        "tmp_prefix_identity": dialog._tmp_prefix_identity,
         "tmp_prefix_path":     str(dialog._tmp_prefix_path) if dialog._tmp_prefix_path else "",
         "install_dir":         _install_dir,
     }
+
+
+def trash_temp_prefix(dialog, folder):
+    """Report a kept installer folder even when the Add dialog is closing."""
+    try:
+        if getattr(dialog, "_tmp_prefix_identity", None):
+            verify_pending(folder, dialog._tmp_prefix_identity)
+        if _trash_or_delete_path(folder) != "failed":
+            return
+    except OSError as exc:
+        _NAGOLog.session(f"[warn] Temporary prefix cleanup failed: {exc}")
+    _NAGOLog.session(f"[add-game] temporary prefix kept: {folder}")
+    NAGOMessageBox.warning(dialog, "Prefix kept",
+                           "NAGO couldn't move this folder to the Trash. "
+                           "It remains on disk at<br><br>"
+                           f"<code>{html.escape(str(folder))}</code>")
 
 
 def confirm_prefix(dialog, exe_value: str) -> bool:
@@ -293,6 +312,12 @@ def confirm_prefix(dialog, exe_value: str) -> bool:
     # one with the tool's exe still inside it.
     _choice = dialog.result_data.get("_prefix_dropdown_choice")
     _tmp = dialog._tmp_prefix_path
+    if _tmp and dialog._tmp_prefix_identity:
+        try:
+            verify_pending(_tmp, dialog._tmp_prefix_identity)
+        except OSError as exc:
+            NAGOMessageBox.warning(dialog, "Prefix Not Available", str(exc))
+            return False
     if (not dialog.game and _choice and _tmp is not None and Path(_tmp).exists()
             and _norm_prefix_path(_tmp) != _norm_prefix_path(_choice)):
         _exe_in_tmp = _path_within(exe_value, str(_tmp))
@@ -320,8 +345,7 @@ def confirm_prefix(dialog, exe_value: str) -> bool:
         if _box.result_label() == "Use New Prefix":
             dialog.result_data["_prefix_dropdown_choice"] = None
         else:
-            _how = _trash_or_delete_path(_tmp)
-            _NAGOLog.session(f"[add-game] unused temp prefix removed ({_how}): {_tmp}")
+            trash_temp_prefix(dialog, _tmp)
             dialog._tmp_prefix_path = None
             dialog.result_data["tmp_prefix_path"] = ""
     return True
