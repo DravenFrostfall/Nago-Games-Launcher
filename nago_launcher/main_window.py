@@ -39,7 +39,7 @@ from .icons import (
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
 from .prefix import (
-    _path_within, _since_launch_ms, _trash_or_delete_path, slugify,
+    _since_launch_ms, _trash_or_delete_path, slugify,
 )
 from .prefix_recovery import claim_recovered, history_prefix, recovery_options
 from .keepawake import _ControllerKeepAwake
@@ -1772,13 +1772,14 @@ class MainWindow(QMainWindow):
 
         # When the installer put the exe inside the new prefix, "Use Old" only
         # works if the old prefix has the same file at the same place.
-        exe_in_new = _path_within(exe, new_pfx)
-        exe_in_old = ""
-        if exe_in_new:
-            _cand = remap_prefix_path(exe, new_pfx, old_pfx)
-            if _cand and Path(_cand).is_file():
-                exe_in_old = _cand
-        can_use_old = (not exe_in_new) or bool(exe_in_old)
+        exe_in_old = remap_prefix_path(exe, new_pfx, old_pfx)
+        inst_in_old = remap_prefix_path(inst, new_pfx, old_pfx)
+
+        def can_switch():
+            return ((not exe_in_old or Path(exe_in_old).is_file())
+                    and (not inst_in_old or Path(inst_in_old).is_dir()))
+
+        can_use_old = can_switch()
 
         identities = {p: _identity(p) for p in (new_pfx, old_pfx)}
 
@@ -1801,8 +1802,8 @@ class MainWindow(QMainWindow):
         else:
             box = NAGOMessageBox(
                 "warning", "Two Prefixes Found",
-                _head + "The executable is inside the new prefix and isn't in the old "
-                        "one, so the new prefix has to be used. Move the old one to "
+                _head + "The old prefix is missing the executable or installation folder. "
+                        "Keep using the new prefix. Move the old one to "
                         "the trash, or leave it on disk?",
                 parent=self, buttons=("Leave Old on Disk", "Trash Old"),
                 default_button="Leave Old on Disk")
@@ -1816,13 +1817,17 @@ class MainWindow(QMainWindow):
         if choice == "Use Old":
             if not claim_recovered(con, new_id, old_pfx, identities[old_pfx], new_pfx):
                 return "Prefix changed. Both folders kept."
+            # A nested file can disappear without changing the root's identity.
+            current = con.execute("SELECT exe_path, install_dir FROM games WHERE id=?",
+                                  (new_id,)).fetchone()
+            if current != row or not can_switch():
+                con.rollback()
+                return "Installation changed. Both folders kept."
             if exe_in_old:
                 con.execute("UPDATE games SET exe_path=? WHERE id=?", (exe_in_old, new_id))
                 _NAGOLog.session(f"[add-game] {tag}: exe_path remapped into old prefix: {exe_in_old}")
-            if _path_within(inst, new_pfx):
-                _inst_old = remap_prefix_path(inst, new_pfx, old_pfx)
-                if _inst_old and Path(_inst_old).is_dir():
-                    con.execute("UPDATE games SET install_dir=? WHERE id=?", (_inst_old, new_id))
+            if inst_in_old:
+                con.execute("UPDATE games SET install_dir=? WHERE id=?", (inst_in_old, new_id))
             con.commit()
             if not box.checkbox_checked() or trash_unused(new_pfx) == "failed":
                 return "Using the old prefix. New folder kept on disk."
@@ -1885,6 +1890,9 @@ class MainWindow(QMainWindow):
                     NAGOMessageBox.critical(self, "Could Not Finish Adding",
                                             f"Your installation files were kept.\n{folder}\n\n{exc}")
                     return
+                if _prefix_override_applied and d.get("_trash_pending_after_save"):
+                    from .game_editor.saving import trash_temp_prefix
+                    trash_temp_prefix(dlg, dlg._tmp_prefix_path)
                 if warning:
                     NAGOMessageBox.warning(self, "Prefix Kept", warning)
                 # Remember whether this entry belongs to the Tools grid so the

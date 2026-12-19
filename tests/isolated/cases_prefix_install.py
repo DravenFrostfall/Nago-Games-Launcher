@@ -175,3 +175,49 @@ class PrefixInstallTests(ProfileCase):
         original.rename(self.target)
         db.init_db()
         self.assert_entry(self.target)
+
+    def test_installer_reports_physical_path_under_linked_root(self):
+        alias = self.root / "linked"
+        alias.symlink_to(self.folder)
+        config.merge_save_config({"prefixes_path": str(alias)})
+        self.prepare()
+        self.data.update(exe_path=str(self.exe.resolve()), install_dir=str(self.exe.parent.resolve()))
+        install.insert_entry(self.con, self.data, "")
+        self.assert_entry(alias / self.target.name)
+
+    def test_restart_after_move_with_reused_source(self):
+        self.interrupt(True)
+        self.source.mkdir()
+        marker = self.source / "unrelated"
+        marker.touch()
+        db.init_db()
+        self.assert_entry(self.target)
+        self.assertTrue(marker.exists())
+
+    def test_unverified_replacement_is_blocked_until_recovery(self):
+        from nago_launcher import saves, removal
+        self.interrupt(False)
+        original = self.source.rename(self.root / "saved")
+        self.source.mkdir()
+        (self.source / "drive_c").mkdir()
+        (self.source / "system.reg").touch()
+        db.init_db()
+        row = db.db_get_game(1)
+        self.assertTrue(prefix.prepare_prefix_for_run(row)[1])
+        self.assertTrue(prefix.prepare_prefix_for_run({}, override=str(self.source))[1])
+        self.assertIsNone(saves.save_prefix(row))
+        self.assertIsNone(removal.prefix_delete_plan(row)["pfx"])
+        original.rename(self.target)
+        db.init_db()
+        self.assert_entry(self.target)
+
+    def test_move_destination_reserved_until_recovery(self):
+        from nago_launcher import prefix_recovery, removal
+        self.interrupt(True)
+        (self.target / "system.reg").touch()
+        claims = prefix_recovery.prefix_claims(self.con, 2)
+        self.assertFalse(prefix_recovery.available(self.target, claims))
+        with patch.object(removal, "_unsafe_delete_target", return_value=""):
+            self.assertIn("unfinished", removal._prefix_refusal(self.target, None, {}))
+        db.init_db()
+        self.assert_entry(self.target)

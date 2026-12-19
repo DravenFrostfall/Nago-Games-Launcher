@@ -12,8 +12,14 @@ Use prefix_paths.py for filesystem checks. Keep the runner's WINEPREFIX
 separate from wine_data_root(), which finds drive_c inside real pfx folders.
 Use resolve_prefix(persist=False) for read-only lookups. Each dropdown or
 deletion check gets its own PrefixIndex. Recheck after confirmation.
-prefix_install.py journals .pending moves and verifies the device and inode.
-prefix_recovery.py preserves History pins and borrower relationships.
+prefix_install.py verifies journaled moves by device and inode. Reserve both
+paths until recovery. A reused temporary name must never redirect a launch.
+Remap installer paths through linked roots. Delay Use Selected cleanup until
+the insert commits. Recheck executable and install folder before Use Old.
+Keep independent nested prefixes separate from borrowers during deletion.
+Treat partial du results as unavailable. Preserve History pins and ownership.
+Known display issue: a hard-linked file shared across prefixes counts once
+in a batch but can count again after an individual size refresh.
 Keep both folders on conflict unless the user opts into Trash. Never guess
 between ID matches. PrefixStats and exit backups use the session path.
 

@@ -27,6 +27,24 @@ class PrefixDeletionTests(ProfileCase):
         (folder / "drive_c").mkdir(parents=True)
         (folder / "system.reg").write_text("WINE REGISTRY Version 2\n")
 
+    def test_nested_prefix_is_not_a_borrower(self):
+        nested = self.folder / "tools" / "Other@1"
+        self.make_prefix(nested)
+        con = self.connect()
+        con.execute("INSERT INTO games(name,game_type,exe_path,prefix_path,prefix_owned) "
+                    "VALUES ('Other','proton','other.exe',?,1)", (str(nested),))
+        con.commit()
+        plan = removal.prefix_delete_plan(dict(id=42, game_type="proton", prefix_owned=1,
+                                               prefix_path=str(self.folder)))
+        self.assertIsNone(plan["pfx"])
+        self.assertIn("Other", plan["why"])
+
+    def test_running_nested_prefix_blocks_trash_without_a_library_entry(self):
+        active = str(self.folder / "tools" / "other")
+        with patch.object(prefix, "iter_wine_prefixes", return_value=[(None, active)]):
+            prefix._trash_or_delete_path(self.folder)
+        self.trash.assert_not_called()
+
     def test_numeric_suffix_does_not_authorize_trashing_unrelated_files(self):
         for name in ("Album_42", "Album@42"):
             folder = self.prefixes / name

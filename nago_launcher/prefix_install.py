@@ -95,7 +95,7 @@ def recover_prefix_moves(con):
             if row != (old,) or _identity(source) == (dev, ino):
                 # Superseded, or the move never happened. The original pin is valid.
                 con.execute("DELETE FROM prefix_moves WHERE game_id=?", (gid,))
-            elif not os.path.lexists(source) and _identity(target) == (dev, ino):
+            elif _identity(target) == (dev, ino):
                 _update_paths(con, gid, source, target)
                 _NAGOLog.session(f"[prefix] recovered interrupted move for {gid}: {target}")
             else:
@@ -150,6 +150,9 @@ def insert_entry(con, data, override):
             if _identity(target) != identity:
                 raise OSError(f"Cannot verify the moved prefix at {target}") from exc
             _move(target, source)
+        # A concurrent recovery or folder replacement invalidates the fallback.
+        # Keep the journal until we can verify which folder belongs to the entry.
+        verify_pending(source, identity)
         with con:
             con.execute("DELETE FROM prefix_moves WHERE game_id=?", (gid,))
         _NAGOLog.session(f"[warn] kept installer prefix at {source}: {exc}")

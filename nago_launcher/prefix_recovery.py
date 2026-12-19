@@ -62,8 +62,9 @@ def prefix_claims(con, gid, *, avoid=None):
     if avoid:
         roots.add(_norm_prefix_path(avoid))
     rows = con.execute("""SELECT id, prefix_path, exe_path, install_dir FROM games WHERE id!=?
-                         UNION ALL SELECT NULL, prefix_path, exe_path, install_dir FROM history""",
-                       (gid,))
+                         UNION ALL SELECT NULL, prefix_path, exe_path, install_dir FROM history
+                         UNION ALL SELECT NULL, target, NULL, NULL FROM prefix_moves WHERE game_id!=?""",
+                       (gid, gid))
     for rid, pin, exe, folder in rows:
         if pin:
             roots.add(_norm_prefix_path(pin))

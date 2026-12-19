@@ -219,9 +219,10 @@ def _db_rows(exclude_id=None, *, include_history=True, prefix_only=False) -> lis
         with closing(db_con()) as con:
             if prefix_only:
                 columns = "name, game_type, exe_path, install_dir, prefix_path, prefix_owned"
-                cur = con.execute(f"SELECT id, {columns} FROM games WHERE id IS NOT ? "
-                                  f"UNION ALL SELECT 'history-' || id, {columns} FROM history",
-                                  (exclude_id,))
+                cur = con.execute(f"SELECT id, {columns}, NULL AS move_source FROM games WHERE id IS NOT ? "
+                                  f"UNION ALL SELECT 'history-' || id, {columns}, NULL FROM history "
+                                  "UNION ALL SELECT 'move-' || game_id, '', '', '', '', target, 0, source "
+                                  "FROM prefix_moves", (exclude_id,))
                 fields = [d[0] for d in cur.description]
                 return [dict(zip(fields, r)) for r in cur]
             cur = con.execute("SELECT * FROM games")
@@ -273,8 +274,15 @@ def _prefix_refusal(path, exclude_id=None, sharers: "dict | None" = None, *, row
         name = row.get("name") or "Another entry"
         return f"{name} (in History)" if str(row["id"]).startswith("history-") else name
     rp = str(resolved)
+    normalized = _norm_prefix_path(rp)
     index = index or PrefixIndex()
     for row in rows:
+        if row.get("move_source"):
+            for path in (row["move_source"], row["prefix_path"]):
+                real = _real(path)
+                if _is_within(real, rp) or _is_within(rp, real):
+                    return "An unfinished installer move needs this folder."
+            continue
         stored = (row.get("prefix_path") or "").strip()
         other = stored
         if not other and isinstance(row["id"], int) and row.get("game_type") in ("proton", "gog"):
@@ -283,11 +291,16 @@ def _prefix_refusal(path, exclude_id=None, sharers: "dict | None" = None, *, row
             except PrefixLookupError as exc:
                 return f"Could not verify the prefix for {who(row)}. {exc}"
         other = _norm_prefix_path(other) if other else ""
+        # Sharing a prefix is distinct from storing an independent prefix
+        # inside it. A borrower warning cannot authorize deleting both.
+        overlaps = other and (_is_within(other, rp) or _is_within(rp, other))
+        if overlaps and other != normalized:
+            return f"This folder overlaps a separate prefix used by {who(row)}."
         # '<slug>@<id>' only names a row's prefix when the row stores none:
         # a stored path replaces the derived one. The Two Prefixes "Use Old"
         # repoints the entry at the old prefix before trashing its @<id> one.
         if ((not stored and _prefix_folder_id(p.name) == str(row["id"])) or
-                (other and (_is_within(other, rp) or _is_within(rp, other)))):
+                overlaps):
             if sharers is None:
                 return f"{who(row)} uses this prefix too."
             sharers[row["id"]] = who(row)

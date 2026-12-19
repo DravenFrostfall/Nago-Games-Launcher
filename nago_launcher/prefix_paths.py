@@ -74,13 +74,16 @@ def has_wine_layout(path, *, require_local=False) -> bool:
 def remap_prefix_path(value, source, target) -> str:
     """Return a mapped absolute descendant or an empty string for other paths.
 
-    The old directory may already have moved. Compare path components without
-    following links, and never redirect a path containing parent traversal.
+    Installers can report the physical path under a linked prefixes root.
+    Resolve only the ancestor, since the source may have moved or been reused.
     """
     if not value or not source or not target:
         return ""
     old, path = Path(source), Path(value)
-    if (not old.is_absolute() or old == Path("/") or ".." in path.parts
-            or not path.is_relative_to(old)):
+    if not old.is_absolute() or old == Path("/") or ".." in path.parts:
         return ""
+    if not path.is_relative_to(old):
+        old = Path(os.path.realpath(old.parent)) / old.name
+        if not path.is_relative_to(old):
+            return ""
     return str(Path(target) / path.relative_to(old))

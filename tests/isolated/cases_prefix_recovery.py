@@ -180,3 +180,27 @@ class RecoveryTests(ProfileCase):
             self.con, 1, "Renamed", [("Renamed", str(p)) for p in (external, steam)], "")
         self.assertEqual(options, [str(external)])
         self.assertEqual(exact, {str(external)})
+
+    def test_use_old_rechecks_executable_before_trashing_new(self):
+        self.wine("Demo@1")
+        exe = self.pin / "drive_c/Demo.exe"
+        old_exe = self.old / "drive_c/Demo.exe"
+        exe.touch()
+        old_exe.touch()
+        self.con.execute("UPDATE games SET exe_path=? WHERE id=1", (str(exe),))
+        self.con.commit()
+
+        def during_prompt():
+            old_exe.rename(old_exe.with_suffix(".bak"))
+            return True
+
+        with (patch.object(main_window, "NAGOMessageBox") as prompt,
+              patch.object(main_window, "_trash_or_delete_path") as trash):
+            prompt.return_value.exec.side_effect = during_prompt
+            prompt.return_value.result_label.return_value = "Use Old"
+            prompt.return_value.checkbox_checked.return_value = True
+            main_window.MainWindow._settle_prefix_conflict(
+                Mock(), self.con, 1, "Demo", str(self.pin), str(self.old), "Demo.exe", "", "test")
+            trash.assert_not_called()
+        self.assertEqual(db.db_get_game(1)["prefix_path"], str(self.pin))
+        self.assertEqual(db.db_get_game(1)["exe_path"], str(exe))

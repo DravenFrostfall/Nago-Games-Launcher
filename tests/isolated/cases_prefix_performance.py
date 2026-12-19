@@ -200,3 +200,12 @@ class PrefixPerformanceTests(DesktopCase):
         stats = launch.PrefixStats()
         stats._on_listed(stats._collect_dirs())
         self.assertEqual(stats._dirs, {str(wine)})
+
+    def test_partial_disk_usage_is_not_a_verified_size(self):
+        stats = launch.PrefixStats()
+        stats._on_listed({"folder": "folder"})
+        partial = subprocess.CompletedProcess([], 1, b"1024\tfolder\0", b"permission denied")
+        with patch.object(subprocess, "run", return_value=partial):
+            stats._run_du(["folder"])
+        self.assertIsNone(stats.size_of("folder"))
+        self.assertIn("unavailable", stats.summary())

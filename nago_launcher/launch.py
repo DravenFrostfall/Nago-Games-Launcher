@@ -894,13 +894,16 @@ class PrefixStats(QObject):
         sizes = dict.fromkeys(batch)
         try:
             result = subprocess.run(cmd, capture_output=True, timeout=600)
+            # du still prints partial totals on errors, without identifying
+            # which totals are complete. Leave this batch available for retry.
+            result.check_returncode()
             for record in result.stdout.split(b"\0"):
                 count, _, raw = record.partition(b"\t")
                 path = os.fsdecode(raw)
                 if count.isdigit() and path in sizes:
                     sizes[path] = int(count)
-            if result.returncode:
-                _NAGOLog.session(f"[prefix-stats] du: {os.fsdecode(result.stderr)[:300]}")
+        except subprocess.CalledProcessError as exc:
+            _NAGOLog.session(f"[prefix-stats] du: {os.fsdecode(exc.stderr or b'')[:300]}")
         except (OSError, subprocess.SubprocessError) as exc:
             _NAGOLog.session(f"[prefix-stats] du failed: {exc}")
         try:

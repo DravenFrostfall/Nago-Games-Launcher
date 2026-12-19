@@ -346,7 +346,19 @@ def resolve_prefix(game: dict, *, persist: bool = True, index: PrefixIndex | Non
     """
     stored = (game.get("prefix_path") or "").strip()
     if stored:
-        return Path(stored)
+        path = Path(stored)
+        if path.parent.name == PENDING:
+            # A crash can leave an unrelated directory at the original name.
+            # Only startup recovery can clear the outstanding move safely.
+            try:
+                with closing(db_con()) as con:
+                    pending = con.execute("SELECT 1 FROM prefix_moves WHERE source=?",
+                                          (stored,)).fetchone()
+            except sqlite3.Error as exc:
+                raise PrefixLookupError(f"Cannot verify installer prefix: {exc}") from exc
+            if pending:
+                raise PrefixLookupError(f"Prefix move unresolved. Check the drive and restart NAGO.\n{path}")
+        return path
     gid  = game.get("id")
     name = game.get("name", "")
     lookup = index.find if index is not None else find_prefix_by_id
@@ -447,7 +459,7 @@ def prepare_prefix_for_run(game: dict, override: str = "", *, exclusive=False) -
     that the drive holding the user's saves is offline.
     """
     try:
-        pfx = Path(override) if override else resolve_prefix(game, persist=True)
+        pfx = resolve_prefix({"prefix_path": override} if override else game, persist=True)
     except PrefixLookupError as exc:
         return "", str(exc)
     error = prefix_location_error(pfx)
@@ -893,7 +905,8 @@ def prefix_in_use_reason(path) -> str:
     """Deletion must catch aliases even though process killing stays literal."""
     target = _norm_prefix_path(path)
     try:
-        if any(active == target for _, active in iter_wine_prefixes()):
+        if any(_path_within(active, target) or _path_within(target, active)
+               for _, active in iter_wine_prefixes()):
             return "Wine is still using this prefix. Close its programs and try again."
     except OSError:
         return "NAGO couldn't check running Wine processes. Please try again."

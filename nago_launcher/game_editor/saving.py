@@ -12,8 +12,9 @@ from ..logs import _NAGOLog
 from .. import editor_data
 from ..icons import WINDOWS_EXE_EXTS
 from ..widgets_base import NAGOMessageBox
-from ..prefix import _norm_prefix_path, _path_within, _trash_or_delete_path, clean_game_name
+from ..prefix import _norm_prefix_path, _trash_or_delete_path, clean_game_name
 from ..prefix_install import verify_pending
+from ..prefix_paths import remap_prefix_path
 from ..saves import _find_install_dir
 from ..proton import _resolve_game_folder
 from ..stores import scan_install_dir_for_store
@@ -308,7 +309,7 @@ def confirm_prefix(dialog, exe_value: str) -> bool:
             return False
     if (not dialog.game and _choice and _tmp is not None and Path(_tmp).exists()
             and _norm_prefix_path(_tmp) != _norm_prefix_path(_choice)):
-        _exe_in_tmp = _path_within(exe_value, str(_tmp))
+        _exe_in_tmp = remap_prefix_path(exe_value, _tmp, _tmp)
         if _exe_in_tmp:
             _box = NAGOMessageBox(
                 "warning", "Prefix Mismatch",
@@ -332,8 +333,9 @@ def confirm_prefix(dialog, exe_value: str) -> bool:
             return False
         if _box.result_label() == "Use New Prefix":
             dialog.result_data["_prefix_dropdown_choice"] = None
+        elif _box.result_label() == "Use Selected" and not _exe_in_tmp:
+            # MainWindow performs cleanup only after the new entry commits.
+            dialog.result_data["_trash_pending_after_save"] = True
         else:
-            trash_temp_prefix(dialog, _tmp)
-            dialog._tmp_prefix_path = None
-            dialog.result_data["tmp_prefix_path"] = ""
+            return False
     return True

@@ -466,6 +466,36 @@ class DialogTests(DialogCase):
         self.assertEqual(row["prefix_path"], str(shared))
         self.assertEqual(row["prefix_owned"], 0)
 
+    def test_selected_prefix_cleanup_waits_for_successful_save(self):
+        import sqlite3
+        from nago_launcher.prefix_install import create_pending_prefix, pending_identity
+        profile.merge_save_config({"prefixes_path": str(self.root)})
+        pending = create_pending_prefix("Utility")
+        shared = self.root / "shared"
+        shared.mkdir()
+        exe = self.root / "Utility.exe"
+        exe.touch()
+        dialog = GameDialog(self.config, as_tool=True)
+        dialog.type_combo.setCurrentIndex(dialog.type_combo.findData("proton"))
+        dialog._tmp_prefix_path = pending
+        dialog._tmp_prefix_identity = pending_identity(pending)
+        dialog.exe_input.setText(str(exe))
+        dialog.name_input.setPlainText("Utility")
+        dialog._prefix_combo.setCurrentIndex(dialog._add_or_select_custom_prefix(str(shared)))
+        with (patch.object(saving, "NAGOMessageBox") as prompt,
+              patch.object(saving, "trash_temp_prefix") as trash):
+            prompt.return_value.result_label.return_value = "Use Selected"
+            dialog._save()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            with (patch.object(main_window, "insert_entry", side_effect=sqlite3.IntegrityError),
+                  patch.object(main_window.NAGOMessageBox, "critical") as error):
+                self.add_dialog(dialog)
+                error.assert_called_once()
+            trash.assert_not_called()
+            self.add_dialog(dialog)
+            self.assertEqual(self.row()["prefix_path"], str(shared))
+            trash.assert_called_once_with(dialog, pending)
+
     def test_only_steam_builds_launch_options_and_switching_preserves_them(self):
         add = GameDialog(self.config)
         edit = GameDialog(self.config, self.row())
