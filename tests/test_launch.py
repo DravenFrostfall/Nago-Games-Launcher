@@ -409,3 +409,96 @@ class LaunchTests(unittest.TestCase):
             write.reset_mock()
             LaunchController._clash_store(page, args[0] - 1, *args[1:])
             write.assert_not_called()
+
+
+class LaunchTimelineTests(unittest.TestCase):
+    """The per-launch timeline of Windows programs (lifecycle/timeline.py)."""
+
+    def test_store_launcher_chain_marks_the_longest_wait(self):
+        from nago_launcher.lifecycle.timeline import LaunchTimeline
+        tl = LaunchTimeline(100.0, 100.1, "RDR2.exe")
+        tl.snapshot([(5, "c:\\program files\\rockstar games\\launcher\\launcherpatcher.exe")])
+        new = tl.observe(102.0, [(5, "c:\\x\\launcherpatcher.exe"), (10, "c:\\games\\rdr2\\rdr2.exe")])
+        self.assertEqual(new, [10])
+        tl.observe(120.0, [(10, "c:\\games\\rdr2\\rdr2.exe"),
+                           (11, "c:\\program files\\rockstar games\\launcher\\launcher.exe"),
+                           (12, "c:\\program files\\rockstar games\\launcher\\launcher.exe")])
+        tl.observe(126.0, [(13, "c:\\games\\rdr2\\rdr2.exe")])
+        tl.graphics(131.0, "rdr2.exe", "dx12")
+        tl.graphics(140.0, "rdr2.exe", "vk")      # only the first sighting counts
+        lines = tl.lines("Red Dead Redemption 2")
+        self.assertEqual(lines[0], "timeline       Red Dead Redemption 2, seconds after Play:")
+        body = "\n".join(lines)
+        self.assertEqual(body.count("launcher.exe"), 1)          # browser subprocesses fold
+        self.assertIn("rdr2.exe (started again)", body)
+        self.assertIn("graphics up: rdr2.exe · DirectX 12", body)
+        self.assertNotIn("Vulkan", body)
+        longest = [l for l in lines if "longest wait" in l]
+        self.assertEqual(len(longest), 1)
+        self.assertIn("launcher.exe   ← longest wait, 18.0 s", longest[0])
+        self.assertIn("   +20.0 s   launcher.exe", longest[0])
+        self.assertEqual(lines[-1], "  already running in the prefix: launcherpatcher.exe")
+
+    def test_no_mark_when_every_step_is_quick(self):
+        from nago_launcher.lifecycle.timeline import LaunchTimeline
+        tl = LaunchTimeline(0.0, 0.1, "game.exe")
+        tl.observe(1.5, [(1, "c:\\g\\game.exe")])
+        tl.graphics(3.0, "game.exe", "dx11")
+        self.assertFalse(any("longest" in l for l in tl.lines("G")))
+
+    def test_watch_logs_once_renderer_is_up(self):
+        from nago_launcher.lifecycle import timeline
+        page = Mock()
+        done = threading.Event()
+        page._timeline_result.emit.side_effect = lambda *_: done.set()
+        plan = Mock(pfx="/pfx", game={"name": "Demo", "exe_path": "/g/Game.exe"})
+        plan.proc = Mock()
+        plan.proc.poll.return_value = None
+        calls = {"n": 0}
+
+        def procs(_want):
+            calls["n"] += 1
+            return {"/pfx": [] if calls["n"] == 1 else [(os.getpid(), "c:\\g\\game.exe")]}
+
+        sample = Mock(api="dx11", launcher=False, name=b"game.exe")
+        sample.name = b"game.exe"
+        with (patch.object(timeline, "_wine_procs_by_prefix", side_effect=procs),
+              patch.object(timeline, "_norm_prefix_path", side_effect=lambda p: p),
+              patch.object(timeline, "_dx_scan_maps", return_value=sample),
+              patch.object(timeline, "TIMELINE_SETTLE_S", 0.0)):
+            now = time.monotonic()
+            timeline.LaunchTimelineWatch._observe_timeline(page, plan, plan.proc, now, now)
+            self.assertTrue(done.wait(5))
+        token, lines = page._timeline_result.emit.call_args.args
+        body = "\n".join(lines)
+        self.assertIn("game.exe", body)
+        self.assertIn("graphics up: game.exe · DirectX 11", body)
+        self.assertNotIn("already running", body)
+
+    def test_watch_reports_runner_exit(self):
+        from nago_launcher.lifecycle import timeline
+        page = Mock()
+        done = threading.Event()
+        page._timeline_result.emit.side_effect = lambda *_: done.set()
+        plan = Mock(pfx="/pfx", game={"name": "Demo", "exe_path": "/g/Game.exe"})
+        proc = Mock()
+        proc.poll.return_value = 1
+        with (patch.object(timeline, "_wine_procs_by_prefix", return_value={"/pfx": []}),
+              patch.object(timeline, "_norm_prefix_path", side_effect=lambda p: p)):
+            now = time.monotonic()
+            timeline.LaunchTimelineWatch._observe_timeline(page, plan, proc, now, now)
+            self.assertTrue(done.wait(5))
+        self.assertIn("runner exited", page._timeline_result.emit.call_args.args[1][-1])
+
+    def test_store_writes_launch_log_only_for_current_launch(self):
+        from nago_launcher.lifecycle import timeline
+        page = Mock()
+        with (patch.object(timeline._NAGOLog, "launch") as launch_w,
+              patch.object(timeline._NAGOLog, "session") as session_w):
+            gen = timeline._NAGOLog.launch_generation
+            timeline.LaunchTimelineWatch._store_timeline(page, gen, ["a", "b"])
+            self.assertEqual(launch_w.call_count, 2)
+            launch_w.reset_mock()
+            timeline.LaunchTimelineWatch._store_timeline(page, gen - 1, ["a"])
+            launch_w.assert_not_called()
+            self.assertEqual(session_w.call_count, 3)

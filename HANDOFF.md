@@ -68,6 +68,9 @@ Disabling upscaling preserves both settings.
 - RDR2 FSR 4 works since 88c0075. Test Insert with OptiScaler v10 Nightly
   and frame generation off (#1372/#1373 upstream). On 0.9.5 the menu hooks
   vulkan-1.dll, which VKD3D-Proton bypasses via winevulkan.dll.
+- Launch RDR2 (and a Ubisoft/EA game if any) and read the timeline in the
+  game log: which step is the long wait, and is "graphics up" the real game?
+  One isolated run at 1.5x failed once and passed twice after; test unknown.
 - Verify Proton caps, independent Overlay toggling and MangoHud pacing with
   rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
   for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
@@ -121,6 +124,12 @@ Disabling upscaling preserves both settings.
   drains it. Used by Remove (only when installation, prefix or save backups
   are on), Delete Prefix, Delete Permanently and save backup deletes. Space
   holds too; autoDefault is off so Enter can't skip the hold.
+- **Launch timeline.** Proton/GOG launches log which Windows programs start
+  after Play and when (lifecycle/timeline.py), up to the game's renderer
+  (+10 s for late helpers, 240 s cap). Watched by WINEPREFIX, not the
+  process tree: a launcher already running hands off from its own session.
+  Programs there before Play are listed as "already running". Next idea,
+  waiting on the owner's real logs: warm-start store launchers.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like
   winedmo → Force GStreamer on Proton-CachyOS.

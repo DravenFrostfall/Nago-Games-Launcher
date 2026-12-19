@@ -27,9 +27,11 @@ from .backups import ExitBackups
 from .graphics import GraphicsDetection
 from .monitor import SessionMonitor
 from .termination import Termination
+from .timeline import LaunchTimelineWatch
 
 
-class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBackups, QObject):
+class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBackups,
+                       LaunchTimelineWatch, QObject):
     """Own session state for one grid. The parent widget only hosts modal prompts."""
 
     status_message = pyqtSignal(str)
@@ -38,6 +40,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
     _clash_result = pyqtSignal(int, str, object)
     _umu_started = pyqtSignal(object)
     _timing_result = pyqtSignal(int, str)
+    _timeline_result = pyqtSignal(int, object)   # token, launch-log lines
     game_launched  = pyqtSignal(str)   # emitted after a game process starts, carries log path
     prefix_exited  = pyqtSignal(str)   # actual Windows session path, even after edits
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
@@ -121,6 +124,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         self._dx_watch: dict[int, dict] = {}
         self._umu_started.connect(_umu_mark, Qt.ConnectionType.QueuedConnection)
         self._timing_result.connect(self._store_timing)
+        self._timeline_result.connect(self._store_timeline)
         self._dx_result.connect(self._dx_complete)
         # Duplicate-name check (case_clash.py): one per launch, off the UI
         # thread. The token drops a result that lands after a newer launch.
@@ -790,6 +794,8 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         started = threading.Event()
         if plan.gtype in ("proton", "gog"):
             self._launch_diagnostics(plan, started)
+            if plan.pfx:
+                self._observe_timeline(plan, proc, clicked, spawned)
         if not (plan.umu_bin or plan.wine_native):
             return
         token = _NAGOLog.launch_generation
