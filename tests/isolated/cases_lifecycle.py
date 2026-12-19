@@ -143,6 +143,8 @@ class LifecycleTests(DesktopCase):
             self.assertFalse(self.sessions.busy(1))
 
     def test_exit_backup_uses_launched_prefix_and_current_backup_preferences(self):
+        measured = []
+        self.sessions.prefix_exited.connect(measured.append)
         active = self.root / "shared"
         changed = self.root / "changed"
         game = dict(self.game, game_type="proton", auto_backup=1, prefix_path="")
@@ -165,6 +167,7 @@ class LifecycleTests(DesktopCase):
         job.assert_called_once()
         _, snapshot, title, mode = job.call_args.args
         self.assertEqual((snapshot["prefix_path"], title, mode), (str(active), "Latest match", "auto"))
+        self.assertEqual(measured, [str(active)])
         self.assertEqual(db.db_get_game(1)["prefix_path"], str(changed))
         self.assertNotIn(1, self.sessions._entries)
 

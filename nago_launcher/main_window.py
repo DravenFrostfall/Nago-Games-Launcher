@@ -1,5 +1,6 @@
 """MainWindow, the top-level window."""
 
+import html
 import sqlite3
 import threading
 import time
@@ -9,7 +10,7 @@ from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QColor, QCursor, QIcon, QMouseEvent, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+    QMainWindow, QMenu, QMessageBox, QInputDialog, QPushButton, QScrollArea, QSizePolicy,
     QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
@@ -38,10 +39,9 @@ from .icons import (
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
 from .prefix import (
-    _live_prefix_claims, _norm_prefix_path, _path_within, _prefix_folder_slug,
-    _prefix_is_claimed, _since_launch_ms, _trash_or_delete_path, derive_prefix_path,
-    get_prefixes_root, resolve_prefix, slugify,
+    _path_within, _since_launch_ms, _trash_or_delete_path, slugify,
 )
+from .prefix_recovery import claim_recovered, history_prefix, recovery_options
 from .keepawake import _ControllerKeepAwake
 from .removal import (
     _archive_store_key, _containing_prefix, _identity, history_cats_to_game,
@@ -50,8 +50,8 @@ from .removal import (
 )
 from .art_workers import _prune_thumb_cache
 from .cards import _CatDropContainer, _RunDot, _RunDotPlacer, DraggableCategoryButton
-from .install_detect import _remap_prefix_path
-from .prefix_install import insert_entry, prefix_directories
+from .prefix_paths import remap_prefix_path
+from .prefix_install import insert_entry
 from .game_dialog import GameDialog
 from .settings_page import SettingsPage
 from .library_page import DragBar, LibraryPage
@@ -716,6 +716,7 @@ class MainWindow(QMainWindow):
         for _pg in (self.library_page, self.tools_page):
             _pg.game_exited.connect(self._on_game_exited)
             _pg.prefixes_changed.connect(lambda: self._prefix_stats.refresh_list())
+            _pg.lifecycle.prefix_exited.connect(lambda path: self._prefix_stats.remeasure(path))
         # Library<->Tools conversion: the edited page rebuilds itself; the
         # sibling page must rebuild too so the entry appears on / vanishes from
         # the other grid. Cross-wire each page's converted signal to the other.
@@ -792,7 +793,7 @@ class MainWindow(QMainWindow):
         # window is up ("… · calculating…"); the size walk waits a few seconds
         # so it doesn't compete with NAGO's own startup I/O.
         QTimer.singleShot(0, lambda: self._prefix_stats.refresh_list(measure=False))
-        QTimer.singleShot(3000, self._prefix_stats.refresh_list)
+        QTimer.singleShot(3000, self._prefix_stats.start_measuring)
         self.status_lbl.setFixedHeight(32)
         # Logs toggle rides inside the status bar's own label (a layout on the
         # QLabel), so the bar keeps its frame styling — border, corner radius —
@@ -1444,13 +1445,8 @@ class MainWindow(QMainWindow):
             if gt in ("proton", "gog"):
                 # Installed inside a prefix (kept when it moved to History):
                 # run it from that prefix again, not a new empty one.
-                _pfx = str(derive_prefix_path(name, new_id))
-                _home_pfx = h.get("prefix_path") or _containing_prefix(h.get("exe_path") or "")
-                if _home_pfx:
-                    _ids, _paths = _live_prefix_claims(new_id)
-                    if not _prefix_is_claimed(_home_pfx, _ids, _paths):
-                        _pfx = _home_pfx
-                owned = int(h.get("prefix_owned") or 0) if _pfx == h.get("prefix_path") else 1
+                inferred = "" if h.get("prefix_path") else _containing_prefix(h.get("exe_path") or "")
+                _pfx, owned = history_prefix(con, h, new_id, inferred)
                 con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
                             (_pfx, owned, new_id))
             history_icon_to_game(con, h, new_id, name)
@@ -1722,19 +1718,51 @@ class MainWindow(QMainWindow):
         cat = self._active_cat_id if grid is self.library_page else None
         grid._apply_filter(self.search_box.text(), cat)
 
+    def _recover_added_prefix(self, con, gid, name, installed, archived, exe, store):
+        options, exact = recovery_options(con, gid, name, archived, installed)
+        if not options:
+            return ""
+        pin = con.execute("SELECT prefix_path FROM games WHERE id=?", (gid,)).fetchone()[0]
+        identities = {path: _identity(path) for path in options}
+        if len(options) > 1:
+            path, ok = QInputDialog.getItem(
+                self, "Multiple Wine Prefixes", "Choose a previous prefix or keep the current one.",
+                ["Keep current prefix", *options], 0, False)
+            if not ok or path not in identities:
+                return ""
+        else:
+            path = options[0]
+            if not installed and path not in exact:
+                box = NAGOMessageBox(
+                    "question", "Reuse Existing Prefix?",
+                    f"Found a possible match for <b>{html.escape(name)}</b>.<br><br>"
+                    f"<code>{html.escape(path)}</code><br><br>"
+                    "Reuse its programs and saves? A fresh prefix leaves the old folder untouched.",
+                    parent=self, buttons=("Fresh Prefix", "Reuse"), default_button="Fresh Prefix")
+                if not box.exec() or box.result_label() != "Reuse":
+                    return ""
+        if not identities[path] or _identity(path) != identities[path]:
+            return "Prefix changed. Kept the current prefix."
+        if installed:
+            return self._settle_prefix_conflict(con, gid, name, installed, path, exe, store, "recovery")
+        if not claim_recovered(con, gid, path, identities[path], pin):
+            return "Prefix changed. Kept the current prefix."
+        con.commit()
+        return f"Prefix restored for {name}"
+
     def _settle_prefix_conflict(self, con, new_id: int, gname: str,
                                 new_pfx: str, old_pfx: str,
                                 exe_filename: str, store_key: str, tag: str) -> str:
         """A just-added entry has two prefixes: new_pfx, which the installer
         just filled and which is already pinned, and old_pfx, an earlier prefix
-        that may hold saves. Ask which to keep, move the other to the trash,
-        and keep exe_path / install_dir pointing at real files. Returns the
+        that may hold saves. Keep both folders unless the user opts into
+        Trash. Keep exe_path / install_dir pointing at real files. Returns the
         status-bar message.
 
         Shared by the archive-restore and name-scan passes of _add_game. Both
         used to hard-delete the loser with shutil.rmtree, and "Use Old" could
         trash the very prefix the entry's exe lived in, leaving it unlaunchable.
-        Callers guarantee old_pfx belongs to no live entry (_live_prefix_claims).
+        Claims are checked again after the user chooses a folder.
 
         Closing the dialog (Esc) keeps the new prefix and touches nothing."""
         row = con.execute("SELECT exe_path, install_dir FROM games WHERE id=?",
@@ -1747,7 +1775,7 @@ class MainWindow(QMainWindow):
         exe_in_new = _path_within(exe, new_pfx)
         exe_in_old = ""
         if exe_in_new:
-            _cand = _remap_prefix_path(exe, new_pfx, old_pfx)
+            _cand = remap_prefix_path(exe, new_pfx, old_pfx)
             if _cand and Path(_cand).is_file():
                 exe_in_old = _cand
         can_use_old = (not exe_in_new) or bool(exe_in_old)
@@ -1759,16 +1787,17 @@ class MainWindow(QMainWindow):
                 return "failed"
             return _trash_or_delete_path(path)
 
-        _head = (f"<b>{gname}</b> has two Wine prefixes:<br><br>"
+        _head = (f"<b>{html.escape(gname)}</b> has two Wine prefixes:<br><br>"
                  f"<b>New</b> — fresh install (game files):<br>"
-                 f"<code>{new_pfx}</code><br><br>"
+                 f"<code>{html.escape(new_pfx)}</code><br><br>"
                  f"<b>Old</b> — previous data (may contain saves):<br>"
-                 f"<code>{old_pfx}</code><br><br>")
+                 f"<code>{html.escape(old_pfx)}</code><br><br>")
         if can_use_old:
             box = NAGOMessageBox(
                 "warning", "Two Prefixes Found",
-                _head + "The one you don't keep is moved to the trash.",
-                parent=self, buttons=("Use Old", "Use New"), default_button="Use New")
+                _head + "Which prefix should this entry use? Both folders stay on disk by default.",
+                parent=self, buttons=("Use Old", "Use New"), default_button="Use New",
+                checkbox_label="Move the unused prefix to the Trash")
         else:
             box = NAGOMessageBox(
                 "warning", "Two Prefixes Found",
@@ -1785,25 +1814,21 @@ class MainWindow(QMainWindow):
         choice = box.result_label()
 
         if choice == "Use Old":
-            if not identities[old_pfx] or identities[old_pfx] != _identity(old_pfx):
+            if not claim_recovered(con, new_id, old_pfx, identities[old_pfx], new_pfx):
                 return "Prefix changed. Both folders kept."
-            updated = con.execute("UPDATE games SET prefix_path=? WHERE id=?", (old_pfx, new_id))
-            if updated.rowcount != 1:
-                con.rollback()
-                return "Entry changed. Both folders kept."
             if exe_in_old:
                 con.execute("UPDATE games SET exe_path=? WHERE id=?", (exe_in_old, new_id))
                 _NAGOLog.session(f"[add-game] {tag}: exe_path remapped into old prefix: {exe_in_old}")
             if _path_within(inst, new_pfx):
-                _inst_old = _remap_prefix_path(inst, new_pfx, old_pfx)
+                _inst_old = remap_prefix_path(inst, new_pfx, old_pfx)
                 if _inst_old and Path(_inst_old).is_dir():
                     con.execute("UPDATE games SET install_dir=? WHERE id=?", (_inst_old, new_id))
             con.commit()
-            if trash_unused(new_pfx) == "failed":
+            if not box.checkbox_checked() or trash_unused(new_pfx) == "failed":
                 return "Using the old prefix. New folder kept on disk."
             return f"Kept old prefix for {gname}"
 
-        if choice in ("Use New", "Trash Old"):
+        if choice == "Trash Old" or (choice == "Use New" and box.checkbox_checked()):
             how = trash_unused(old_pfx)
             if how == "failed":
                 return "Using the new prefix. Old folder kept on disk."
@@ -1818,11 +1843,11 @@ class MainWindow(QMainWindow):
             _arc_pt = con.execute("""
                 SELECT playtime_minutes, last_played
                 FROM playtime_archive
-                WHERE ((exe_filename != '' AND exe_filename=?)
+                WHERE prefix_path=? AND ((exe_filename != '' AND exe_filename=?)
                        OR (store_key != '' AND store_key=?))
                   AND game_type IN ('proton', 'gog')
                 ORDER BY archived_at DESC, id DESC LIMIT 1
-            """, (exe_filename or "", store_key or "")).fetchone()
+            """, (old_pfx, exe_filename or "", store_key or "")).fetchone()
             if _arc_pt and (_arc_pt[0] or 0) > 0:
                 con.execute(
                     "UPDATE games SET playtime_minutes=?, last_played=? WHERE id=?",
@@ -1993,31 +2018,10 @@ class MainWindow(QMainWindow):
 
                 # ── Prefix restore ─────────────────────────────────────────────
                 _prefix_restore_msg = ""
-                # For Proton/GOG games, try to match an archived prefix.
-                # Matching strategy:
-                #   store_key (gog_id) first — unique by contract — then
-                #   exe_filename. Both match the runtime family (proton/gog),
-                #   not the exact type: a prefix archived under 'gog' is the
-                #   same Wine prefix when the game comes back as 'proton'.
-                # Stage 1: strip articles, slugify, exact name compare → silent restore
-                #          EXCEPTION: if an installer prefix also exists, show conflict
-                #          dialog instead of silently restoring (see below).
-                # Stage 2: fuzzy ratio >= 0.85 → prompt user
-                if _gt in ("proton", "gog") and not warning:
-                    import difflib, re as _re
-
-                    def _norm(s: str) -> str:
-                        s = _re.sub(r"^(the|a|an)\s+", "", s.strip().lower())
-                        return slugify(s).lower()
-
-                    _norm_new = _norm(_gname)
+                if (_gt in ("proton", "gog") and not warning and not _prefix_override_applied
+                        and not (_restore and _restore.get("restored_pin"))):
                     _exe_filename = Path(_exe).name if _exe else ""
-                    # Was `umu_store` — the store NAME, which is "gog" for every
-                    # GOG game. Against archive rows holding a numeric gog_id it
-                    # matched nothing (GOG prefixes never came back), and for
-                    # Proton+GOG rows it matched ALL of them (wrong game's data).
                     _store_key_new = _archive_key
-
                     _candidates = []
                     if _store_key_new:
                         _candidates = con.execute("""
@@ -2034,148 +2038,16 @@ class MainWindow(QMainWindow):
                             ORDER BY archived_at DESC, id DESC
                         """, (_exe_filename,)).fetchall()
 
-                    # Prefixes another live entry is using are never offered,
-                    # restored or deleted below. Both passes match old prefixes
-                    # by name or exe only; without this check a second entry
-                    # whose name slugified the same (e.g. "DOOM (1993)" and
-                    # "DOOM 1993") silently shared the first one's prefix, and
-                    # the conflict dialog's "Use New" hard-deleted it.
-                    _live_ids, _live_paths = _live_prefix_claims(new_id)
-
-                    def _usable(p: str) -> bool:
-                        return (bool(p) and Path(p).is_dir()
-                                and not _prefix_is_claimed(p, _live_ids, _live_paths))
-
-                    # Initialised here so the filesystem fallback below can read
-                    # them even when _candidates is empty.
-                    _arc_match_path = ""
-                    _arc_match_name = ""
-                    if _candidates and not _prefix_override_applied:
-                        # Find the best matching archived prefix that exists on disk
-
-                        # Stage 1 — exact slug match
-                        for _cname, _cpath in _candidates:
-                            if not _usable(_cpath):
-                                continue
-                            if _norm(_cname) == _norm_new:
-                                _arc_match_path = _cpath
-                                _arc_match_name = _cname
-                                break
-
-                        # Stage 2 — fuzzy fallback (ratio >= 0.85)
-                        if not _arc_match_path:
-                            for _cname, _cpath in _candidates:
-                                if not _usable(_cpath):
-                                    continue
-                                _ratio = difflib.SequenceMatcher(
-                                    None, _norm(_cname), _norm_new).ratio()
-                                if _ratio >= 0.85:
-                                    _arc_match_path = _cpath
-                                    _arc_match_name = _cname
-                                    break
-
-                        if _arc_match_path:
-                            # ── Conflict: installer prefix + archived prefix both exist ──
-                            # The user just ran the installer (fresh game install lives in
-                            # _installed_pfx) AND there is an old prefix with potential
-                            # saves. We cannot merge — ask which one to keep.
-                            if _installed_pfx and Path(_installed_pfx).exists() \
-                                    and _norm_prefix_path(_arc_match_path) != _norm_prefix_path(_installed_pfx):
-                                _prefix_restore_msg = self._settle_prefix_conflict(
-                                    con, new_id, _gname, _installed_pfx, _arc_match_path,
-                                    _exe_filename, _store_key_new, "conflict")
-
-                            else:
-                                # No installer prefix — normal silent/prompted restore
-                                if _arc_match_path == _installed_pfx:
-                                    # Archive points at same path we just renamed to — already correct
-                                    _prefix_restore_msg = f"Prefix restored for {_gname}"
-                                else:
-                                    # Determine if this was a stage-1 (exact) or stage-2 (fuzzy) match
-                                    _is_exact = any(
-                                        _norm(c[0]) == _norm_new and c[1] == _arc_match_path
-                                        for c in _candidates
-                                    )
-                                    if _is_exact:
-                                        con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                                    (_arc_match_path, new_id))
-                                        con.commit()
-                                        _prefix_restore_msg = f"Prefix restored for {_gname}"
-                                    else:
-                                        # Fuzzy — prompt user
-                                        _box = NAGOMessageBox(
-                                            "question",
-                                            "Restore Prefix?",
-                                            f"Found a prefix that might belong to <b>{_gname}</b>:<br><br>"
-                                            f"Previous name: <b>{_arc_match_name}</b><br>"
-                                            f"<code>{_arc_match_path}</code><br><br>"
-                                            f"Restore it for this game?",
-                                            parent=self,
-                                            buttons=("Restore", "Skip"),
-                                            default_button="Skip",
-                                        )
-                                        _box.exec()
-                                        if _box.result_label() == "Restore":
-                                            con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                                        (_arc_match_path, new_id))
-                                            con.commit()
-                                            _prefix_restore_msg = f"Prefix restored for {_gname}"
-
-                    # ── Prefix name scan ─────────────────────────────────────────────
-                    # Runs for proton/gog entries on Add-Game Save. Looks for an
-                    # existing prefix folder with the same name slug that no live
-                    # entry uses (a game you removed whose archive row is gone, or a
-                    # temp prefix kept from a cancelled Add). Excludes the paths
-                    # already handled above. Name-only is a weak match, so nothing
-                    # happens silently:
-                    #   • new install prefix exists → "which one?" (_settle_prefix_conflict)
-                    #   • no new install prefix     → "reuse it?" prompt
-                    _pfx_root    = get_prefixes_root()
-                    _slug_new_fs = slugify(_gname).lower()
-                    _already_handled = {_norm_prefix_path(p)
-                                        for p in [_installed_pfx, _arc_match_path] if p}
                     try:
-                        _disk_orphans = sorted(
-                            [_p for _p in prefix_directories(_pfx_root)
-                             if _prefix_folder_slug(_p.name).lower() == _slug_new_fs
-                             and _norm_prefix_path(_p) not in _already_handled
-                             and not _prefix_is_claimed(_p, _live_ids, _live_paths)],
-                            key=lambda _p: _p.stat().st_mtime,
-                            reverse=True,   # most-recently-modified first
-                        )
-                    except OSError:
-                        _disk_orphans = []
-                    if _disk_orphans and not _prefix_override_applied and not _arc_match_path:
-                        _disk_old = str(_disk_orphans[0])
-                        if _installed_pfx and Path(_installed_pfx).exists():
-                            # Two prefixes on disk — user must pick one. Only the one
-                            # shown is ever touched; other slug matches are left alone.
-                            _prefix_restore_msg = self._settle_prefix_conflict(
-                                con, new_id, _gname, _installed_pfx, _disk_old,
-                                _exe_filename, _store_key_new, "pfx-scan")
-                        else:
-                            _box = NAGOMessageBox(
-                                "question",
-                                "Reuse Existing Prefix?",
-                                f"Found a Wine prefix with the same name as <b>{_gname}</b> "
-                                f"that no entry is using:<br><br>"
-                                f"<code>{_disk_old}</code><br><br>"
-                                f"Reuse it (keeps whatever is installed and saved in it), "
-                                f"or start with a fresh prefix? A fresh prefix leaves this "
-                                f"one on disk untouched.",
-                                parent=self,
-                                buttons=("Fresh Prefix", "Reuse"),
-                                default_button="Reuse",
-                            )
-                            if _box.exec() and _box.result_label() == "Reuse":
-                                con.execute("UPDATE games SET prefix_path=? WHERE id=?",
-                                            (_disk_old, new_id))
-                                con.commit()
-                                _NAGOLog.session(
-                                    f"[add-game] pfx-scan: reused orphan prefix "
-                                    f"for {_gname}: {_disk_old}"
-                                )
-                                _prefix_restore_msg = f"Prefix restored for {_gname}"
+                        if _restore and _restore.get("previous_prefix"):
+                            _candidates.append((_gname, _restore["previous_prefix"]))
+                        _prefix_restore_msg = MainWindow._recover_added_prefix(
+                            self, con, new_id, _gname, _installed_pfx, _candidates,
+                            _exe_filename, _store_key_new)
+                    except (OSError, sqlite3.Error) as exc:
+                        con.rollback()
+                        _NAGOLog.session(f"[warn] prefix recovery skipped for {new_id}: {exc}")
+                        _prefix_restore_msg = "Could not verify previous prefixes. Kept the current prefix."
 
                 if _restore and _restore.get("save_prefix"):
                     remap_saved_paths(con, new_id, _restore["save_prefix"])
@@ -2348,25 +2220,13 @@ class MainWindow(QMainWindow):
             self._show_idle_status()
 
     def _on_game_exited(self, gid: int):
-        """Re-measure just the prefix this game used, once it's closed."""
+        """Refresh window and log state for all runners."""
         QTimer.singleShot(0, self._maybe_show_after_game)
         # The logs drawer's Game tab rebuilds once, so the comet section
         # above the output picks up what comet logged during the session.
         _lp = getattr(self, "logs_page", None)
         if _lp is not None and _lp.isVisible() and _lp._tabs.currentIndex() == _lp.TAB_GAME:
             _lp._read_gamelog(full=True)
-        self._prefix_stats.refresh_list()
-        try:
-            game = db_get_game(gid)
-        except Exception:
-            return
-        if not game:
-            return
-        if game.get("game_type") in ("proton", "gog") or game.get("prefix_path"):
-            try:
-                self._prefix_stats.remeasure(str(resolve_prefix(game, persist=False)))
-            except Exception:
-                pass
 
     # ── Frameless window helpers ──────────────────────────────────────────────
 

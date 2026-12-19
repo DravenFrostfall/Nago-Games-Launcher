@@ -1,6 +1,7 @@
 """Working out what an installer installed: exe ranking, uninstall keys, the installed-exe picker."""
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .icons import ph_icon
+from .prefix_paths import wine_data_root
 from .widgets_base import _ResizableDialog, LeftDoubleClickList, NAGOCheckBox
 
 
@@ -84,7 +86,7 @@ def _format_last_played(last_played: str, exact: bool = False) -> str:
 _DETACHED_COVER_WORKERS: "set" = set()
 
 
-# ── Installed-exe detection (Stage 3a) ───────────────────────────────────────
+# ── Installed-exe detection ───────────────────────────────────────
 # After a Proton install finishes, diff the prefix's .exe set to find what the
 # installer added, so the user doesn't have to hunt through Program Files for
 # the launch exe. Deterministic — filesystem only, no registry, no .lnk parsing.
@@ -154,29 +156,21 @@ def _scan_prefix_exes(pfx) -> set:
     """All .exe under <prefix>/drive_c EXCEPT the Wine system tree
     (drive_c/windows) — installers never target it, and including it would flood
     a fresh-prefix diff with hundreds of Wine binaries. Absolute path strings."""
-    out: set = set()
-    try:
-        dc = Path(pfx) / "drive_c"
-        if not dc.is_dir():
-            return out
-        for p in dc.rglob("*.[eE][xX][eE]"):
-            try:
-                rel = p.relative_to(dc)
-            except ValueError:
-                continue
-            if rel.parts and rel.parts[0].lower() == "windows":
-                continue
-            try:
-                if p.is_file():
-                    out.add(str(p))
-            except OSError:
-                pass
-    except Exception:
-        pass
+    dc = wine_data_root(pfx) / "drive_c"
+    out = set()
+    for folder, dirs, files in os.walk(dc):
+        if folder == str(dc):
+            # Prune before descending. Wine can install thousands of system files.
+            dirs[:] = [name for name in dirs if name.casefold() != "windows"]
+        for name in files:
+            if name.lower().endswith(".exe"):
+                path = os.path.join(folder, name)
+                if os.path.isfile(path):
+                    out.add(path)
     return out
 
 
-# ── Registry-based install detection (Stage 3b) ──────────────────────────────
+# ── Registry-based install detection ──────────────────────────────
 # The filesystem diff (_scan_prefix_exes) only sees drive_c. An installer that
 # targets another Wine drive letter (D:/W:/… mapped via dosdevices to a real
 # Linux library) lands OUTSIDE drive_c, so the diff finds nothing. The prefix's
@@ -244,7 +238,7 @@ def _scan_uninstall_keys(pfx) -> dict:
     drive_c diff."""
     out: dict = {}
     try:
-        reg = Path(pfx) / "system.reg"
+        reg = wine_data_root(pfx) / "system.reg"
         if not reg.is_file():
             return out
         cur_id = None
@@ -307,7 +301,7 @@ def _translate_wine_path(win_path: str, pfx) -> str:
         return ""
     drive = win_path[0].lower()
     rest = win_path[2:].replace("\\", "/").lstrip("/")
-    dd = Path(pfx) / "dosdevices" / f"{drive}:"
+    dd = wine_data_root(pfx) / "dosdevices" / f"{drive}:"
     if not (dd.is_symlink() or dd.exists()):
         return ""
     try:
@@ -363,24 +357,6 @@ def _resolve_gog_info(install_dir: str):
     except Exception:
         pass
     return (None, None)
-
-
-def _remap_prefix_path(old: str, tmp_pfx: str, real_pfx: str) -> str:
-    """Rewrite a path living inside tmp_pfx to the same spot under real_pfx.
-
-    Returns "" when there's nothing to do (empty input, or the path isn't inside
-    tmp_pfx). Needed because a Proton install writes the program into the
-    prefix's drive_c, so exe_path points inside the temp prefix — and _add_game
-    renames that prefix on save. Without this the entry keeps a path that no
-    longer exists and can never launch.
-    """
-    old = (old or "").strip()
-    if not old or not tmp_pfx:
-        return ""
-    t = str(tmp_pfx).rstrip("/")
-    if old == t or old.startswith(t + "/"):
-        return str(real_pfx) + old[len(t):]
-    return ""
 
 
 def _install_exe_rank(path: str):
@@ -487,7 +463,7 @@ def compute_install_result(pfx, pre_set, pre_uninstall) -> dict:
         new = _scan_prefix_exes(pfx) - set(pre_set or ())
     except Exception:
         return {"kind": "none"}
-    _dc = Path(pfx) / "drive_c"
+    _dc = wine_data_root(pfx) / "drive_c"
     new = {p for p in new if not _is_wine_builtin_exe(p, _dc)}
     if not new:
         return {"kind": "none"}
@@ -510,7 +486,7 @@ class _InstalledExePicker(_ResizableDialog):
         # folder_mode: `prefix` is an install folder (registry InstallLocation
         # scan), so display paths relative to it directly. Default: `prefix` is
         # a Wine prefix and candidates live under its drive_c.
-        self._prefix_dc = str(Path(prefix)) if folder_mode else str(Path(prefix) / "drive_c")
+        self._prefix_dc = str(Path(prefix)) if folder_mode else str(wine_data_root(prefix) / "drive_c")
         self.setWindowTitle("Pick the launch executable")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)

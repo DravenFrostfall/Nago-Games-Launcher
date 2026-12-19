@@ -6,10 +6,11 @@ import secrets
 import sqlite3
 
 from .db import db_insert_game
-from .install_detect import _remap_prefix_path
+from .prefix_paths import PENDING, PENDING_NAME, directory_identity, remap_prefix_path
 from .logs import _NAGOLog
+from .prefix_recovery import available, fresh_prefix, prefix_claims
 from .prefix import (
-    PENDING, PENDING_NAME, PREFIXES_PATH, derive_prefix_path, get_prefixes_root, prefix_in_use_reason, slugify,
+    PREFIXES_PATH, derive_prefix_path, get_prefixes_root, prefix_in_use_reason, slugify,
 )
 
 
@@ -34,24 +35,10 @@ def create_pending_prefix(name: str) -> Path:
     raise FileExistsError(f"Couldn't reserve a unique prefix in {pending}")
 
 
-def prefix_directories(root: Path):
-    """Include kept installations, never the staging directory itself."""
-    for entry in root.iterdir():
-        if entry.name != PENDING:
-            if not entry.is_symlink() and entry.is_dir():
-                yield entry
-        elif entry.is_dir() and not entry.is_symlink() and not entry.is_mount():
-            for child in entry.iterdir():
-                if PENDING_NAME.fullmatch(child.name) and not child.is_symlink() and child.is_dir():
-                    yield child
-
-
 def _identity(path: Path):
     # Directory ctime changes on rename, so use the filesystem and inode.
-    if path.is_symlink() or not path.is_dir():
-        return None
-    st = path.stat()
-    return str(st.st_dev), str(st.st_ino)
+    identity = directory_identity(path)
+    return (str(identity[0]), str(identity[1])) if identity else None
 
 
 def pending_identity(path: Path):
@@ -92,7 +79,7 @@ def _update_paths(con, gid, source, target):
                       (gid, str(source))).fetchone()
     if not row:
         raise sqlite3.IntegrityError("Prefix selection changed")
-    exe, install = (_remap_prefix_path(path, source, target) or path for path in row)
+    exe, install = (remap_prefix_path(path, source, target) or path for path in row)
     con.execute("UPDATE games SET prefix_path=?, exe_path=?, install_dir=? WHERE id=?",
                 (str(target), exe, install, gid))
     return exe, install
@@ -128,10 +115,11 @@ def insert_entry(con, data, override):
         gid = db_insert_game(con, data, override)
         if override or data["game_type"] not in ("proton", "gog"):
             return gid, "", ""
-        target = derive_prefix_path(data["name"], gid)
         if not temp:
+            target = fresh_prefix(con, data["name"], gid)
             con.execute("UPDATE games SET prefix_path=? WHERE id=?", (str(target), gid))
             return gid, "", ""
+        target = derive_prefix_path(data["name"], gid)
         source = Path(temp)
         identity = data.get("tmp_prefix_identity")
         verify_pending(source, identity)
@@ -149,6 +137,9 @@ def insert_entry(con, data, override):
             # after rename, and the previous transaction holds the recovery record.
             exe, install = _update_paths(con, gid, source, target)
             verify_pending(source, identity)
+            claims = prefix_claims(con, gid)
+            if not available(source, claims) or not available(target, claims):
+                raise OSError("Another entry references this installer folder or its destination.")
             _move(source, target)
             moved = True
     except (OSError, sqlite3.Error) as exc:

@@ -33,6 +33,9 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 19 Dec 2026 | Prefix overhaul, Stage 1. Added 14 regression tests. Prefix deletion checks Wine files, resolved paths, running processes and the IDs of confirmed sharers. Real Wine and umu verification remains open. |
 | 19 Dec 2026 | Prefix overhaul, Stage 2. Launch, Ludusavi, Ren’Py and restore use the same prefix lookup. Exit backups retain the session prefix. Added 11 regression tests for path selection, offline drives and exit behavior. |
 | 19 Dec 2026 | Prefix overhaul, Stage 3. Reserve unique installer folders, bound Unicode filenames by byte length and recover interrupted saves without overwriting existing prefixes. Added 16 regression tests. Real installer checks remain open. |
+| 19 Dec 2026 | Prefix overhaul, Stage 4. Preserve shared and offline History paths, recheck ownership before recovery, offer a choice of orphan folders and require explicit consent for Trash. Added 15 regression tests. |
+| 19 Dec 2026 | Prefix overhaul, Stage 5. Batch dropdown and ownership lookups, move statistics discovery off the UI thread and remeasure only the session prefix on exit. Added nine tests. Median dropdown population fell from 112.7 ms to 2.1 ms in three offscreen runs with 200 Proton rows, half unpinned, and 30 Steam rows with mocked library discovery. |
+| 19 Dec 2026 | Prefix overhaul, Stage 6. Shared Wine layout checks, installer detection and path remapping. Rechecked tool selections and installer destinations before saving. Removed obsolete prefix lookup code and added eight integration tests. Live Wine and umu checks remain open. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 

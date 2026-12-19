@@ -483,6 +483,8 @@ class SessionMonitor:
         step("upscaler", stop_upscaler)
         step("card", lambda: self.state_changed.emit(gid, False, False))
         step("exit signal", lambda: self.game_exited.emit(gid))
+        if launched and launched.get("game_type") in ("proton", "gog") and launched.get("prefix_path"):
+            step("prefix stats", lambda: self.prefix_exited.emit(launched["prefix_path"]))
         step("graphics API scan", lambda: self._dx_finish(gid))
         step("playtime", records)
         step("last played", lambda: self._set_last_played(gid))   # "N minutes ago" counts from the end

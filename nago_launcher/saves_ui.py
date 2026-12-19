@@ -745,6 +745,8 @@ def raw_restore(game, paths, approved=None):
         copies = []
         # Explicit paths outside Wine remain usable with the prefix drive offline.
         base = save_prefix(game)
+        if game.get("game_type") in ("proton", "gog") and game.get("id") and not base:
+            raise ValueError("Cannot verify the Wine prefix for this game.")
         for dst in _save_paths(paths):
             if base and dst.resolve().is_relative_to(base.resolve()):
                 error = prefix_location_error(base)

@@ -7,19 +7,19 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
-**Prefix overhaul — Stages 1–3 checkpoint on develop.** Stage 1 hardens
-Trash checks. A numeric suffix alone never authorizes deletion. Keep
-unverified installer folders and report their paths. Check both path
-spellings and normalized Wine processes, but keep kill targets literal.
-Stage 2 uses resolve_prefix(persist=False) for save discovery and restore.
-Keep the launch path for exit backups even after edits. Use wine_save_root
-for drive_c and never substitute a new folder for an offline pin.
-Stage 3 reserves .pending/<slug>@tmp-<random> for installers. Keep the
-original pin on conflicts. Recover interrupted moves via prefix_moves only
-when device and inode match. Never auto-delete pending folders. Verify
-Save, Cancel and relaunch with real Wine and umu on a disposable prefix.
-Next, sharing, History, external roots and ambiguous recovery (4),
-dropdown performance (5) and cleanup (6).
+**Prefix overhaul** — All six stages are implemented on develop.
+Use prefix_paths.py for filesystem checks. Keep the runner's WINEPREFIX
+separate from wine_data_root(), which finds drive_c inside real pfx folders.
+Use resolve_prefix(persist=False) for read-only lookups. Each dropdown or
+deletion check gets its own PrefixIndex. Recheck after confirmation.
+prefix_install.py journals .pending moves and verifies the device and inode.
+prefix_recovery.py preserves History pins and borrower relationships.
+Keep both folders on conflict unless the user opts into Trash. Never guess
+between ID matches. PrefixStats and exit backups use the session path.
+
+Next, test on real Wine and umu with disposable data. Install, cancel and
+save, reopen a renamed tool, restore a shared game from History and check
+an offline drive. Verify counts and sizes with Steam and external prefixes.
 
 General → System tray → Show icons in tray menu defaults on. Saving updates
 recent games, Show NAGO and Quit together. Text-only entries omit the icon

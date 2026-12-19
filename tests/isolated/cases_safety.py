@@ -87,7 +87,8 @@ class RemovalSafety(DesktopCase):
 
     def test_use_old_failed_commit_preserves_new_install(self):
         old = self.root / "old"
-        old.mkdir()
+        (old / "drive_c").mkdir(parents=True)
+        (old / "system.reg").touch()
         dialog = self.replace(main_window, "NAGOMessageBox")
         dialog.return_value.result_label.return_value = "Use Old"
         trash = self.replace(main_window, "_trash_or_delete_path")

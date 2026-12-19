@@ -27,7 +27,7 @@ from .assets import PH
 from .theme import _current_theme, _pill_sizes, _t, _tint, DEFAULT_ACCENT
 from .icons import _load_phosphor_font, _ph_family, _ph_fill_family
 from .menus import _make_menu_row, _make_submenu_row, _menu_stylesheet, _MenuHoverSync
-from .prefix import resolve_prefix
+from .prefix import PrefixLookupError, resolve_prefix
 from .saves_ui import _db_load_game, _ludusavi_sanitize_title, raw_source
 from .proton import _resolve_game_folder
 from .processes import _count_wineprefix_processes
@@ -1547,7 +1547,10 @@ class GameCard(QFrame):
         del_pfx_act  = None
         _pfx         = None
         if _gt in ("proton", "gog"):
-            _pfx = resolve_prefix(self.game, persist=False)
+            try:
+                _pfx = resolve_prefix(self.game, persist=False)
+            except PrefixLookupError:
+                _pfx = None
 
         # ── "Open" submenu — game folder / saves backup / store page ─────
         # Styled child QMenu; title row via _make_submenu_row (native

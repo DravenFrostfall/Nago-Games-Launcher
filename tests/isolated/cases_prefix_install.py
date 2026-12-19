@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nago_launcher import config, db, prefix, prefix_install as install
+from nago_launcher.prefix_paths import prefix_directories
 from profile_case import ProfileCase
 
 
@@ -43,7 +44,7 @@ class PrefixInstallTests(ProfileCase):
         self.assertTrue(other.name.startswith("NewGame@tmp-"))
         legacy = self.folder / "Demo@tmp123456"
         legacy.mkdir()
-        self.assertEqual(set(install.prefix_directories(self.folder)), {legacy, self.source, other})
+        self.assertEqual(set(prefix_directories(self.folder)), {legacy, self.source, other})
         self.assertEqual(self.exe.read_bytes(), b"fixture")
 
     def test_pending_container_is_protected_even_with_wine_files(self):

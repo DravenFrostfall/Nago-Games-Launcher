@@ -182,6 +182,7 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         except Exception:
             _stored_rating = float(dialog.game.get("rating") or 0)
 
+    choice = dialog._prefix_choice()
     return {
         "name":                name,
         "exe_path":            exe_value,
@@ -216,18 +217,9 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "steam_opts":          (json.dumps(dialog._steam_opts_state(),
                                            separators=(",", ":"), sort_keys=True)
                                 if db_game_type == "steam" else ""),
-        # Wine Prefix dropdown choice (Add/Edit Tool only). None when the
-        # dropdown was never built (games) or is on its default "__new__"
-        # — both cases mean "no explicit prefix-sharing choice was made,
-        # leave prefix_path/prefix_owned exactly as today's logic already
-        # handles them". Any other value is an absolute prefix path the
-        # save handler should pin directly with prefix_owned=0.
-        "_prefix_dropdown_choice": (
-            dialog._prefix_combo.currentData()
-            if (hasattr(dialog, "_prefix_combo") and dialog._entity == "tool"
-                and dialog._prefix_combo.currentData() not in (None, "__new__"))
-            else None
-        ),
+        "_prefix_dropdown_choice": choice if choice != "__new__" else None,
+        "_new_tool_prefix": choice == "__new__" and dialog.game.get("prefix_owned") == 0,
+        "_prepared_tool_prefix": getattr(dialog, "_prepared_tool_prefix", None),
         "proton_path":         entry.proton_path,
         "umu_enabled":         1,  # unconditional for Proton
         "umu_gameid":          "",
@@ -305,11 +297,7 @@ def trash_temp_prefix(dialog, folder):
 
 
 def confirm_prefix(dialog, exe_value: str) -> bool:
-    # Add Tool: installed into a temp prefix, then picked an existing prefix
-    # in the dropdown. Run in Prefix now installs straight into a chosen
-    # prefix, so this only happens when the dropdown changed AFTER an
-    # install. Pinning the shared prefix silently used to orphan the temp
-    # one with the tool's exe still inside it.
+    # A dropdown change after installation must not strand the executable.
     _choice = dialog.result_data.get("_prefix_dropdown_choice")
     _tmp = dialog._tmp_prefix_path
     if _tmp and dialog._tmp_prefix_identity:

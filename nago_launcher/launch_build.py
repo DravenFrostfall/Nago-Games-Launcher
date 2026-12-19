@@ -37,10 +37,11 @@ from .optiscaler import (
     proton_supports_optiscaler,
 )
 from .common import OPTISCALER_HOME
+from .prefix_paths import wine_data_root
 from .prefix import (
     mangohud_add_launcher_blacklist, mangohud_fps_cycle,
     no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
-    prefix_location_error, resolve_prefix,
+    PrefixLookupError, prefix_location_error, resolve_prefix,
 )
 from .game_settings import FpsLimiter, fps_choice
 from .launch_options import (
@@ -194,7 +195,10 @@ def _windows_command(host, plan: LaunchPlan) -> None:
     game, gid = plan.game, plan.game.get("id")
     # Id-anchored and pinned (see resolve_prefix); never start into a prefix
     # whose drive isn't there.
-    pfx = plan.pfx = str(resolve_prefix(game, persist=True))
+    try:
+        pfx = plan.pfx = str(resolve_prefix(game, persist=True))
+    except PrefixLookupError as exc:
+        raise LaunchAbort("Prefix Not Available", str(exc)) from exc
     loc_err = prefix_location_error(pfx)
     if loc_err:
         _NAGOLog.launch(f"[abort] prefix location missing: {pfx}")
@@ -314,7 +318,7 @@ def _tool_dpi(plan: LaunchPlan) -> None:
         # Inter backup for the stand-ins (no Arial expected), once the
         # import has built the prefix.
         if font == "Inter":
-            _fd = Path(pfx) / "drive_c" / "windows" / "Fonts"
+            _fd = wine_data_root(pfx) / "drive_c" / "windows" / "Fonts"
             for _src, _dst in _FONT_FILES:
                 cmds.append(shlex.join(["cp", "-n", str(_nago_asset("assets", _src)),
                                         str(_fd / _dst)]) + " 2>/dev/null")

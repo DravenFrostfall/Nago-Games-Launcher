@@ -62,6 +62,7 @@ class GameDialog(
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._pending_cover_path = ""
+        self._prepared_tool_prefix = None
         self._tmp_prefix_identity = None
         self._tmp_prefix_path: "Path | None" = None   # prefix created before game is saved
         self._browse_exe_stash: str = ""   # exe path stashed when switching to Install mode
@@ -366,7 +367,7 @@ class GameDialog(
         return False
 
     def _save(self):
-        if self._tmp_prefix_path and self._prefix_job_running():
+        if (self._tmp_prefix_path or self._prepared_tool_prefix) and self._prefix_job_running():
             NAGOMessageBox.warning(self, "Prefix In Use",
                                    "Finish the installer or close the Wine tool before saving.")
             return

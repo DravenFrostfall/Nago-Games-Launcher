@@ -26,9 +26,10 @@ from .theme import _set_card_style_flags
 from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothScroller
 from .prefix import (
-    _trash_or_delete_path, derive_prefix_path,
+    PrefixLookupError, _trash_or_delete_path,
     prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix, slugify,
 )
+from .prefix_recovery import tool_prefix
 from .optiscaler import optiscaler_forget_game
 from .tools import SteamPlaytimeWorker
 from . import backup_engine as _engine
@@ -44,7 +45,7 @@ from .wine_reg import _prefix_run_scale, _restore_tool_dpi
 from .run_in_prefix import _RunInPrefixWorker
 from .library_grid import _LibraryGrid
 from .removal import (
-    _install_delete_target, _move_to_trash, _identity, _prefix_wipe_target, prefix_delete_plan, _rmtree_checked,
+    _install_delete_target, _move_to_trash, _identity, prefix_delete_plan, _rmtree_checked,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
 from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
@@ -605,9 +606,9 @@ class LibraryPage(QWidget):
                     db_update_game(con, game["id"], d)
                     if _now_tool:
                         choice = (d.get("_prefix_dropdown_choice") or "").strip()
-                        if choice or game.get("prefix_owned") == 0:
-                            d["prefix_path"] = choice or str(derive_prefix_path(d["name"], game["id"]))
-                            d["prefix_owned"] = int(not choice)
+                        if choice or d.get("_new_tool_prefix"):
+                            d["prefix_path"], d["prefix_owned"] = tool_prefix(
+                                con, game, d["name"], choice, d.get("_prepared_tool_prefix"))
                             con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
                                         (d["prefix_path"], d["prefix_owned"], game["id"]))
                     if "playtime_minutes" in d:
@@ -619,6 +620,8 @@ class LibraryPage(QWidget):
                 _NAGOLog.session(f"[error] edit game {game['id']} failed: {exc}")
                 NAGOMessageBox.warning(self, "Edit Game", "Could not save game settings. Please retry.")
                 return
+            if "prefix_path" in d and d["prefix_path"] != game.get("prefix_path"):
+                self.prefixes_changed.emit()
             # Update the card in-place — no full rebuild, no flash.
             card = self._cards.get(game["id"])
             if card:
@@ -923,7 +926,11 @@ class LibraryPage(QWidget):
         gname = game.get("name", "Game")
         if (game.get("game_type") or "") not in ("proton", "gog"):
             return
-        pfx = str(resolve_prefix(game, persist=False))
+        try:
+            pfx = str(resolve_prefix(game, persist=False))
+        except PrefixLookupError as exc:
+            NAGOMessageBox.warning(self, "Prefix Not Available", str(exc))
+            return
         peers = self.lifecycle._prefix_peers_running(pfx, gid)
         n = _count_wineprefix_processes(pfx)
         if n <= 0:
@@ -1048,24 +1055,7 @@ class LibraryPage(QWidget):
             ).exec()
 
     def _run_file_in_prefix(self, game: dict):
-        """Right-click 'Run File in Prefix' — same engine as the Edit Game
-        dialog's button (_RunInPrefixWorker, shared at module scope), just
-        triggered straight from the card instead of requiring the dialog
-        to be open first.
-
-        Prefix resolution goes through prepare_prefix_for_run(), i.e.
-        resolve_prefix() — the same as the game launch and the dialog
-        button. The old "stored path if it exists, else get_game_prefix()"
-        lookup built a second prefix whenever the pinned one hadn't been
-        created yet (a rename before first launch, a legacy folder, an
-        unmounted drive), and this docstring wrongly claimed the context
-        menu had already corrected the path — it resolves with
-        persist=False and corrects nothing.
-
-        Proton/env come from the saved DB values (game.get("proton_path"),
-        game.get("env_vars")) since there's no open dialog to read a live
-        unsaved selection from — same pattern the main launch path uses.
-        """
+        """Run with the saved runner, prefix and environment from the card."""
         gid   = game["id"]
         gname = game.get("name", "Game")
 

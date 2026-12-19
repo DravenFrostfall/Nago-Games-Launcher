@@ -39,6 +39,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
     _umu_started = pyqtSignal(object)
     _timing_result = pyqtSignal(int, str)
     game_launched  = pyqtSignal(str)   # emitted after a game process starts, carries log path
+    prefix_exited  = pyqtSignal(str)   # actual Windows session path, even after edits
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
     running_changed = pyqtSignal()     # the set from running_ids() changed (sidebar dots)
     # Graphics API hint: a scan thread's final answer (gid, watch).

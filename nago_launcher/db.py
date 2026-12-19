@@ -288,12 +288,8 @@ def init_db():
     existing_cols = {row[1] for row in cur.fetchall()}
     if "prefix_path" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN prefix_path TEXT DEFAULT ''")
-    # prefix_owned: 1 = this row's prefix was created fresh by NAGO for it
-    # (Delete Prefix may act on it); 0 = prefix_path is a reference to another
-    # row's prefix, or a manually browsed path — never deletable through NAGO.
-    # DEFAULT 1 backfills every pre-existing row, which all own their own
-    # canonical prefix today (SQLite applies ADD COLUMN...DEFAULT to existing
-    # rows, no separate UPDATE needed).
+    # Existing rows predate sharing. New borrowed prefixes use 0 and
+    # require a separate owner check before explicit prefix deletion.
     if "prefix_owned" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN prefix_owned INTEGER DEFAULT 1")
     # tool_dpi: Wine LogPixels override applied only while THIS tool runs
