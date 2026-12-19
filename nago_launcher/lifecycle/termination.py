@@ -6,7 +6,7 @@ import threading
 
 from ..logs import _NAGOLog
 from ..widgets_base import NAGOMessageBox
-from ..prefix import _norm_prefix_path, resolve_prefix
+from ..prefix import _norm_prefix_path, iter_wine_prefixes, resolve_prefix
 from ..proton import proton_directory
 from ..processes import _kill_steam_appid_processes, _kill_wineserver_for_prefix
 from ..programs import is_helper, launcher_kind
@@ -112,8 +112,8 @@ class Termination:
         windows = gtype in ("proton", "gog")
         session = self._windows.get(gid)
         targets = session.targets if session else ()
-        detail = ("If other programs share its Wine prefix, only the game's own processes are "
-                  "stopped." if windows else "This stops the application immediately.")
+        detail = ("If other programs share its Wine prefix, NAGO asks before stopping them "
+                  "too." if windows else "This stops the application immediately.")
         box = NAGOMessageBox(
             "warning",
             "Force Terminate",
@@ -167,27 +167,33 @@ class Termination:
                 try:
                     _, current = snapshot(session.prefix)
                     others = {pid for pid, path in current if not is_helper(path)} - session.alive()
+                    users = self._prefix_peers_running(session.prefix, gid)
+                    if others and not users:
+                        users = ["other programs"]
                 except OSError:
-                    self.status_warning.emit("Cannot verify other programs in this prefix.")
-                    return
-                if others or self._prefix_peers_running(session.prefix, gid):
-                    self.status_warning.emit("Other programs use this launcher. Close them first.")
-                    return
+                    users = ["programs NAGO could not check"]
+                if users:
+                    # Never a dead end: the game sharing this prefix may be the
+                    # frozen one, and its own Force Terminate points back here.
+                    if not self._confirm_stop_prefix(gname, users, entry, gid):
+                        return
+                    self._stop_whole_launch(game, proc, pfx)
+                    session.forced = True
+                    targets = ()
             if verified and targets:
                 if not stop_verified(targets, session):
                     self.status_warning.emit("Could not verify or stop the game. Other programs were left alone.")
                     return
-            else:
+            elif session is None or not session.forced:
                 # No identified game process: the game quit and left its
                 # launcher or a helper open, a cancelled sign-in left only
                 # services, the exe was not recognised, or tracking failed.
                 # Refusing here left the card on Running for good.
                 sharing = self._prefix_sharers(session, pfx, gid)
                 if sharing is None:
-                    self.status_warning.emit("Cannot verify other programs in this prefix.")
-                    return
+                    sharing = ["programs NAGO could not check"]
                 if not sharing:
-                    self._stop_whole_launch(gid, gname, proc, pfx)
+                    self._stop_whole_launch(game, proc, pfx)
                 elif verified and not session.started and not session.launcher and proc.poll() is None:
                     # Shared prefix and nothing recognisable yet. The runner's
                     # process group can hold the wineserver's helpers that the
@@ -198,10 +204,12 @@ class Termination:
                         self.status_warning.emit("Could not stop the runner.")
                         return
                 else:
-                    them = "them" if len(sharing) > 1 else "it"
-                    self.status_warning.emit(f"This Wine prefix is also used by {', '.join(sharing)}. "
-                                             f"Close {them} first, then try again.")
-                    return
+                    # Asking the user to close the other program first was a
+                    # deadlock when that program is the frozen one (game and
+                    # launcher Utility each pointed at the other). Ask instead.
+                    if not self._confirm_stop_prefix(gname, sharing, entry, gid):
+                        return
+                    self._stop_whole_launch(game, proc, pfx)
             if session is not None:
                 session.forced = True
         else:
@@ -252,9 +260,25 @@ class Termination:
                 names.append("a program that was already running")
         return names
 
-    def _stop_whole_launch(self, gid: int, gname: str, proc, pfx: str) -> None:
-        """Nothing else uses the prefix: kill the runner's process group, then
-        end the prefix's wineserver and anything left with that WINEPREFIX."""
+    def _confirm_stop_prefix(self, gname: str, users, entry, gid: int) -> bool:
+        """Second prompt when stopping this entry means stopping the whole
+        prefix. False if declined or if the session changed meanwhile."""
+        verb = "use" if len(users) > 1 or users[0].endswith("programs") else "uses"
+        box = NAGOMessageBox(
+            "warning", "Stop Everything in the Prefix?",
+            f"<b>{', '.join(users)}</b> also {verb} this Wine prefix, so NAGO can't stop "
+            f"<b>{gname}</b> on its own.<br><br>Stop everything in the prefix? "
+            f"Unsaved progress in all of them will be lost.",
+            parent=self.parent(), buttons=("Stop Everything", "Cancel"),
+            default_button="Cancel")
+        box.exec()
+        return (box.result_label() == "Stop Everything"
+                and self._running_games.get(gid) is entry)
+
+    def _stop_whole_launch(self, game: dict, proc, pfx: str) -> None:
+        """Kill the runner's process group, then end the prefix's wineserver
+        and every process left in it."""
+        gid, gname = game["id"], game.get("name", "Game")
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except OSError:
@@ -262,17 +286,38 @@ class Termination:
                 proc.kill()
             except OSError:
                 pass   # Already gone. The sweep below still clears the prefix.
+        # The runner got WINEPREFIX spelled as stored (symlinks kept), and
+        # _exact_prefix_pids matches that literally. pfx is the resolved form.
+        try:
+            literal = str(resolve_prefix(game, persist=False))
+        except Exception:
+            literal = pfx
         # Claim the tool DPI restore now and run it after the sweep: the exit
         # poll would fire it during the sweep, which would kill its own
         # `reg delete` (same WINEPREFIX) and leave the override applied.
         dpi = self._tool_dpi_restore.pop(gid, None)
 
         def sweep():
-            _kill_wineserver_for_prefix(
-                pfx, log_fn=lambda msg: _NAGOLog.launch(f"[force-terminate] {gname}: {msg}"))
+            log = lambda msg: _NAGOLog.launch(f"[force-terminate] {gname}: {msg}")
+            _kill_wineserver_for_prefix(literal, log_fn=log)
+            # Entries sharing the prefix may spell it differently (symlink
+            # alias, trailing /pfx). Same real folder means same wineserver,
+            # so the user's "Stop Everything" covers them too.
+            try:
+                rest = [int(d.name) for d, key in iter_wine_prefixes(skip_pid=str(os.getpid()))
+                        if key == pfx]
+            except OSError:
+                rest = []
+            for pid in rest:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            if rest:
+                log(f"{len(rest)} more process(es) under other spellings of the prefix killed")
             if dpi:
                 _restore_tool_dpi(*dpi)
-                _NAGOLog.launch(f"[force-terminate] {gname}: tool DPI restored after sweep")
+                log("tool DPI restored after sweep")
 
         # wineserver -k can take 5 s. Never block the UI thread on it.
         threading.Thread(target=sweep, name="nago-force-sweep", daemon=True).start()

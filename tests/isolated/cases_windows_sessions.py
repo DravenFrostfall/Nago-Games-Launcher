@@ -254,18 +254,20 @@ class _SyncThread:
 class StuckSessionTests(SessionCase):
     """Force Terminate and leftover services must always be able to end a session."""
 
-    def force(self, peers=()):
+    def force(self, peers=(), everything="Cancel", game=None):
         warn = []
         self.host.status_warning.connect(warn.append)
         self.replace(self.host, "_prefix_peers_running", return_value=list(peers))
         self.replace(termination.threading, "Thread", _SyncThread)
+        self.replace(termination, "iter_wine_prefixes", return_value=[])
         sweep = self.replace(termination, "_kill_wineserver_for_prefix")
         with (patch.object(termination, "NAGOMessageBox") as prompt,
               patch.object(os, "getpgid", return_value=999),
               patch.object(os, "killpg") as group,
               patch.object(termination, "stop_verified", return_value=1) as stop):
-            prompt.return_value.result_label.return_value = "Force Terminate"
-            self.host.terminate(self.game)
+            self.prompts = prompt
+            prompt.return_value.result_label.side_effect = ["Force Terminate", everything]
+            self.host.terminate(game or self.game)
         return warn, group, sweep, stop
 
     def assert_whole_launch_stopped(self, warn, group, sweep, stop):
@@ -296,15 +298,36 @@ class StuckSessionTests(SessionCase):
         group.assert_called_once()
         self.assertEqual(sweep.call_args.args[0], self.session.prefix)
 
-    def test_shared_prefix_keeps_other_programs(self):
+    def test_shared_prefix_asks_before_stopping_others(self):
         self.observe(1, [CLIENT, GAME])
         self.observe(60, [CLIENT])
         warn, group, sweep, stop = self.force(peers=["Rockstar Launcher"])
+        self.assertIn("Rockstar Launcher", self.prompts.call_args.args[2])
         group.assert_not_called()
         sweep.assert_not_called()
-        self.assertIn("Rockstar Launcher", warn[0])
+        self.assertFalse(self.session.forced)
 
-    def test_program_running_before_launch_blocks_sweep(self):
+    def test_frozen_game_beside_launcher_utility_is_never_a_dead_end(self):
+        self.observe(1, [CLIENT, GAME])
+        self.observe(60, [CLIENT])
+        self.assert_whole_launch_stopped(*self.force(peers=["Rockstar Launcher"],
+                                                     everything="Stop Everything"))
+
+    def test_launcher_utility_beside_frozen_game_is_never_a_dead_end(self):
+        game = dict(self.game, is_tool=1, exe_path=str(self.root /
+                    "drive_c/program files/rockstar games/launcher/launcher.exe"))
+        self.session = windows.WindowsSession(game, self.root, [], self.proc)
+        self.host._windows[1] = self.session
+        self.host._entries[1] = game
+        self.observe(1, [CLIENT])
+        self.replace(termination, "snapshot", return_value=(self.session.prefix, [CLIENT, GAME]))
+        warn, group, sweep, stop = self.force(peers=["Red Dead Redemption 2"], game=game)
+        sweep.assert_not_called()
+        warn, group, sweep, stop = self.force(peers=["Red Dead Redemption 2"], game=game,
+                                              everything="Stop Everything")
+        self.assert_whole_launch_stopped(warn, group, sweep, stop)
+
+    def test_program_running_before_launch_is_named(self):
         self.session = windows.WindowsSession(self.game, self.root, [OTHER], self.proc)
         self.host._windows[1] = self.session
         self.observe(1, [OTHER, CLIENT])
@@ -312,7 +335,7 @@ class StuckSessionTests(SessionCase):
         warn, group, sweep, _ = self.force()
         group.assert_not_called()
         sweep.assert_not_called()
-        self.assertIn("already running", warn[0])
+        self.assertIn("already running", self.prompts.call_args.args[2])
 
     def test_verified_game_still_only_stops_targets(self):
         self.observe(1, [CLIENT, GAME])

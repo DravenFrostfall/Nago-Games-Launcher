@@ -157,9 +157,10 @@ Disabling upscaling preserves both settings.
   Card Force Terminate verifies Wine process identities with pidfds.
   With no identified game process (launcher or helper left open, exe not
   recognised, no snapshot, failed watch) it kills the runner's group and
-  sweeps the prefix, but only when no other entry or pre-launch program
-  uses it; otherwise it names them and refuses. Shared prefixes never get
-  killpg: the runner's group can hold the wineserver's helpers.
+  sweeps the prefix when no other entry or pre-launch program uses it.
+  Otherwise a second prompt names them and offers Stop Everything; never
+  refuse outright (frozen game + launcher Utility deadlocked). The sweep
+  matches the literal WINEPREFIX, then every alias of the real folder.
   awaiting_client only lengthens the leftover-service grace (45 s), and
   ends once a client came and went (cancelled sign-in): protecting
   services forever left the card on Running. Test sign-in, playtime, HDR,
