@@ -262,8 +262,8 @@ class _ResizableDialog(_NAGODialog):
 
 class NAGOHoldButton(QPushButton):
     """Press and hold to confirm a destructive action. The button fills from
-    left to right in red over HOLD_MS; letting go early drains it back and
-    nothing happens. Only a completed hold emits clicked, so callers connect
+    left to right in red over HOLD_MS; letting go early empties it at once
+    and nothing happens, so every attempt starts from zero. Only a completed hold emits clicked, so callers connect
     clicked as usual. setHoldRequired(False) makes it a normal click button.
 
     Space works the same as the mouse. autoDefault is off on purpose: a
@@ -271,7 +271,6 @@ class NAGOHoldButton(QPushButton):
     hold entirely."""
 
     HOLD_MS = 1000
-    DRAIN_MS = 220
 
     def __init__(self, text: str, parent=None):
         super().__init__(text, parent)
@@ -305,12 +304,19 @@ class NAGOHoldButton(QPushButton):
         self.update()
 
     def _run(self, target: float, ms: int):
+        start = self._progress
         self._anim.stop()
-        self._anim.setStartValue(self._progress)
+        # Setting values on a stopped animation makes Qt emit valueChanged
+        # for its old position. After a finished drain that position is the
+        # end, so setEndValue(1.0) reported 100% and the next press deleted
+        # instantly. Read the start first and mute the setup.
+        self._anim.blockSignals(True)
+        self._anim.setStartValue(start)
         self._anim.setEndValue(target)
-        span = abs(target - self._progress)
-        self._anim.setDuration(max(1, int(ms * span)))
-        self._anim.setEasingCurve(QEasingCurve.Type.Linear if target else QEasingCurve.Type.OutCubic)
+        self._anim.setDuration(max(1, int(ms * abs(target - start))))
+        self._anim.setEasingCurve(QEasingCurve.Type.Linear)
+        self._anim.blockSignals(False)
+        self._progress = start
         self._anim.start()
 
     def _start(self):
@@ -321,10 +327,15 @@ class NAGOHoldButton(QPushButton):
     def _stop(self):
         self.setDown(False)
         if not self._done:
-            self._run(0.0, self.DRAIN_MS)
+            # Owner's call: letting go resets to empty, no drain animation.
+            self._anim.stop()
+            self._progress = 0.0
+            self.update()
 
     def _on_finished(self):
-        if self._progress >= 1.0 and not self._done:
+        # isDown: only a hold still in progress may confirm, whatever the
+        # animation reports.
+        if self._progress >= 1.0 and not self._done and self.isDown():
             self._done = True
             self.setDown(False)
             self.click()                     # emits clicked; no mouse events

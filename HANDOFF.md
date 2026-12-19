@@ -133,10 +133,13 @@ Disabling upscaling preserves both settings.
 - **Text size.** Nothing below 13px (MIN_TEXT_PX, guarded by
   test_text_floor). Dialog text 15px, titles 18px. See AGENTS.md. When the
   floor makes text clip, shorten the wording (OptiPatcher's description).
-- **Hold to confirm.** NAGOHoldButton fills red over 1 s; release early
-  drains it. Used by Remove (only when installation, prefix or save backups
-  are on), Delete Prefix, Delete Permanently and save backup deletes. Space
-  holds too; autoDefault is off so Enter can't skip the hold.
+- **Hold to confirm.** NAGOHoldButton fills red over 1 s; letting go resets
+  it to empty at once (owner's choice, no drain). Used by Remove (only when
+  installation, prefix or save backups are on), Delete Prefix, Delete
+  Permanently and save backup deletes. Space holds too; autoDefault is off
+  so Enter can't skip the hold. _run mutes the animation while setting it
+  up: Qt emitted the old end value and a second press deleted instantly.
+  _on_finished clicks only while isDown().
 - **Launcher import.** Add Game → Import is one dropdown: found apps,
   a divider, then Utilities whose exe is a known launcher (launcher_kind:
   Galaxy, Ubisoft, Rockstar, EA, Battle.net; Epic left out because its

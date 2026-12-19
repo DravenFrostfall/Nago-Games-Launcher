@@ -32,7 +32,7 @@ class HoldButton(DesktopCase):
 
     def button(self):
         b = NAGOHoldButton("Delete")
-        b.HOLD_MS, b.DRAIN_MS = 120, 20
+        b.HOLD_MS = 120
         hit = MagicMock()
         b.clicked.connect(hit)
         b.resize(120, 34)
@@ -40,15 +40,43 @@ class HoldButton(DesktopCase):
         self.addCleanup(b.close)
         return b, hit
 
-    def test_letting_go_early_does_nothing(self):
+    def test_letting_go_early_resets_and_does_nothing(self):
         b, hit = self.button()
         self.assertEqual(b.text(), "Hold to Delete")
         b.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
         self.wait(40)
+        self.assertGreater(b._progress, 0.0)
         b.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease))
+        self.assertEqual(b._progress, 0.0)       # at once, no drain
         self.wait(200)
         hit.assert_not_called()
         self.assertEqual(b._progress, 0.0)
+
+    def test_second_press_after_letting_go_still_needs_a_full_hold(self):
+        # A finished animation was left at its end, and the next press
+        # jumped to 100% and clicked at once.
+        b, hit = self.button()
+        for gap in (0, 60):
+            b.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
+            self.wait(60)
+            b.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease))
+            self.wait(gap)
+            b.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
+            self.assertLess(b._progress, 0.5)
+            self.wait(15)
+            b.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease))
+            self.wait(150)
+            hit.assert_not_called()
+        b.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
+        self.wait_for(lambda: hit.called)
+        b.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease))
+        hit.assert_called_once()
+
+    def test_animation_end_without_a_held_button_never_clicks(self):
+        b, hit = self.button()
+        b._progress = 1.0
+        b._on_finished()
+        hit.assert_not_called()
 
     def test_a_full_hold_clicks_once(self):
         b, hit = self.button()
