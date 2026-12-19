@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, QEvent, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
-    QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPen,
+    QColor, QCursor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
@@ -32,6 +32,10 @@ from .optiscaler import asi_loader_file
 # Qt's QAbstractItemView::separator QSS rule is unreliable on Linux — the style
 # engine often ignores it entirely. This delegate draws separators manually.
 # ── Custom ComboBox with styled popup ─────────────────────────────────────────
+# Item icons in NAGOComboBox popups (e.g. the Add Game launcher dropdown).
+_COMBO_ICON_PX = 18
+
+
 class _ComboItemLabel(QLabel):
     """Popup item row — a QLabel that additionally paints an accent checkmark
     on the right when it represents the combo's current selection. Painted, not
@@ -43,6 +47,7 @@ class _ComboItemLabel(QLabel):
         self._detail = detail or ""
         self._warn = warn
         self._detail_x = None   # set by the popup: shared column start
+        self._icon = None       # QIcon painted in the left margin, if the item has one
 
     def detail_font(self) -> QFont:
         f = QFont(self.font())
@@ -56,6 +61,11 @@ class _ComboItemLabel(QLabel):
 
     def paintEvent(self, event):
         super().paintEvent(event)
+        if self._icon is not None:
+            s = _COMBO_ICON_PX
+            p = QPainter(self)
+            self._icon.paint(p, 12, (self.height() - s) // 2, s, s)
+            p.end()
         if self._detail:
             # Muted second column. The popup sets _detail_x to one shared x
             # just past its longest name, so extras sit next to their names
@@ -188,8 +198,14 @@ class _NAGOComboPopup(QFrame):
                                        warn=bool(idx.data(_COMBO_DETAIL_WARN_ROLE)))
                 # Right margin reserves the checkmark zone on every row so text
                 # alignment is uniform and never underlaps the check. The detail
-                # column's x is set after all rows exist (below).
-                item.setContentsMargins(12, 7, 30, 7)
+                # column's x is set after all rows exist (below). An item icon
+                # sits in the left margin, so its text starts past it.
+                icon = idx.data(Qt.ItemDataRole.DecorationRole)
+                left = 12
+                if isinstance(icon, QIcon) and not icon.isNull():
+                    item._icon = icon
+                    left = 12 + _COMBO_ICON_PX + 8
+                item.setContentsMargins(left, 7, 30, 7)
                 item.setFixedHeight(self._ROW_H)
                 if is_disabled:
                     item.setObjectName("comboItemDisabled")
@@ -210,9 +226,10 @@ class _NAGOComboPopup(QFrame):
         if _named:
             for it in _named:
                 it.ensurePolished()
-            _nx = max(it.fontMetrics().horizontalAdvance(it.text()) for it in _named)
+            _nx = max(it.contentsMargins().left() + it.fontMetrics().horizontalAdvance(it.text())
+                      for it in _named)
             for it in _named:
-                it._detail_x = 12 + _nx + 24
+                it._detail_x = _nx + 24
 
         # keyboard cursor starts at current index
         cur = combo.currentIndex()

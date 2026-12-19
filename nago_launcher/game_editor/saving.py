@@ -102,6 +102,11 @@ def validate(dialog) -> ValidatedEntry | None:
         _NAGOLog.session(f"[add-game] '{name}': GOG Linux build — saved as Native")
 
     db_game_type = "native" if _gog_native else kind
+    # Launcher Utility imports ride the GOG import path in the dialog, but
+    # only Galaxy's games are GOG games. The rest are Proton games.
+    _util_pick = dialog._utility_import() if hasattr(dialog, "_utility_import") else None
+    if _util_pick and not _gog_native:
+        db_game_type = _util_pick.get("game_type") or "proton"
     proton_path = dialog.proton_selector.selected_path() if db_game_type in ("proton", "gog") else ""
 
     # ── Validate install_dir field (Add Game only) ───────────────────────
@@ -184,6 +189,11 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
             _stored_rating = float(dialog.game.get("rating") or 0)
 
     choice = dialog._prefix_choice()
+    # A game imported from a launcher Utility borrows that Utility's prefix,
+    # where the launcher it needs is installed.
+    _util_pick = dialog._utility_import() if hasattr(dialog, "_utility_import") else None
+    if _util_pick and db_game_type in ("proton", "gog"):
+        choice = _util_pick["utility_prefix"]
     return {
         "name":                name,
         "exe_path":            exe_value,

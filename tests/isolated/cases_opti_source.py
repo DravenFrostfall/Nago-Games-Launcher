@@ -104,7 +104,7 @@ class EditDialogTests(cases_dialog.DialogCase):
             palette = self.app.palette()
             theme._apply_stylesheet(self.app, profile.load_config())
             self.addCleanup(self.app.setPalette, palette)
-            self.addCleanup(self.app.setStyleSheet, "")
+            self.addCleanup(theme.restyle_app, self.app, "")
             d._target_screen = lambda: None
             d._lock_height()
             d._v2_go("display")
@@ -267,7 +267,7 @@ class EditDialogTests(cases_dialog.DialogCase):
         palette = self.app.palette()
         theme._apply_stylesheet(self.app, profile.load_config())
         self.addCleanup(self.app.setPalette, palette)
-        self.addCleanup(self.app.setStyleSheet, "")
+        self.addCleanup(theme.restyle_app, self.app, "")
         self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
         self.con.commit()
 

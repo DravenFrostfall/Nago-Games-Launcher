@@ -3,6 +3,7 @@ import json
 import shutil
 from unittest.mock import Mock, patch
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog
 
 from nago_launcher import config as profile, db, game_dialog, launch, launch_build, main_window, settings_page
@@ -71,7 +72,7 @@ class DialogTests(DialogCase):
         from nago_launcher.game_editor import backups
 
         self.addCleanup(self.app.setPalette, self.app.palette())
-        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        self.addCleanup(theme.restyle_app, self.app, self.app.styleSheet())
         icons._load_inter_font()
         theme._apply_stylesheet(self.app, self.config)
 
@@ -447,6 +448,67 @@ class DialogTests(DialogCase):
         with patch.object(GameDialog, "exec", cancel):
             self.page._edit_game(original.copy())
         self.assertEqual(self.row(), original)
+
+    def test_import_from_launcher_utility_borrows_its_prefix(self):
+        from launcher_fixture import ROCKSTAR_EXE, make_launcher_prefix
+        from nago_launcher.proton import _COMBO_DETAIL_ROLE
+        pfx = make_launcher_prefix(self.root / "Rockstar@9")
+        cur = self.con.execute(
+            "INSERT INTO games(name,game_type,exe_path,is_tool,prefix_path,prefix_owned,proton_path) "
+            "VALUES ('Rockstar Games Launcher','proton',?,1,?,1,'GE-Proton')",
+            (str(pfx / ROCKSTAR_EXE), str(pfx)))
+        self.con.commit()
+        value = f"utility:{cur.lastrowid}"
+        from nago_launcher.game_editor import general
+        self.replace(general, "_is_steam_installed", return_value=True)
+
+        def pick(d, name):
+            rows = {d._v2a_list.item(r).text(): r for r in range(d._v2a_list.count())}
+            d._v2a_list.setCurrentRow(rows[name])
+            self.assertEqual(d.name_input.toPlainText(), name)
+            return rows
+
+        d = GameDialog(self.config)
+        d._v2a_go("import")
+        combo = d._v2a_src_combo
+        i = combo.findData(value)
+        self.assertGreater(i, 0)
+        self.assertEqual(combo.itemText(i), "Rockstar Games Launcher")
+        self.assertEqual(combo.itemData(i, _COMBO_DETAIL_ROLE), "5 games")
+        self.assertFalse(combo.itemIcon(i).isNull())
+        # Apps first, then a divider, then launcher Utilities.
+        self.assertIsNone(combo.itemData(i - 1))
+        combo.setCurrentIndex(i)
+        self.assertEqual(d._v2a_source(), value)
+        self.assertEqual(d._v2a_count.text(), "5 games to import")
+        self.assertEqual(d._v2a_pill.text(), "Rockstar")
+        pick(d, "Red Dead Redemption 2")
+        d._save()
+        self.assertEqual(d.result(), QDialog.DialogCode.Accepted)
+        self.add_dialog(d)
+        row = self.row()
+        self.assertEqual((row["game_type"], row["is_tool"], row["umu_store"]), ("proton", 0, "none"))
+        self.assertTrue(row["exe_path"].endswith("Red Dead Redemption 2/RDR2.exe"))
+        self.assertEqual((row["prefix_path"], row["prefix_owned"]), (str(pfx), 0))
+        self.assertEqual(row["proton_path"], "GE-Proton")
+        self.assertEqual(profile.read_config("last_import_source"), value)
+
+        # The next Add opens on the same launcher; GOG games keep the GOG type
+        # and the one already added can't be picked again.
+        d = GameDialog(self.config)
+        d._v2a_go("import")
+        self.assertEqual(d._v2a_source(), value)
+        rows = pick(d, "The Witcher 3: Wild Hunt")
+        self.assertEqual(d._v2a_list.item(rows["Red Dead Redemption 2"]).flags(), Qt.ItemFlag.NoItemFlags)
+        d._save()
+        self.add_dialog(d)
+        row = self.row()
+        self.assertEqual((row["game_type"], row["umu_store"]), ("gog", "gog"))
+        self.assertEqual((row["prefix_path"], row["prefix_owned"]), (str(pfx), 0))
+
+    def test_add_utility_has_no_launcher_import(self):
+        d = GameDialog(self.config, as_tool=True)
+        self.assertEqual(d._launcher_utils, [])
 
     def test_add_tool_keeps_shared_prefix_unowned(self):
         shared = self.root / "shared"

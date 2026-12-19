@@ -1,6 +1,7 @@
 """Colours and theming: dark/light tokens, accent colours, stylesheet loading, card sizes and drop shadows."""
 
 import functools
+import gc
 import re
 
 from PyQt6.QtCore import QRectF, Qt
@@ -501,7 +502,25 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     # the plain #secondary / #primary rule.
     style += ('\nQPushButton#secondary[tight="true"], QPushButton#primary[tight="true"]'
               ' { padding-top: 0px; padding-bottom: 0px; }\n')
-    app.setStyleSheet(style)
+    restyle_app(app, style)
+
+
+def restyle_app(app, style: str) -> None:
+    """app.setStyleSheet with Python's cycle collector held off.
+
+    Restyling walks every live widget, running NAGO's Python event handlers
+    as it goes. A closed dialog that only reference cycles keep alive can be
+    collected inside one of those handlers, deleting widgets Qt is still
+    walking: a segfault. So collect first, then keep the collector paused
+    until Qt is done."""
+    gc.collect()
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        app.setStyleSheet(style)
+    finally:
+        if was_on:
+            gc.enable()
 
 
 # ── Card look (Settings › Library) ────────────────────────────────────────────

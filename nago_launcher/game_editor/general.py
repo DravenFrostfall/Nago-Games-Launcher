@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget,
 )
 
-from ..config import get_setting
+from ..config import get_setting, read_config
 from ..common import UTIL_NOUN
 from .. import editor_data
 from ..db import format_playtime
@@ -21,6 +21,7 @@ from ..stores import (
     nwjs_runtime_ok,
 )
 from ..install_detect import _format_last_played
+from ..launcher_import import launcher_utilities
 from .. import tooltips as tips
 
 
@@ -36,7 +37,12 @@ class GameControls:
             _heroic_ok     = _is_heroic_installed()
             _lutris_ok     = _is_lutris_installed()
             _minigalaxy_ok = _is_minigalaxy_installed()
-            _any_import_ok = _steam_ok or _heroic_ok or _lutris_ok or _minigalaxy_ok
+            # Store launchers installed as Utilities (Rockstar, Ubisoft, GOG
+            # Galaxy, ...). Add Utility never imports, so it skips the scan.
+            self._launcher_utils = ([] if self._entity == "tool"
+                                    else launcher_utilities())
+            _any_import_ok = (_steam_ok or _heroic_ok or _lutris_ok or _minigalaxy_ok
+                              or bool(self._launcher_utils))
 
             self._runner_btns = []
 
@@ -64,13 +70,17 @@ class GameControls:
                         # now includes disabled (undetected) sources, so [0] could
                         # be one that isn't installed. If none are enabled, pick
                         # nothing — same as the old empty-row behaviour.
+                        # The last source you imported from wins when it's
+                        # still there.
+                        _enabled = [b for b in self._import_src_btns if b.isEnabled()]
+                        _last = read_config("last_import_source", "")
                         _first_enabled = next(
-                            (b for b in self._import_src_btns if b.isEnabled()),
-                            None,
+                            (b for b in _enabled if b.property("importValue") == _last),
+                            _enabled[0] if _enabled else None,
                         )
                         if _first_enabled is not None:
                             self._on_import_source_picked(
-                                _first_enabled.text().strip().lower()
+                                _first_enabled.property("importValue")
                             )
                     else:
                         for _isb in self._import_src_btns:
@@ -126,8 +136,21 @@ class GameControls:
                 _ibtn.setIcon(store_icon(_svg_name, 18, _si_color))
                 _ibtn.setCheckable(True)
                 _ibtn.setEnabled(_idetected)
+                _ibtn.setProperty("importValue", _iv)
                 _ibtn.clicked.connect(
                     lambda _=False, v=_iv: self._on_import_source_picked(v)
+                )
+                _ibtn.setParent(self._park)
+                self._import_src_btns.append(_ibtn)
+            # One more per launcher Utility. Its value names the Utility's id,
+            # since two Utilities can hold the same launcher.
+            for _u in self._launcher_utils:
+                _ibtn = QPushButton(f"  {_u['name']}")
+                _ibtn.setCheckable(True)
+                _ibtn.setProperty("importValue", f"utility:{_u['id']}")
+                _ibtn.setProperty("importCount", _u["count"])
+                _ibtn.clicked.connect(
+                    lambda _=False, v=f"utility:{_u['id']}": self._on_import_source_picked(v)
                 )
                 _ibtn.setParent(self._park)
                 self._import_src_btns.append(_ibtn)

@@ -5,7 +5,9 @@ from pathlib import Path
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QFileDialog, QLabel, QMessageBox
 
-from ..config import browse_dir, get_setting, remember_browse_dir
+from ..config import (
+    browse_dir, get_setting, merge_save_config, read_config, remember_browse_dir,
+)
 from ..logs import _NAGOLog
 from ..icons import WINDOWS_EXE_EXTS
 from ..widgets_base import NAGOMessageBox
@@ -17,6 +19,7 @@ from ..stores import (
     steam_appid_from_exe_path,
 )
 from ..install_detect import _install_exe_rank, _InstalledExePicker, compute_install_result
+from ..launcher_import import find_launcher_games
 from .. import tooltips as tips
 
 
@@ -162,6 +165,10 @@ class GameSources:
         elif source == "minigalaxy":
             games = find_gog_games_minigalaxy()
             _src_label = "Minigalaxy"
+        elif source and source.startswith("utility:"):
+            _u = self._launcher_util(source)
+            games = find_launcher_games(_u) if _u else []
+            _src_label = _u["name"] if _u else "launcher"
         else:
             games = find_all_gog_games()
             _src_label = ""
@@ -189,6 +196,18 @@ class GameSources:
                 f"Found {len(games)} game{'s' if len(games) != 1 else ''}."
             )
         self.gog_combo.blockSignals(False)
+
+    def _launcher_util(self, value: str):
+        """The launcher Utility an import source value ('utility:<id>') names."""
+        return next((u for u in getattr(self, "_launcher_utils", ())
+                     if f"utility:{u['id']}" == value), None)
+
+    def _utility_import(self):
+        """The picked game when importing from a launcher Utility, else None."""
+        if not str(getattr(self, "_gog_import_source", None) or "").startswith("utility:"):
+            return None
+        data = self.gog_combo.currentData()
+        return data if isinstance(data, dict) and data.get("utility_prefix") else None
 
     def _rescan_gog(self):
         """GOG Rescan button: repopulate list, restore selection.
@@ -413,9 +432,14 @@ class GameSources:
             self._browse_exe()
 
     def _on_import_source_picked(self, val: str):
-        """Import sub-picker (Steam/Lutris/Heroic) — Add flow only."""
+        """Import sub-picker (Steam/Lutris/Heroic/launcher Utilities) — Add flow only."""
         for b in self._import_src_btns:
-            b.setChecked(b.text().strip().lower() == val)
+            b.setChecked(b.property("importValue") == val)
+        if val and read_config("last_import_source", "") != val:
+            try:
+                merge_save_config({"last_import_source": val})
+            except OSError as e:
+                _NAGOLog.session(f"[warn] could not remember import source: {e}")
         if hasattr(self, "_row2_stack"):
             self._row2_stack.setCurrentIndex(1 if val == "steam" else 2)
         if val == "steam":
@@ -435,6 +459,13 @@ class GameSources:
             # Populate BEFORE setting type_combo so the combo has games when
             # _on_type_change fires _on_gog_game_picked.
             self._populate_gog_games(source=val)
+            # A launcher's games run on the launcher's Proton by default.
+            _u = self._launcher_util(val)
+            if _u and _u.get("proton_path"):
+                try:
+                    self.proton_selector._set_current(_u["proton_path"])
+                except Exception as e:
+                    _NAGOLog.session(f"[warn] launcher import: Proton pre-fill failed: {e}")
             self.type_combo.setCurrentIndex(2)
             # If type_combo was already on index 2 (switching Heroic↔Lutris),
             # setCurrentIndex is a no-op and _on_type_change never fires —

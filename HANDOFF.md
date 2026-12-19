@@ -70,7 +70,9 @@ Disabling upscaling preserves both settings.
   vulkan-1.dll, which VKD3D-Proton bypasses via winevulkan.dll.
 - Launch RDR2 (and a Ubisoft/EA game if any) and read the timeline in the
   game log: which step is the long wait, and is "graphics up" the real game?
-  One isolated run at 1.5x failed once and passed twice after; test unknown.
+- Launcher import was tested only on a fake prefix (tests/isolated/
+  launcher_fixture.py). Check real Rockstar, Ubisoft and Galaxy prefixes:
+  names, chosen exes, and that the imported games launch.
 - Verify Proton caps, independent Overlay toggling and MangoHud pacing with
   rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
   for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
@@ -124,6 +126,16 @@ Disabling upscaling preserves both settings.
   drains it. Used by Remove (only when installation, prefix or save backups
   are on), Delete Prefix, Delete Permanently and save backup deletes. Space
   holds too; autoDefault is off so Enter can't skip the hold.
+- **Launcher import.** Add Game → Import is one dropdown: found apps,
+  a divider, then Utilities whose exe is a known launcher (launcher_kind:
+  Galaxy, Ubisoft, Rockstar, EA, Battle.net; Epic left out because its
+  games need launcher tokens). launcher_import.py reads system.reg
+  directly. Games borrow the Utility's prefix (_prefix_dropdown_choice) and
+  its Proton. Galaxy games save as GOG, others as Proton. Exe pick: GOG
+  manifest, registry exe, PlayGTAV.exe, then the biggest exe in the
+  shallowest folder. Last source is remembered (last_import_source).
+- **Restyle.** Use theme.restyle_app, never app.setStyleSheet directly: it
+  pauses gc so a collected dialog can't segfault the widget walk.
 - **Launch timeline.** Proton/GOG launches log which Windows programs start
   after Play and when (lifecycle/timeline.py), up to the game's renderer
   (+10 s for late helpers, 240 s cap). Watched by WINEPREFIX, not the

@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QColor, QFont, QFontMetrics
+from PyQt6.QtCore import QSize, Qt, QTimer
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon
 from PyQt6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSizePolicy,
     QTextEdit, QVBoxLayout, QWidget,
@@ -11,7 +11,10 @@ from PyQt6.QtWidgets import (
 
 from ..common import _util, UTIL_NOUN
 from .. import editor_data
-from ..theme import _current_theme, _t
+from ..theme import _current_theme, _t, _tint
+from ..icons import ph_icon, store_icon
+from ..proton import _COMBO_DETAIL_ROLE
+from ..launcher_import import LAUNCHER_LABELS
 from ..widgets_base import NAGOCheckBox
 from ..combos import _AdaptiveStack, NAGOComboBox
 from ..widgets import (
@@ -296,9 +299,7 @@ class AddGameLayout:
         _items = ([("proton", "cpu", UTIL_NOUN, f"Windows {_util}")] if is_tool else
                   [("native", "app-window", "Native", "Linux game"),
                    ("proton", "cpu", "Proton", "Windows game"),
-                   ("import", "stack", "Import",
-                    " · ".join(b.text().strip() for b in self._import_src_btns if b.isEnabled())
-                    or "No launchers found")])
+                   ("import", "stack", "Import", self._v2a_import_status())])
         _btn_for = {b.property("runnerValue"): b for b in self._runner_btns}
         for _key, _ic, _lb, _st in _items:
             it = _SegTab(_ic, _lb)
@@ -362,28 +363,44 @@ class AddGameLayout:
         _ch = QHBoxLayout()
         _ch.setContentsMargins(0, 0, 0, 0)
         _ch.setSpacing(6)
-        # Only launchers that were actually found get a button; they share
-        # the row evenly. Icons stay while they fit (up to three buttons) —
-        # with all four, "Minigalaxy" plus its icon can't fit a quarter of
-        # the card, so the row goes text-only rather than clipping.
-        # Shown as NAGO's choice bar; the old buttons stay (hidden) as the
-        # state the rest of the dialog reads, and the bar clicks them.
+        # One dropdown of the launchers that were actually found: the apps
+        # (Steam, Heroic, ...) first, then launcher Utilities with their game
+        # counts. A button bar ran out of room at four sources. The old
+        # buttons stay (hidden) as the state the rest of the dialog reads,
+        # and the dropdown clicks them.
         _found = [b for b in self._import_src_btns if b.isEnabled()]
         for _sb in self._import_src_btns:
             _sb.setParent(self._v2a_import)
             _sb.hide()
             if _sb.isEnabled():
                 _sb.clicked.connect(lambda _=False: self._v2a_after_source())
+        self._v2a_src_combo = None
         if _found:
-            _icons = None if len(_found) >= 4 else [b.icon() for b in _found]
-            self._v2a_src_bar = NAGOChoiceBar(
-                [b.text().strip() for b in _found],
-                next((i for i, b in enumerate(_found) if b.isChecked()), -1),
-                height=30, icons=_icons)
-            self._v2a_src_bar.changed.connect(lambda k, f=_found: f[k].click())
-            for _i, _sb in enumerate(_found):
-                _sb.toggled.connect(lambda on, i=_i: on and self._v2a_src_bar.setCurrent(i))
-            _ch.addWidget(self._v2a_src_bar, 1)
+            _combo = self._v2a_src_combo = NAGOComboBox()
+            _apps = [b for b in _found
+                     if not str(b.property("importValue")).startswith("utility:")]
+            _utils = [b for b in _found if b not in _apps]
+            for _b in _apps:
+                _combo.addItem(_b.icon(), _b.text().strip(), _b.property("importValue"))
+            if _apps and _utils:
+                _combo.insertSeparator(_combo.count())
+            for _b in _utils:
+                _n = int(_b.property("importCount") or 0)
+                _combo.addItem(self._v2a_util_icon(_b.property("importValue")),
+                               _b.text().strip(), _b.property("importValue"))
+                _combo.setItemData(_combo.count() - 1, f"{_n} game{'' if _n == 1 else 's'}",
+                                   _COMBO_DETAIL_ROLE)
+            _combo.setIconSize(QSize(18, 18))
+            # Bound methods, not closures over the combo: closures add
+            # reference cycles that keep a closed dialog around for the
+            # cycle collector (see theme.restyle_app).
+            self._v2a_src_by_val = {b.property("importValue"): b for b in _found}
+            _combo.currentIndexChanged.connect(self._v2a_src_picked)
+            for _sb in _found:
+                _sb.toggled.connect(self._v2a_src_sync)
+                if _sb.isChecked():
+                    self._v2a_src_show(_sb)
+            _ch.addWidget(_combo, 1)
         _iv.addLayout(_ch)
         self._v2a_search = QLineEdit()
         self._v2a_search.setObjectName("dlgInput")
@@ -431,6 +448,44 @@ class AddGameLayout:
         self._v2a_list_src = None
         self._v2a_sync()
 
+    def _v2a_src_picked(self, i: int):
+        """Dropdown pick → click that source's hidden button."""
+        b = self._v2a_src_by_val.get(self._v2a_src_combo.itemData(i))
+        if b is not None and not b.isChecked():
+            b.click()
+
+    def _v2a_src_sync(self, on: bool):
+        """A source button turned on (by any path) → show it in the dropdown."""
+        if on and self.sender() is not None:
+            self._v2a_src_show(self.sender())
+
+    def _v2a_src_show(self, button):
+        c = self._v2a_src_combo
+        i = c.findData(button.property("importValue"))
+        if i >= 0 and i != c.currentIndex():
+            c.blockSignals(True)
+            c.setCurrentIndex(i)
+            c.blockSignals(False)
+
+    def _v2a_import_status(self) -> str:
+        """The Import tab's second line: up to two launcher names, else a count."""
+        names = [b.text().strip() for b in self._import_src_btns if b.isEnabled()]
+        if not names:
+            return "No launchers found"
+        return " · ".join(names) if len(names) <= 2 else f"{len(names)} launchers"
+
+    def _v2a_util_icon(self, value: str) -> QIcon:
+        """A launcher Utility's own icon when it has one, else GOG's mark for
+        Galaxy and the Utilities icon for the rest."""
+        u = self._launcher_util(value) or {}
+        path = u.get("icon_path") or ""
+        if path and Path(path).is_file():
+            return QIcon(path)
+        color = "#18181b" if _current_theme() == "light" else _tint("#ffffff")
+        if u.get("kind") == "gog":
+            return store_icon("gogdotcom", 18, color)
+        return ph_icon("toolbox", 18)
+
     def _v2a_go(self, key: str):
         """Nav click → the matching runner pill (exactly as clicking it did)."""
         it = self._v2a_nav.get(key)
@@ -444,7 +499,7 @@ class AddGameLayout:
     def _v2a_source(self) -> str:
         for b in getattr(self, "_import_src_btns", []):
             if b.isChecked():
-                return b.text().strip().lower()
+                return str(b.property("importValue") or "")
         return ""
 
     def _v2a_sync(self):
@@ -474,6 +529,12 @@ class AddGameLayout:
         self._v2a_proton.setVisible(run == "proton" or (run == "import" and kind == "gog"))
         _key = self._v2a_source() if run == "import" else run
         _p = self._V2A_PILLS.get(_key) or self._V2A_PILLS["proton"]
+        _u = self._launcher_util(_key) if _key.startswith("utility:") else None
+        if _u:
+            # Launcher imports: the launcher's name, in GOG's colours for
+            # Galaxy and Proton's for the rest (they run as Proton games).
+            _base = self._V2A_PILLS["minigalaxy" if _u["kind"] == "gog" else "proton"]
+            _p = (LAUNCHER_LABELS[_u["kind"]], *_base[1:])
         lt = _current_theme() == "light"
         self._v2a_pill.setText(_p[0])
         self._v2a_pill.setStyleSheet(
@@ -536,7 +597,9 @@ class AddGameLayout:
             # in the field from the source's automatic first pick.
             self.name_input.setPlainText("")
         if lst.count() == 0:
-            _e = QListWidgetItem(f"No installed {src.capitalize() or ''} games found".replace("  ", " "))
+            _u = self._launcher_util(src) if src.startswith("utility:") else None
+            _e = QListWidgetItem(f"No games found in {_u['name']}" if _u else
+                                 f"No installed {src.capitalize() or ''} games found".replace("  ", " "))
             _e.setFlags(Qt.ItemFlag.NoItemFlags)
             lst.addItem(_e)
         elif cur_row >= 0:

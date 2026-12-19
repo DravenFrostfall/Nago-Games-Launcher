@@ -22,6 +22,14 @@ class HoldButton(DesktopCase):
             self.app.processEvents()
             time.sleep(0.005)
 
+    def wait_for(self, done, ms=3000):
+        """Until done() or ms pass. A fixed wait failed on a busy CPU, where
+        the 120 ms animation ran late."""
+        end = time.monotonic() + ms / 1000
+        while not done() and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.005)
+
     def button(self):
         b = NAGOHoldButton("Delete")
         b.HOLD_MS, b.DRAIN_MS = 120, 20
@@ -45,7 +53,8 @@ class HoldButton(DesktopCase):
     def test_a_full_hold_clicks_once(self):
         b, hit = self.button()
         b.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress))
-        self.wait(250)
+        self.wait_for(lambda: hit.called)
+        self.wait(50)       # no second click while still held
         b.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease))
         hit.assert_called_once()
 
@@ -53,7 +62,8 @@ class HoldButton(DesktopCase):
         b, hit = self.button()
         self.assertFalse(b.autoDefault())
         b.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
-        self.wait(250)
+        self.wait_for(lambda: hit.called)
+        self.wait(50)
         hit.assert_called_once()
 
     def test_plain_click_when_hold_is_off(self):

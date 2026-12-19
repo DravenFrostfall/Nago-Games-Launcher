@@ -235,7 +235,7 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         from nago_launcher import theme, tooltips
 
         self.addCleanup(self.app.setPalette, self.app.palette())
-        self.addCleanup(self.app.setStyleSheet, self.app.styleSheet())
+        self.addCleanup(theme.restyle_app, self.app, self.app.styleSheet())
         cfg = profile.load_config()
         theme._apply_stylesheet(self.app, cfg)
         page = settings_page.SettingsPage(cfg)
