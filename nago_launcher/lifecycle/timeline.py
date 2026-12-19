@@ -138,19 +138,19 @@ class LaunchTimelineWatch:
                     roles = session.classify(rows)
                     exact, related, helpers = roles
                     tree = _proc_tree_pids(session.runner_pid) if related and code is None else set()
-                    sample = session.observe(now, rows, tree, code, _dx_scan_maps, roles)
+                    sample = session.observe(now, rows, tree, _dx_scan_maps, roles)
                     if not logged:
                         visible = exact | helpers | session.alive()
                         tl.observe(now, [(p, path) for p, path in rows if p in visible])
                         if sample:
                             tl.graphics(now, sample.name.decode("utf-8", "replace"), sample.api)
                         settled = tl.graphics_at is not None and now - tl.graphics_at >= TIMELINE_SETTLE_S
-                        if settled or session.finished or now - clicked >= TIMELINE_MAX_S:
-                            if not session.finished and tl.graphics_at is None:
+                        if settled or runner_exit is not None or now - clicked >= TIMELINE_MAX_S:
+                            if runner_exit is None and tl.graphics_at is None:
                                 tl.ended = "timing window ended without a confirmed game renderer"
                             self._timeline_result.emit(token, tl.lines(name))
                             logged = True
-                    if session.finished:
+                    if runner_exit is not None:
                         return
                     session.stop.wait(2 if logged else (0.5 if now - spawned < 15 else 1.0))
             except Exception as exc:

@@ -137,12 +137,12 @@ Disabling upscaling preserves both settings.
 - **Restyle.** Use theme.restyle_app, never app.setStyleSheet directly: it
   pauses gc so a collected dialog can't segfault the widget walk.
 - **Windows sessions.** programs.py shares launcher identities. Snapshot
-  before spawn in launch.py. Only an existing client in the same prefix
-  or a tracked peer selects runinprefix. Never start or retain a store
-  client for reuse. Check comet's port before refreshing credentials.
-  lifecycle/windows.py follows matching images across handoffs. Allow
-  120 s for sign-in and 10 s for launcher restarts after graphics detection.
-  The timeline ends separately. Graphics evidence cannot prove playability.
+  before spawn in launch.py. Only tracked prefix peers select runinprefix.
+  Never start or retain a store client for reuse. Check comet's port before
+  refreshing credentials. RDR2 can load Vulkan and disappear while Rockstar
+  signs in. Never finish a session while the runner is live. A verified
+  game PID may delay cleanup after runner exit. No handoff timers. Retest
+  through the main menu and quit. Check HDR, playtime and backup timing.
   Card Force Terminate verifies Wine process identities with pidfds.
   Never sweep a whole prefix from the card. Test sign-in, playtime, HDR,
   backups, upscaling and termination beside a second live Utility.

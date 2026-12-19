@@ -36,34 +36,33 @@ class WindowsSessionTests(DesktopCase):
 
     def observe(self, now, rows, code=None, tree=()):
         self.proc.poll.return_value = code
-        self.session.observe(now, rows, set(tree), code, self.graphics)
+        self.session.observe(now, rows, set(tree), self.graphics)
         self.host._poll_running_games()
 
-    def test_authentication_and_runner_handoff_before_exit_actions(self):
-        self.graphics.return_value = None
-        self.observe(1, [GAME])
-        self.observe(2, [CLIENT], 0)
-        self.observe(45, [CLIENT], 0)
+    def test_rdr2_rockstar_sign_in_cannot_trigger_exit_actions(self):
+        self.graphics.return_value.api = "vulkan"
+        self.observe(2.6, [GAME])
+        self.assertEqual(self.session.rendered, 2.6)
+        self.observe(21, [CLIENT])
+        self.observe(32, [CLIENT])
+        self.observe(150, [CLIENT])
         self.finish.assert_not_called()
-        self.graphics.return_value = SimpleNamespace(name=b"rdr2.exe", api="dx12", launcher=False)
-        self.observe(50, [CLIENT, (41, GAME[1])], 0)
+        self.assertTrue(self.host.busy(1))
+        self.observe(155, [CLIENT, (41, GAME[1])])
         self.assertEqual(self.session.alive(), {41})
-        self.assertEqual(self.session.rendered, 50)
-        self.observe(100, [CLIENT], 0)
-        self.observe(105, [CLIENT, (42, GAME[1])], 0)
         self.finish.assert_not_called()
-        self.observe(110, [CLIENT], 0)
-        self.observe(121, [CLIENT], 0)
+        self.observe(200, [CLIENT], 0)
         self.host._poll_running_games()
         self.finish.assert_called_once_with(1, "post", True, 0)
         self.assertFalse(self.host.busy(1))
-
-    def test_launcher_stays_open_without_extending_game_session(self):
-        self.observe(1, [CLIENT, GAME])
-        self.observe(90, [CLIENT])
-        self.observe(101, [CLIENT])
-        self.finish.assert_called_once_with(1, "post", True, None)
         self.proc.kill.assert_not_called()
+
+    def test_live_game_delays_cleanup_after_runner_exits(self):
+        self.observe(1, [CLIENT, GAME])
+        self.observe(30, [CLIENT, GAME], 0)
+        self.finish.assert_not_called()
+        self.observe(60, [CLIENT], 0)
+        self.finish.assert_called_once_with(1, "post", True, 0)
 
     def test_warm_launcher_and_unrelated_apps_do_not_supply_renderer(self):
         self.session = windows.WindowsSession(self.game, self.root, [CLIENT, GAME], self.proc)
@@ -109,15 +108,17 @@ class WindowsSessionTests(DesktopCase):
             send.assert_not_called()
             close.assert_called_once_with(123)
 
-    def test_existing_client_reuses_prefix_only_when_paths_match(self):
+    def test_only_tracked_peers_select_runinprefix(self):
         exe = self.root / "Demo.exe"
         exe.touch()
         game = dict(self.game, exe_path=str(exe))
         self.replace(runners, "find_umu_run", return_value="/fixture/umu-run")
         self.replace(launch_build, "_per_game_shader_cache_on", return_value=False)
-        for folder, expected in ((str(self.root), True), ("/different", False)):
+        peers = self.replace(self.host, "_prefix_peers_running")
+        for expected in (False, True):
+            peers.return_value = ["Utility"] if expected else []
             prep = dict(gamescope_active=False, gamescope_res=(1920, 1080, 60), gamescope_hdr_ok=True,
-                        wine_before=(folder, [CLIENT]))
+                        wine_before=(str(self.root), [CLIENT]))
             plan = launch_build.new_plan(self.host, game, prep)
             launch_build.fill_plan(self.host, plan)
             self.assertEqual(plan.env.get("PROTON_VERB") == "runinprefix", expected)
@@ -158,6 +159,8 @@ class WindowsSessionTests(DesktopCase):
         self.assertEqual(self.session.alive(), {40})
         self.observe(90, [bootstrap])
         self.observe(101, [bootstrap])
+        self.finish.assert_not_called()
+        self.observe(102, [bootstrap], 0)
         self.finish.assert_called_once()
 
     def test_watch_failure_falls_back_to_runner_without_losing_live_game(self):
@@ -206,36 +209,30 @@ class WindowsSessionTests(DesktopCase):
         with patch.object(launch, "_proc_descendants", return_value={30, 40, 50}):
             self.assertEqual(worker._game_pids(), ({40}, {40}))
 
-    def test_slow_client_appears_after_stub_and_runner_exit(self):
+    def test_no_sign_in_delay_after_runner_and_game_exit(self):
         self.session.store_installed = True
         self.graphics.return_value = None
         self.observe(1, [GAME])
         self.observe(2, [], 0)
-        self.observe(20, [], 0)
-        self.finish.assert_not_called()
-        self.observe(25, [CLIENT], 0)
-        self.observe(47, [CLIENT, (45, GAME[1])], 0)
-        self.assertEqual(self.session.alive(), {45})
-        self.finish.assert_not_called()
-
-    def test_unfinished_login_times_out_after_runner_exit(self):
-        self.observe(1, [CLIENT], 0)
-        self.observe(1 + windows.HANDOFF_SECONDS, [CLIENT], 0)
         self.finish.assert_called_once_with(1, "post", True, 0)
 
-    def test_shutdown_excludes_sign_in_and_exit_grace_from_playtime(self):
+    def test_failed_runner_with_client_reports_actual_code(self):
+        self.observe(1, [CLIENT], 1)
+        self.finish.assert_called_once_with(1, "post", True, 1)
+
+    def test_shutdown_counts_playtime_through_launcher_gap(self):
         self.host._session_starts[1] = 1
-        self.session.started = 2
-        self.session.rendered = 100
-        self.session.missing = 165
-        with patch("nago_launcher.lifecycle.monitor.db_con") as connect:
+        self.observe(2, [GAME])
+        self.observe(10, [CLIENT])
+        with (patch("nago_launcher.lifecycle.monitor.db_con") as connect,
+              patch("nago_launcher.lifecycle.monitor.time.monotonic", return_value=121)):
             self.host.shutdown()
             update = connect.return_value.execute.call_args_list[0]
-            self.assertEqual(update.args[1], (1, 1, 1))
+            self.assertEqual(update.args[1], (2, 2, 1))
         self.assertTrue(self.session.stop.is_set())
 
-    def test_only_services_remain_after_game_and_client_exit(self):
+    def test_no_visible_processes_cannot_end_live_runner(self):
         self.observe(1, [CLIENT, GAME])
         self.observe(10, [])
-        self.observe(21, [])
-        self.finish.assert_called_once_with(1, "post", True, None)
+        self.observe(200, [])
+        self.finish.assert_not_called()

@@ -143,7 +143,7 @@ class Termination:
         proc = entry[0]
         if windows:
             if (not session or self._windows.get(gid) is not session or session.failed
-                    or targets != session.targets or session.finished):
+                    or targets != session.targets or session.stop.is_set()):
                 self.status_warning.emit("Game processes changed or could not be verified. Try again.")
                 return
             # A Utility may itself be the store client another game depends on.

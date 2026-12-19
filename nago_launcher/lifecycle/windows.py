@@ -10,11 +10,6 @@ from ..prefix_paths import wine_data_root
 from ..programs import is_helper, launcher_kind, windows_image
 from ..wine_reg import _wine_procs_by_prefix
 
-# A stub can vanish while a store client signs in. After rendering, allow a
-# shorter gap for in-game restarts and switches between executables.
-HANDOFF_SECONDS = 120
-RESTART_SECONDS = 10
-
 
 def birth(pid):
     """Linux start ticks survive exec and distinguish a recycled PID."""
@@ -77,8 +72,7 @@ class WindowsSession:
         self.launcher = any(launcher_kind(path) for _, path in before)
         self.targets = ()
         self.excluded = frozenset(self.existing)
-        self.started = self.rendered = self.missing = None
-        self.finished = False
+        self.started = self.rendered = None
         self.failed = False
         self.forced = False
         self.stop = threading.Event()
@@ -121,7 +115,7 @@ class WindowsSession:
                     related.add(pid)
         return exact, related, helpers
 
-    def observe(self, now, rows, tree, code, scan, roles=None):
+    def observe(self, now, rows, tree, scan, roles=None):
         exact, related, helpers = roles or self.classify(rows)
         self.clients = {pid for pid, path in rows if launcher_kind(path)}
         self.launcher |= bool(self.clients)
@@ -159,26 +153,6 @@ class WindowsSession:
         self.targets = tuple((pid, birth(pid)) for pid in sorted(active))
         self.excluded = frozenset(self.existing | self.bootstrap | helpers |
                                   {p for p, _ in rows if p not in candidates})
-        if active:
-            self.missing = None
-        else:
-            if self.missing is None:
-                self.missing = now
-            elapsed = now - self.missing
-            if self.forced:
-                self.finished = True
-            elif self.tool:
-                self.finished = code is not None
-            elif code is not None or (self.started is not None and self.launcher):
-                # Store stubs can disappear before the client is even visible.
-                # A confirmed renderer exiting normally needs no sign-in grace.
-                if self.rendered is None and (self.launcher or (self.store_installed and code == 0)):
-                    grace = HANDOFF_SECONDS
-                elif self.launcher or (code == 0 and self.rendered is None):
-                    grace = RESTART_SECONDS
-                else:
-                    grace = 2
-                self.finished = elapsed >= grace
         return sample
 
     def alive(self):
@@ -190,6 +164,5 @@ class WindowsSession:
 
     def protect_services(self):
         awaiting_client = ((self.launcher or self.store_installed) and not self.tool
-                           and self.rendered is None and self.missing is not None
-                           and not self.finished)
+                           and self.rendered is None and not self.targets)
         return bool(self.before or self.failed or self.clients or awaiting_client)

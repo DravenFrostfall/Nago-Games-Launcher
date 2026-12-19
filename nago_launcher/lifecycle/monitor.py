@@ -182,13 +182,7 @@ class SessionMonitor:
         if start is None:
             self._session_credited.pop(gid, None)
             return 0
-        end = time.monotonic()
-        session = self._windows.get(gid)
-        if session and not session.tool and session.started is not None:
-            # Exclude authentication and the handoff grace from confirmed sessions.
-            start = session.rendered if session.rendered is not None else session.started
-            end = session.missing if session.missing is not None else end
-        secs = max(0.0, end - start)
+        secs = max(0.0, time.monotonic() - start)
         mins = int((secs + 30) // 60) if final else int(secs // 60)
         credited = self._session_credited.get(gid, 0)
         if final:
@@ -246,7 +240,7 @@ class SessionMonitor:
         Runs the per-game post-exit command if one is configured.
 
         Two tracking paths:
-          • _running_games  — Windows program lifetime, runner fallback for other launches
+          • _running_games  — runner exit via Popen.poll(), with a live game guard
           • _steam_watched  — Steam games tracked via SteamAppId in /proc
         """
         try:
@@ -276,16 +270,13 @@ class SessionMonitor:
                         self.status_warning.emit("Could not check game status. Retrying…")
                     continue
                 self._poll_errors.discard(gid)
+                # RDR2 can disappear during Rockstar sign-in even after Vulkan
+                # loads. Only runner exit can start cleanup. A verified game
+                # still alive after its wrapper exits can only delay it.
+                if code is None:
+                    continue
                 session = self._windows.get(gid)
-                if session and not session.failed:
-                    if not session.finished:
-                        continue
-                    if code is None:
-                        _NAGOLog.session(f"[handoff] game {gid} ended while runner remains active")
-                        # Reap our wrapper when it eventually exits. This never
-                        # sends a signal or asks the store client to stay open.
-                        threading.Thread(target=proc.wait, name="nago-runner-reap", daemon=True).start()
-                elif code is None or (session and session.alive()):
+                if session and session.alive():
                     continue
                 exited.append((gid, post_cmd, do_auto_bk, code))
             for gid, post_cmd, do_auto_bk, _exit_code in exited:
