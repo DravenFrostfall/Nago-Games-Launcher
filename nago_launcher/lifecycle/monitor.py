@@ -102,8 +102,17 @@ class SessionMonitor:
         # While the app's own processes (the non-service ones from the last
         # pass) are alive there's nothing to do: a stat per pid instead of
         # reading every process's environ every 2 s for the whole session.
-        due = {g: w for g, w in self._svc_watch.items()
-               if not (w.get("live") and _any_pid_alive(w["live"]))}
+        # Services may be signing in or belong to an existing client.
+        due = {}
+        for gid, watch in self._svc_watch.items():
+            session = self._windows.get(gid)
+            if session and session.protect_services():
+                watch["idle_since"] = watch["termed"] = None
+                continue
+            if session and session.started is not None:
+                watch["armed"] = True
+            if not (watch.get("live") and _any_pid_alive(watch["live"])):
+                due[gid] = watch
         if not due:
             return
         procs = _wine_procs_by_prefix({w["pfx"] for w in due.values()})
@@ -173,7 +182,13 @@ class SessionMonitor:
         if start is None:
             self._session_credited.pop(gid, None)
             return 0
-        secs = max(0.0, time.monotonic() - start)
+        end = time.monotonic()
+        session = self._windows.get(gid)
+        if session and not session.tool and session.started is not None:
+            # Exclude authentication and the handoff grace from confirmed sessions.
+            start = session.rendered if session.rendered is not None else session.started
+            end = session.missing if session.missing is not None else end
+        secs = max(0.0, end - start)
         mins = int((secs + 30) // 60) if final else int(secs // 60)
         credited = self._session_credited.get(gid, 0)
         if final:
@@ -231,7 +246,7 @@ class SessionMonitor:
         Runs the per-game post-exit command if one is configured.
 
         Two tracking paths:
-          • _running_games  — native/proton games tracked via Popen.poll()
+          • _running_games  — Windows program lifetime, runner fallback for other launches
           • _steam_watched  — Steam games tracked via SteamAppId in /proc
         """
         try:
@@ -261,12 +276,23 @@ class SessionMonitor:
                         self.status_warning.emit("Could not check game status. Retrying…")
                     continue
                 self._poll_errors.discard(gid)
-                if code is not None:
-                    exited.append((gid, post_cmd, do_auto_bk, code))
+                session = self._windows.get(gid)
+                if session and not session.failed:
+                    if not session.finished:
+                        continue
+                    if code is None:
+                        _NAGOLog.session(f"[handoff] game {gid} ended while runner remains active")
+                        # Reap our wrapper when it eventually exits. This never
+                        # sends a signal or asks the store client to stay open.
+                        threading.Thread(target=proc.wait, name="nago-runner-reap", daemon=True).start()
+                elif code is None or (session and session.alive()):
+                    continue
+                exited.append((gid, post_cmd, do_auto_bk, code))
             for gid, post_cmd, do_auto_bk, _exit_code in exited:
                 self._running_games.pop(gid, None)
                 self._svc_watch.pop(gid, None)
                 self._finish_game(gid, post_cmd, do_auto_bk, _exit_code)
+                self._stop_windows_watch(gid)
 
         if self._steam_watched:
             self._poll_steam()

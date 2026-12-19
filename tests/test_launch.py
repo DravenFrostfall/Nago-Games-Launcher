@@ -362,7 +362,8 @@ class LaunchTests(unittest.TestCase):
                                                   config={"comet_username": "test"})
                 results = []
                 worker.ready.connect(results.append)
-                with (patch.object(launch, "_gamescope_resolution", probe),
+                with (patch.object(launch, "comet_port_in_use", return_value=False),
+                      patch.object(launch, "_gamescope_resolution", probe),
                       patch.object(launch, "_gamescope_supports_hdr", probe),
                       patch.object(launch, "gog_tokens", side_effect=probe) as login,
                       patch.object(launch, "spawn_comet", comet),
@@ -451,14 +452,16 @@ class LaunchTimelineTests(unittest.TestCase):
         page = Mock()
         done = threading.Event()
         page._timeline_result.emit.side_effect = lambda *_: done.set()
-        plan = Mock(pfx="/pfx", game={"name": "Demo", "exe_path": "/g/Game.exe"})
+        page._windows, page._dx_watch = {}, {}
+        plan = Mock(pfx="/pfx", prep={"wine_before": ("/pfx", [])},
+                    game={"id": 1, "name": "Demo", "exe_path": "/g/Game.exe"})
         plan.proc = Mock()
         plan.proc.poll.return_value = None
         calls = {"n": 0}
 
-        def procs(_want):
+        def procs(_want, **kwargs):
             calls["n"] += 1
-            return {"/pfx": [] if calls["n"] == 1 else [(os.getpid(), "c:\\g\\game.exe")]}
+            return {"/pfx": [(os.getpid(), "z:\\g\\game.exe")]}
 
         sample = Mock(api="dx11", launcher=False, name=b"game.exe")
         sample.name = b"game.exe"
@@ -469,6 +472,7 @@ class LaunchTimelineTests(unittest.TestCase):
             now = time.monotonic()
             timeline.LaunchTimelineWatch._observe_timeline(page, plan, plan.proc, now, now)
             self.assertTrue(done.wait(5))
+            page._windows[1].stop.set()
         token, lines = page._timeline_result.emit.call_args.args
         body = "\n".join(lines)
         self.assertIn("game.exe", body)
@@ -480,7 +484,9 @@ class LaunchTimelineTests(unittest.TestCase):
         page = Mock()
         done = threading.Event()
         page._timeline_result.emit.side_effect = lambda *_: done.set()
-        plan = Mock(pfx="/pfx", game={"name": "Demo", "exe_path": "/g/Game.exe"})
+        page._windows, page._dx_watch = {}, {}
+        plan = Mock(pfx="/pfx", prep={"wine_before": ("/pfx", [])},
+                    game={"id": 1, "name": "Demo", "exe_path": "/g/Game.exe"})
         proc = Mock()
         proc.poll.return_value = 1
         with (patch.object(timeline, "_wine_procs_by_prefix", return_value={"/pfx": []}),

@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QApplication
 
 from .common import _fmt_stamp, XDG_DATA
 from .logs import _NAGOLog, _prefix_run_bridge
-from .prefix import MANGOHUD_LAUNCHER_BLACKLIST
+from .programs import is_helper
 
 
 _steam_libraries_cache: list | None = None              # None = not scanned yet
@@ -246,13 +246,6 @@ def _steam_app_pids(appid: str, proc_root: str = "/proc") -> set:
 
 # Reuse store process names without relying on MangoHud being enabled or installed.
 # Launcher.exe is also a legitimate game name. Only exclude it by path.
-_DX_HELPERS = (frozenset(name.lower().encode() for name in MANGOHUD_LAUNCHER_BLACKLIST)
-               - {b"launcher.exe"}) | {
-    b"socialclubhelper.exe", b"uplay.exe", b"uplaywebcore.exe", b"eadesktop.exe",
-    b"ealauncher.exe", b"epicgameslauncher.exe", b"epicwebhelper.exe",
-    b"galaxyclient.exe", b"steamwebhelper.exe", b"gameoverlayui.exe",
-    b"explorer.exe", b"winedevice.exe", b"services.exe", b"wineboot.exe",
-}
 _DX_WEB_TYPES = {b"--type=" + kind for kind in
                  (b"gpu-process", b"renderer", b"utility", b"zygote", b"broker",
                   b"crashpad-handler", b"ppapi", b"plugin")}
@@ -269,7 +262,7 @@ def _dx_program(cmd: bytes) -> bytes:
             return b""
         path = args[1].strip(b'"').replace(b"\\", b"/").lower()
     name = path.rsplit(b"/", 1)[-1]
-    if name in _DX_HELPERS or path.endswith(b"rockstar games/launcher/launcher.exe"):
+    if is_helper(os.fsdecode(path)):
         return b""
     return name.decode("utf-8", "replace").lower().encode()
 

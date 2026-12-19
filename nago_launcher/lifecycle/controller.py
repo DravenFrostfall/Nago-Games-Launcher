@@ -63,6 +63,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         # A QTimer polls every 2 seconds to clean up entries whose process exited
         # and to fire the post-exit hook command.
         self._running_games: dict[int, tuple] = {}
+        self._windows = {}  # gid -> WindowsSession, independent of the runner lifetime
         # comet processes keyed by game id, parallel to _running_games in the
         # same way _tool_dpi_restore is. NOT folded into the _running_games
         # tuple: that tuple is destructured positionally at several sites and a
@@ -153,6 +154,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         """Clean up remaining state after removal of an idle entry."""
         self._entries.pop(gid, None)
         self._running_games.pop(gid, None)
+        self._stop_windows_watch(gid)
         self._dx_watch.pop(gid, None)
         self._stop_comet(gid)
         _dpi_info = self._tool_dpi_restore.pop(gid, None)
@@ -172,6 +174,8 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             self.flush_all_playtime(final=True)
         except Exception as exc:
             _NAGOLog.session(f"[warn] playtime flush on quit failed: {exc}")
+        for gid in list(self._windows):
+            self._stop_windows_watch(gid)
         for gid in list(self._comet_procs):
             self._stop_comet(gid, urgent=True)
 
@@ -719,6 +723,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         _NAGOLog.launch("  status         looking for the game window (every 0.5s, up to 90s)")
         env = plan.upscale_env
         gname = game["name"]
+        launched = self._running_games.get(game["id"])
 
         def _on_ready(_bin: str, _title: str, _model: str, _gid: int, _log_msg: str):
             if _log_msg:
@@ -728,7 +733,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
                 return
             # The game may have ended since the window was found; its exit
             # cleanup has run, so an upscaler started now would never stop.
-            if _gid not in self._running_games:
+            if launched is None or self._running_games.get(_gid) is not launched:
                 _NAGOLog.launch("  status         game already exited — upscaler not started")
                 return
             cmd = [_bin, "-t", _title, "-m", _model, *crop_args, "--quiet"]
@@ -747,6 +752,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         worker = _UpscalerLaunchWorker(
             plan.upscale_bin, model, game, self._running_games,
             prefix=plan.pfx if plan.gtype in ("proton", "gog") else "", parent=self)
+        worker.session = self._windows.get(game["id"])
         worker.ready.connect(_on_ready)
         worker.finished.connect(worker.deleteLater)
         worker.start()
@@ -793,9 +799,9 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         """
         started = threading.Event()
         if plan.gtype in ("proton", "gog"):
-            self._launch_diagnostics(plan, started)
             if plan.pfx:
                 self._observe_timeline(plan, proc, clicked, spawned)
+            self._launch_diagnostics(plan, started)
         if not (plan.umu_bin or plan.wine_native):
             return
         token = _NAGOLog.launch_generation
@@ -838,8 +844,8 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
                     time.sleep(0.25 if time.monotonic() - spawned < 10 else 1.0)
                 parts = [f"NAGO {spawned - clicked:.3f}s"]
                 parts.extend(f"{label} +{t - spawned:.2f}s" for label, t in seen.items())
-                outcome = (f"game process up after {seen['game'] - clicked:.2f}s"
-                           if "game" in seen else "game process not seen")
+                outcome = (f"first executable seen after {seen['game'] - clicked:.2f}s"
+                           if "game" in seen else "initial executable not seen in runner tree")
                 msg = f"[launch time] {name}: {outcome} ({runner} · {' · '.join(parts)})"
                 self._timing_result.emit(token, msg)
             except RuntimeError:

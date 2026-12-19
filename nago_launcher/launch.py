@@ -22,7 +22,7 @@ from .common import (
     PREFIXES_PATH, VERSION, XDG_DATA,
 )
 from .logs import _NAGOLog, log_command, log_env
-from .gog import COMET_BIN, gog_tokens, spawn_comet, UMU_DEFAULT_SENTINEL
+from .gog import comet_port_in_use, COMET_BIN, gog_tokens, spawn_comet, UMU_DEFAULT_SENTINEL
 from .prefix import find_umu_run, get_prefixes_root, get_umu_version
 from .prefix_paths import PENDING, has_wine_layout, prefix_directories
 from .display import (
@@ -516,7 +516,8 @@ class _LaunchPrepWorker(_NAGOThread):
             # that could change the GOG login. No pool on ordinary launches.
             probe_hdr = _gamescope_active and _hdr_will_fire
             probe_login = (comet and not pre_cmd and (_gamescope_active or _hdr_will_fire)
-                           and COMET_BIN.exists() and (get_setting("comet_username", self._config) or "").strip())
+                           and COMET_BIN.exists() and (get_setting("comet_username", self._config) or "").strip()
+                           and not comet_port_in_use())
             hdr_future = login_future = None
             if probe_hdr or probe_login:
                 from concurrent.futures import ThreadPoolExecutor
@@ -625,6 +626,17 @@ class _LaunchPrepWorker(_NAGOThread):
         finally:
             if pool is not None:
                 pool.shutdown(wait=True)
+        # Sample before Popen, off the GUI thread. Don't guess if a drive is
+        # offline or the pin changes between preparation and launch.
+        if game.get("game_type") in ("proton", "gog") and not self.isInterruptionRequested():
+            try:
+                from .lifecycle.windows import snapshot
+                from .prefix import resolve_prefix
+                started = time.monotonic()
+                prep["wine_before"] = snapshot(resolve_prefix(game, persist=False))
+                prep.setdefault("timings", {})["Wine snapshot"] = time.monotonic() - started
+            except Exception as exc:
+                _NAGOLog.session(f"[warn] cannot snapshot Wine processes: {exc}")
         self.ready.emit(prep)
 
 
@@ -669,6 +681,7 @@ class _UpscalerLaunchWorker(_NAGOThread):
         self._game     = game
         self._running  = running   # LaunchController._running_games — read only
         self._prefix   = prefix
+        self.session = None
         self._delay    = initial_delay
         self._interval = interval
         self._timeout  = timeout
@@ -677,6 +690,10 @@ class _UpscalerLaunchWorker(_NAGOThread):
         """(all game pids, pids of the game's own exe)."""
         gid = self._game["id"]
         entry = self._running.get(gid)
+        if self.session and not self.session.failed:
+            active = self.session.alive()
+            if active:
+                return active, active
         pids: set = set()
         if entry:
             try:
@@ -684,6 +701,8 @@ class _UpscalerLaunchWorker(_NAGOThread):
             except Exception:
                 pass
         exe_pids: set = set()
+        if self.session:
+            return pids - self.session.excluded, set()
         if self._prefix:
             exe_name = Path(self._game.get("exe_path", "")).name.lower()
             for procs in _wine_procs_by_prefix([self._prefix]).values():
@@ -735,7 +754,8 @@ class _UpscalerLaunchWorker(_NAGOThread):
                         return
             if elapsed >= self._TITLE_FALLBACK_AFTER:
                 title = _match_window_title(
-                    game_name, [info.get(w, (None, ""))[1] for w in wids])
+                    game_name, [info.get(w, (None, ""))[1] for w in wids
+                                if not self.session or info.get(w, (None, ""))[0] not in self.session.excluded])
                 if title:
                     self.ready.emit(
                         self._bin, title, self._model, gid,

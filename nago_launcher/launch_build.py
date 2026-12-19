@@ -30,6 +30,7 @@ from .gog import UMU_DEFAULT_SENTINEL
 from .runners import LaunchAbort, Runner, game_runner, nwjs_path
 from .launch_env import apply_env_layers, report_env, switch_env, windows_env
 from .install_detect import _win_path_for_wine
+from .programs import launcher_kind
 from .logs import _NAGOLog
 from .optiscaler import (
     optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_route,
@@ -39,6 +40,7 @@ from .optiscaler import (
 from .common import OPTISCALER_HOME
 from .prefix_paths import wine_data_root
 from .prefix import (
+    _norm_prefix_path,
     mangohud_add_launcher_blacklist, mangohud_fps_cycle,
     no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
     PrefixLookupError, prefix_location_error, resolve_prefix,
@@ -222,6 +224,11 @@ def _windows_command(host, plan: LaunchPlan) -> None:
         peers = host._prefix_peers_running(pfx, gid)
     except Exception:
         peers = []
+    previous, running = plan.prep.get("wine_before", (None, ()))
+    if not peers and previous == _norm_prefix_path(pfx):
+        peers = sorted({launcher_kind(path) for _, path in running if launcher_kind(path)})
+        if peers:
+            _NAGOLog.launch(f"external launcher in prefix: {', '.join(peers)}")
     if peers:
         env["PROTON_VERB"] = "runinprefix"
         _NAGOLog.launch(

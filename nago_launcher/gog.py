@@ -390,9 +390,8 @@ def spawn_comet(config: dict):
     game launch anyway. comet only adds online features — a missing binary or
     a stale token must never block someone starting a single-player game.
 
-    --quit makes comet exit on its own once every client disconnects
-    (COMET_IDLE_WAIT seconds of grace, default 15), so NAGO does not track or
-    kill the process. Nothing is registered in _running_games.
+    The launching controller reaps only instances it owns. A running
+    instance already has credentials and owns the fixed SDK port.
 
     XDG_DATA_HOME / XDG_CONFIG_HOME are redirected into TOOLS_HOME so comet's
     gameplay DB, downloaded redistributables and config stay inside NAGO
@@ -404,6 +403,10 @@ def spawn_comet(config: dict):
     username = (get_setting("comet_username", config) or "").strip()
     if not username:
         return None, "comet needs a player name — set one in Settings > Tools, under comet."
+
+    # Avoid a network token refresh when a second instance cannot bind.
+    if comet_port_in_use():
+        return None, ""
 
     try:
         tokens = gog_tokens()
@@ -425,9 +428,8 @@ def spawn_comet(config: dict):
         return None, (f"comet skipped — stored GOG credentials are incomplete "
                       f"({_missing}). Sign in again under Settings > Tools, under comet.")
 
+    # A sign-in refresh may have overlapped another game's comet startup.
     if comet_port_in_use():
-        # Almost always a comet the user started by hand. Reusing it is correct;
-        # spawning a second one would abort on bind.
         return None, ""
 
     # Guarded: these sat outside the try below, so an OSError here propagated

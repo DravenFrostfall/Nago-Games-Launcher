@@ -95,6 +95,7 @@ class ErrorTests(DesktopCase):
         dialog = self.replace(termination, "NAGOMessageBox")
         dialog.return_value.result_label.return_value = "Force Terminate"
         proc = Mock(pid=999)
+        proc.poll.return_value = None
         proc.kill.side_effect = PermissionError()
         self.replace(termination.os, "getpgid", side_effect=PermissionError())
         self.sessions._running_games[1] = (proc, "", False)

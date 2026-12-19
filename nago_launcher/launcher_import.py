@@ -20,6 +20,7 @@ from .install_detect import (
     _is_junk_installed_exe, _is_junk_uninstall_name, _REG_ICON_SUFFIX_RE, _REG_VALUE_RE,
     _resolve_gog_info, _translate_wine_path, _WINE_BUILTIN_EXES, _wine_reg_unescape,
 )
+from .programs import launcher_kind
 from .logs import _NAGOLog
 from .prefix import resolve_prefix
 from .prefix_paths import wine_data_root
@@ -52,24 +53,6 @@ _PREFERRED_EXES = ("playgtav.exe",)
 # Folders deeper than this aren't searched for the game's exe (Unreal puts it
 # at Game/Binaries/Win64, three below the install folder).
 _EXE_DEPTH = 3
-
-
-def launcher_kind(exe_path: str) -> str:
-    """Which launcher a Utility's exe is, or '' when it isn't a known one."""
-    path = (exe_path or "").replace("\\", "/").lower()
-    name = path.rsplit("/", 1)[-1]
-    if name == "galaxyclient.exe":
-        return "gog"
-    if name in ("upc.exe", "ubisoftconnect.exe", "uplay.exe", "ubisoftgamelauncher.exe"):
-        return "ubisoft"
-    # Launcher.exe is a common name: only Rockstar's folder makes it theirs.
-    if "/rockstar games/" in path and name in ("launcher.exe", "launcherpatcher.exe"):
-        return "rockstar"
-    if name in ("eadesktop.exe", "ealauncher.exe", "origin.exe"):
-        return "ea"
-    if name in ("battle.net.exe", "battle.net launcher.exe"):
-        return "battlenet"
-    return ""
 
 
 def _read_registry(pfx) -> dict:

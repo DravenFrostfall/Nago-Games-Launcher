@@ -13,6 +13,7 @@ from .config import get_setting, merge_save_config, read_config
 from .common import OPTISCALER_HOME, PREFIXES_PATH, UMU_BIN, UMU_HOME
 from .logs import _NAGOLog
 from .db import db_con
+from .programs import MANGOHUD_LAUNCHER_BLACKLIST, _MH_LAUNCHER_GROUPS, _MH_WEBVIEWS
 from .prefix_paths import PENDING, PENDING_NAME, directory_identity, wine_data_root
 
 
@@ -588,35 +589,6 @@ def mangohud_fps_cycle(exe_path: str = "", game_type: str = "",
     return [], ""
 
 
-# Store-launcher programs MangoHud's own built-in blacklist misses (checked
-# against MangoHud's src/blacklist.cpp, Dec 2026: it already has EA app, Epic,
-# GOG Galaxy, Battle.net, UplayWebCore and SocialClubHelper). Names are matched
-# exactly, extension and case included, against the Windows exe name.
-#
-# Only the launchers actually installed in the game's prefix are listed:
-# MangoHud copies each MANGOHUD_CONFIG value into a 256-byte buffer without a
-# length check (overlay_params.cpp, parse_string), so the full list (~400
-# characters) overflowed it — the tail was lost and spilled into the next
-# setting ("Unknown option 'ing.exe+…'" in the game log).
-# (label, folder under drive_c that marks it installed, exe names)
-_MH_LAUNCHER_GROUPS = (
-    ("Rockstar", "Program Files/Rockstar Games/Launcher",
-     ("Launcher.exe", "LauncherPatcher.exe", "RockstarService.exe",
-      "RockstarSteamHelper.exe")),
-    ("Ubisoft", "Program Files (x86)/Ubisoft/Ubisoft Game Launcher",
-     ("upc.exe", "UbisoftConnect.exe", "UbisoftGameLauncher.exe",
-      "UbisoftGameLauncher64.exe", "UplayService.exe")),
-    ("EA", "Program Files/Electronic Arts",
-     ("EABackgroundService.exe", "EALocalHostSvc.exe", "Link2EA.exe")),
-    ("Epic", "Program Files (x86)/Epic Games",
-     ("EOSOverlayRenderer-Win64-Shipping.exe", "EOSOverlayRenderer-Win32-Shipping.exe")),
-    ("GOG", "Program Files (x86)/GOG Galaxy",
-     ("GalaxyClient Helper.exe", "GOG Galaxy Notifications Renderer.exe")),
-)
-# Web views several of those launchers draw their UI with: only listed when
-# one of them is installed (a game could use one for its own menus).
-_MH_WEBVIEWS = ("CefSharp.BrowserSubprocess.exe", "QtWebEngineProcess.exe")
-MANGOHUD_LAUNCHER_BLACKLIST = tuple(n for g in _MH_LAUNCHER_GROUPS for n in g[2]) + _MH_WEBVIEWS
 # Longest value MangoHud's 256-byte buffer holds (one byte for the end mark).
 MANGOHUD_VALUE_MAX = 255
 

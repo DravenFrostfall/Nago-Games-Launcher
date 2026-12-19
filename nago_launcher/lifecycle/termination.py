@@ -2,14 +2,14 @@
 
 import os
 import signal
-import threading
 
 from ..logs import _NAGOLog
 from ..widgets_base import NAGOMessageBox
-from ..prefix import PrefixLookupError, _norm_prefix_path, resolve_prefix
+from ..prefix import _norm_prefix_path, resolve_prefix
 from ..proton import proton_directory
-from ..processes import _kill_steam_appid_processes, _kill_wineserver_for_prefix
-from ..wine_reg import _restore_tool_dpi
+from ..processes import _kill_steam_appid_processes
+from ..programs import is_helper, launcher_kind
+from .windows import snapshot, stop_verified
 
 
 class Termination:
@@ -74,16 +74,9 @@ class Termination:
             if _norm(row.get("proton_path") or "") != mine))
 
     def terminate(self, game: dict):
-        """Force-kill a running game and everything it spawned (gamescope,
-        umu, Proton, wine, and that prefix's wineserver). Steam games are
-        handled separately via _kill_steam_appid_processes() since NAGO
-        doesn't own that process — it only hands off a steam:// URL.
-
-        After the kill, _poll_running_games() picks up the dead process on
-        its next 2-second tick and runs the usual exit cleanup (playtime,
-        post-exit command, auto-backup, card UI, upscaler teardown) — no
-        need to duplicate any of that here."""
+        """Stop this launch only. A single Wine prefix may host unrelated apps."""
         gid   = game["id"]
+        game = self._entries.get(gid, game)
         gname = game.get("name", "Game")
         gtype = game.get("game_type", "native")
 
@@ -112,32 +105,18 @@ class Termination:
             self.status_message.emit(f"Launch cancelled: {gname}")
             return
 
-        # A forced stop must never create a prefix or redirect the sweep to another folder
-        # when a pinned drive is unmounted. Use the same ID-based resolution as deletion.
-        pfx = ""
-        peers: list[str] = []
-        if gtype in ("proton", "gog"):
-            try:
-                pfx = str(resolve_prefix(game, persist=False))
-                peers = self._prefix_peers_running(pfx, gid)
-            except PrefixLookupError as exc:
-                _NAGOLog.session(f"[warn] skipped prefix sweep: {exc}")
-
-        _peer_warn = ""
-        if peers:
-            _peer_warn = (
-                f"<br><br><b>{', '.join(peers)}</b> "
-                f"{'is' if len(peers) == 1 else 'are'} also running in this same "
-                f"Wine prefix. NAGO will kill only {gname}'s own processes and "
-                f"leave the shared prefix alone, so a wedged process may survive."
-            )
-
+        entry = self._running_games.get(gid)
+        steam = self._steam_watched.get(str(game.get("exe_path", "")).strip())
+        windows = gtype in ("proton", "gog")
+        session = self._windows.get(gid)
+        targets = session.targets if session else ()
+        detail = ("Only identified game processes will be stopped. Other programs in this "
+                  "Wine prefix may stay open." if windows else "This stops the application immediately.")
         box = NAGOMessageBox(
             "warning",
             "Force Terminate",
             f"Force-terminate <b>{gname}</b>?<br><br>"
-            f"This kills the game and everything it spawned immediately — "
-            f"any unsaved progress will be lost.{_peer_warn}",
+            f"{detail} Any unsaved progress will be lost.",
             parent=self.parent(),
             buttons=("Force Terminate", "Cancel"),
             default_button="Cancel",
@@ -146,18 +125,13 @@ class Termination:
         if box.result_label() != "Force Terminate":
             return
 
-        # Kill comet FIRST, before any type-specific branch and before the
-        # _running_games guard below. Both of those can return early, and the
-        # case where they do is exactly the case where comet is stranded: a
-        # game that died without ever connecting never set comet's
-        # ever_connected flag, so --quit will not fire and the process would
-        # outlive the force-terminate that was supposed to clean it up.
-        # Safe no-op for games that never had one.
-        self._stop_comet(gid)
-
+        # A modal prompt runs a nested Qt loop. Exit, relaunch or a handoff
+        # can replace the original session while the user is deciding.
+        if gtype != "steam" and (not entry or self._running_games.get(gid) is not entry):
+            return
         if gtype == "steam":
             appid = (game.get("exe_path") or "").strip()
-            if appid:
+            if appid and steam and self._steam_watched.get(appid) is steam:
                 killed = _kill_steam_appid_processes(appid)
                 _NAGOLog.launch(f"[force-terminate] steam appid={appid}  killed={killed} processes")
                 if killed:
@@ -166,71 +140,54 @@ class Termination:
                     self.status_warning.emit(f"No Steam processes terminated for {gname}")
             return
 
-        entry = self._running_games.get(gid)
-        if not entry:
-            return
         proc = entry[0]
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except Exception:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                return  # Already gone. Let the exit poll perform cleanup.
-            except Exception as exc:
-                _NAGOLog.session(f"[warn] force terminate game {gid} failed: {exc}")
-                self.status_warning.emit(f"Could not terminate {gname}. See the session log.")
+        if windows:
+            if (not session or self._windows.get(gid) is not session or session.failed
+                    or targets != session.targets or session.finished):
+                self.status_warning.emit("Game processes changed or could not be verified. Try again.")
                 return
-
-        # Tool DPI restore is claimed here rather than left to the exit poll.
-        # The poll would fire it ~0-2s from now, i.e. WHILE the prefix sweep
-        # below is still running — and the restore's own `umu-run reg delete`
-        # carries WINEPREFIX=<pfx> in its environ, so the sweep would SIGKILL
-        # the very process doing the restore and the DPI override would stay
-        # applied. Claiming it now and chaining it AFTER the sweep removes the
-        # race. Popping also stops the poll from double-firing it.
-        _dpi_info = self._tool_dpi_restore.pop(gid, None)
-
-        if gtype in ("proton", "gog") and pfx:
-            if peers:
-                # Another entry is live in this same prefix (tool sharing a
-                # game's prefix). _kill_wineprefix_processes SIGKILLs EVERY
-                # process carrying WINEPREFIX=<pfx> with no notion of ownership,
-                # so sweeping here would kill the other entry too and lose its
-                # unsaved progress. The killpg() above already took down this
-                # entry's own process tree; deliberately stop there.
-                _NAGOLog.launch(
-                    f"[force-terminate] {gname}: prefix sweep SKIPPED — "
-                    f"still running in this prefix: {', '.join(peers)}. "
-                    f"One wineserver serves the whole prefix, so it can't be "
-                    f"killed without taking those down too. If {gname} left a "
-                    f"wedged process behind, close {' and '.join(peers)} as well, "
-                    f"then force-terminate again for a full prefix cleanup."
-                )
-                if _dpi_info:
-                    threading.Thread(target=_restore_tool_dpi,
-                                     args=_dpi_info, daemon=True).start()
+            # A Utility may itself be the store client another game depends on.
+            # Recheck both grids and externally started programs after the prompt.
+            if launcher_kind(session.exe):
+                try:
+                    _, current = snapshot(session.prefix)
+                    others = {pid for pid, path in current if not is_helper(path)} - session.alive()
+                except OSError:
+                    self.status_warning.emit("Cannot verify other programs in this prefix.")
+                    return
+                if others or self._prefix_peers_running(session.prefix, gid):
+                    self.status_warning.emit("Other programs use this launcher. Close them first.")
+                    return
+            if targets:
+                if not stop_verified(targets, session):
+                    self.status_warning.emit("Could not verify or stop the game. Other programs were left alone.")
+                    return
+            elif not session.started and not session.launcher and proc.poll() is None:
+                # The runner has not yet started a recognizable game. Never
+                # signal its process group or shared wineserver.
+                try:
+                    proc.kill()
+                except OSError:
+                    self.status_warning.emit("Could not stop the runner.")
+                    return
             else:
-                # Runs on a daemon thread, not inline — this is a Qt slot on the
-                # UI thread, and wineserver -k has a 5-second timeout that would
-                # otherwise freeze the window while it waits. game_name is baked
-                # into the log line (not left bare) because this fires async —
-                # if another game launches before this completes, clear_launch()
-                # will have wiped the buffer this is writing into, and without
-                # attribution the kill-count line would read as belonging to
-                # whatever's currently on top.
-                def _sweep_then_restore(_p=pfx, _g=gname, _d=_dpi_info):
-                    _kill_wineserver_for_prefix(
-                        _p, log_fn=lambda msg: _NAGOLog.launch(
-                            f"[force-terminate] {_g}: {msg}"))
-                    if _d:
-                        _restore_tool_dpi(*_d)
-                        _NAGOLog.launch(
-                            f"[force-terminate] {_g}: tool DPI restored after sweep")
-                threading.Thread(target=_sweep_then_restore, daemon=True).start()
-        elif _dpi_info:
-            threading.Thread(target=_restore_tool_dpi,
-                             args=_dpi_info, daemon=True).start()
+                self.status_warning.emit("Waiting for a game process. No launcher was stopped.")
+                return
+            session.forced = True
+        else:
+            try:
+                if proc.poll() is not None:
+                    return
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    return
+                except Exception as exc:
+                    _NAGOLog.session(f"[warn] force terminate game {gid} failed: {exc}")
+                    self.status_warning.emit(f"Could not terminate {gname}. See the session log.")
+                    return
 
         # Upscaler runs as its own separate Popen (no start_new_session), so
         # it's outside the process group killpg() above just targeted. The
@@ -249,7 +206,7 @@ class Termination:
                 _NAGOLog.session(f"[warn] could not stop upscaler for game {gid}: {exc}")
 
         _NAGOLog.launch(f"[force-terminate] game_id={gid}  pid={proc.pid}")
-        self.status_message.emit(f"Force-terminated {gname}")
+        self.status_message.emit(f"Termination requested for {gname}")
 
     def _discard_cancelled_prep(self, prep: dict) -> None:
         """Late result of a prep worker whose launch was cancelled with Force

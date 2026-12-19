@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 19 Dec 2026 by Claude Code on `develop`._
+_Last updated 19 Dec 2026 by Codex on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -136,12 +136,16 @@ Disabling upscaling preserves both settings.
   shallowest folder. Last source is remembered (last_import_source).
 - **Restyle.** Use theme.restyle_app, never app.setStyleSheet directly: it
   pauses gc so a collected dialog can't segfault the widget walk.
-- **Launch timeline.** Proton/GOG launches log which Windows programs start
-  after Play and when (lifecycle/timeline.py), up to the game's renderer
-  (+10 s for late helpers, 240 s cap). Watched by WINEPREFIX, not the
-  process tree: a launcher already running hands off from its own session.
-  Programs there before Play are listed as "already running". Next idea,
-  waiting on the owner's real logs: warm-start store launchers.
+- **Windows sessions.** programs.py shares launcher identities. Snapshot
+  before spawn in launch.py. Only an existing client in the same prefix
+  or a tracked peer selects runinprefix. Never start or retain a store
+  client for reuse. Check comet's port before refreshing credentials.
+  lifecycle/windows.py follows matching images across handoffs. Allow
+  120 s for sign-in and 10 s for launcher restarts after graphics detection.
+  The timeline ends separately. Graphics evidence cannot prove playability.
+  Card Force Terminate verifies Wine process identities with pidfds.
+  Never sweep a whole prefix from the card. Test sign-in, playtime, HDR,
+  backups, upscaling and termination beside a second live Utility.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like
   winedmo → Force GStreamer on Proton-CachyOS.

@@ -4,21 +4,19 @@ Store launchers (Rockstar, Ubisoft, EA) put a chain between Play and the game:
 game stub → launcher → sign-in helper → the real game. The per-game launch log
 gets one timeline per launch so the slow step can be seen instead of guessed.
 
-Watched by prefix (WINEPREFIX in /proc), not by NAGO's process tree: a
-launcher that was already running hands the game off from its own session,
-which the tree would miss. Programs already running in the prefix at Play are
-listed apart, since a warm launcher shortens the chain.
+The pre-spawn Wine snapshot distinguishes existing clients from new ones.
+The worker keeps tracking the session after the diagnostic window closes.
 """
 
-import os
 import re
 import threading
 import time
 
 from ..logs import _NAGOLog
 from ..prefix import _norm_prefix_path
-from ..processes import _DX_APIS, _dx_scan_maps
+from ..processes import _DX_APIS, _dx_scan_maps, _proc_tree_pids
 from ..wine_reg import _wine_procs_by_prefix
+from .windows import WindowsSession
 
 # Give up after this long: a sign-in window can wait for the player forever.
 TIMELINE_MAX_S = 240.0
@@ -77,7 +75,7 @@ class LaunchTimeline:
         if self.graphics_at is None:
             self.graphics_at = now
             label = dict(_DX_APIS).get(api, api)
-            self.events.append((now, f"graphics up: {program} · {label}"))
+            self.events.append((now, f"graphics up: {program} · {label} (API detected, gameplay readiness unknown)"))
 
     def lines(self, name: str) -> list:
         """The launch-log lines: one per event, longest wait marked."""
@@ -99,51 +97,71 @@ class LaunchTimeline:
 class LaunchTimelineWatch:
     """Mixin for LaunchController: watches one launch in the background."""
 
+    def _stop_windows_watch(self, gid):
+        session = self._windows.pop(gid, None)
+        if session:
+            session.stop.set()
+
     def _observe_timeline(self, plan, proc, clicked: float, spawned: float) -> None:
         token = _NAGOLog.launch_generation
         pfx = _norm_prefix_path(str(plan.pfx))
-        exe = (plan.game.get("exe_path") or "").strip()
-        name = plan.game.get("name") or _program(exe)
-        tl = LaunchTimeline(clicked, spawned, _program(exe))
-
-        def procs():
-            return _wine_procs_by_prefix({pfx}).get(pfx, [])
+        previous, before = plan.prep.get("wine_before", (None, ()))
+        if previous != pfx:
+            _NAGOLog.session("[warn] No matching pre-launch snapshot. Tracking runner only.")
+            return
+        gid = plan.game["id"]
+        name = plan.game.get("name") or _program(plan.game["exe_path"])
+        session = WindowsSession(plan.game, plan.pfx, before, proc)
+        tl = LaunchTimeline(clicked, spawned, session.base)
+        tl.snapshot(before)
+        self._windows[gid] = session
+        if gid in self._dx_watch:
+            self._dx_watch[gid]["session"] = session
 
         def run():
+            logged = False
+            runner_exit = None
             try:
-                tl.snapshot(procs())
-                ours: set = set()       # pids that started after Play
-                settle_at = None
-                exe_b = tl.exe.encode()
-                while True:
+                session.check_installation()
+                while not session.stop.is_set():
                     now = time.monotonic()
-                    ours.update(tl.observe(now, procs()))
-                    ours = {p for p in ours if os.path.exists(f"/proc/{p}")}
-                    if tl.graphics_at is None and ours:
-                        sample = _dx_scan_maps(ours, exe_b)
-                        # A store launcher draws with the GPU too: only a
-                        # program that isn't one counts as the game.
-                        if sample and sample.api and not sample.launcher:
-                            tl.graphics(now, sample.name.decode("utf-8", "replace"),
-                                        sample.api)
-                            settle_at = now + TIMELINE_SETTLE_S
-                    if settle_at is not None and now >= settle_at:
-                        break
-                    if proc.poll() is not None:
-                        tl.ended = f"runner exited after {now - clicked:.1f} s"
-                        break
-                    if now - clicked >= TIMELINE_MAX_S:
-                        tl.ended = (f"stopped watching after {TIMELINE_MAX_S:.0f} s"
-                                    " (no game renderer seen yet)")
-                        break
-                    time.sleep(0.5 if now - spawned < 15 else 1.0)
-                self._timeline_result.emit(token, tl.lines(name))
-            except RuntimeError:
-                pass  # page gone (app quitting)
-            except Exception as e:
-                _NAGOLog.session(f"[warn] launch timeline failed for {name}: {e}")
+                    code = proc.poll()
+                    if code is not None and runner_exit is None:
+                        runner_exit = now
+                        tl.events.append((now, f"runner exited after {now - clicked:.1f} s"))
+                    # Once identified, a live game needs only a stat check.
+                    # Resume discovery on disappearance, including rapid restarts.
+                    if logged and session.alive() and not session.forced:
+                        session.stop.wait(2)
+                        continue
+                    rows = _wine_procs_by_prefix({pfx}, strict=True).get(pfx, [])
+                    roles = session.classify(rows)
+                    exact, related, helpers = roles
+                    tree = _proc_tree_pids(session.runner_pid) if related and code is None else set()
+                    sample = session.observe(now, rows, tree, code, _dx_scan_maps, roles)
+                    if not logged:
+                        visible = exact | helpers | session.alive()
+                        tl.observe(now, [(p, path) for p, path in rows if p in visible])
+                        if sample:
+                            tl.graphics(now, sample.name.decode("utf-8", "replace"), sample.api)
+                        settled = tl.graphics_at is not None and now - tl.graphics_at >= TIMELINE_SETTLE_S
+                        if settled or session.finished or now - clicked >= TIMELINE_MAX_S:
+                            if not session.finished and tl.graphics_at is None:
+                                tl.ended = "timing window ended without a confirmed game renderer"
+                            self._timeline_result.emit(token, tl.lines(name))
+                            logged = True
+                    if session.finished:
+                        return
+                    session.stop.wait(2 if logged else (0.5 if now - spawned < 15 else 1.0))
+            except Exception as exc:
+                session.failed = True
+                _NAGOLog.session(f"[warn] Windows monitoring failed for {name}: {exc}")
 
-        threading.Thread(target=run, name="nago-launch-timeline", daemon=True).start()
+        try:
+            threading.Thread(target=run, name="nago-launch-timeline", daemon=True).start()
+        except RuntimeError:
+            session.failed = True
+            raise
 
     def _store_timeline(self, token: int, lines) -> None:
         for line in lines:

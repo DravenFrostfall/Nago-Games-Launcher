@@ -15,6 +15,7 @@ from .config import get_setting
 from .common import NAGO_HOME
 from .logs import _NAGOLog
 from .prefix import _norm_prefix_path, iter_wine_prefixes
+from .programs import windows_image
 from .display import _display_probe
 
 
@@ -874,7 +875,7 @@ _SVC_IMAGEPATH_RE = re.compile(r'^"ImagePath"=(?:str\(2\):)?"(.*)"\s*$', re.IGNO
 _svc_imagepath_cache: dict = {}   # system.reg path -> (mtime, frozenset)
 
 
-def _wine_procs_by_prefix(prefixes) -> dict:
+def _wine_procs_by_prefix(prefixes, *, strict=False) -> dict:
     """One /proc pass: {normalised prefix: [(pid, windows_path_lower), ...]}
     for every Windows process (argv[0] like 'C:\\...') whose WINEPREFIX is one
     of `prefixes`. Wine's own processes under C:\\windows\\ (services.exe,
@@ -887,20 +888,16 @@ def _wine_procs_by_prefix(prefixes) -> dict:
     try:
         matches = [(proc, path) for proc, path in iter_wine_prefixes() if path in want]
     except OSError:
+        if strict:
+            raise
         return out
     for pid_dir, hit in matches:
         try:
-            argv0 = (pid_dir / "cmdline").read_bytes().split(b"\x00", 1)[0]
-            argv0 = argv0.decode("utf-8", "replace")
-        except Exception:
+            image = windows_image((pid_dir / "cmdline").read_bytes())
+        except OSError:
             continue
-        if len(argv0) < 4 or argv0[1:3] != ":\\":
-            continue
-        low = argv0.lower()
-        if low[3:].startswith("windows\\"):
-            continue
-        i = low.find(".exe")
-        out[hit].append((int(pid_dir.name), low[:i + 4] if i != -1 else low))
+        if image:
+            out[hit].append((int(pid_dir.name), image))
     return out
 
 

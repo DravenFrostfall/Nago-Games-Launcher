@@ -49,8 +49,13 @@ class GraphicsDetection:
 
     def _dx_scan_worker(self, gid: int, w: dict, last: bool) -> None:
         try:
-            pids = (_steam_app_pids(w["root"]) if w["steam"]
-                    else _proc_tree_pids(int(w["root"])))
+            session = w.get("session")
+            pids = session.alive() if session else set()
+            if not pids:
+                pids = (_steam_app_pids(w["root"]) if w["steam"]
+                        else _proc_tree_pids(int(w["root"])))
+                if session:
+                    pids -= session.excluded
             w["sample"] = _dx_scan_maps(pids, w["exe"], w["sample"])
         except Exception as e:
             _NAGOLog.session(f"[warn] dx scan failed for game {gid}: {e}")
