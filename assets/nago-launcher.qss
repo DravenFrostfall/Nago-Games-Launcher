@@ -853,14 +853,16 @@ QFrame#dialogSepFlush {
 }
 
 /* ── NAGOMessageBox title/message ── */
+/* Title matches dlgTitle; message is tooltip size (15px): the owner asked
+   for no fine print in windows. Don't go below 15 for body text here. */
 QLabel#msgBoxTitle {
-    font-size: 15px;
+    font-size: 18px;
     font-weight: 700;
     color: __T_TEXT__;
     background: transparent;
 }
 QLabel#msgBoxMessage {
-    font-size: 13px;
+    font-size: 15px;
     color: __T_TEXT4__;
     background: transparent;
     line-height: 1.5;

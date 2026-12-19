@@ -80,6 +80,13 @@ def fit_wrapped_labels(dialog, labels) -> None:
             grew = True
     if grew:
         dialog.adjustSize()
+    elif lay is not None and lay.hasHeightForWidth():
+        # The opposite miss: Qt guessed a narrower wrap than the dialog's
+        # minimum width gives, so the window came out too tall and the
+        # spare height showed up as gaps around the text. Shrink to fit.
+        h = lay.totalHeightForWidth(dialog.width())
+        if 0 < h < dialog.height():
+            dialog.resize(dialog.width(), h)
 
 
 class _NAGODialog(QDialog):
@@ -275,7 +282,7 @@ class NAGOMessageBox(_NAGODialog):
         self._checkbox = None
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumWidth(360 + self._SHADOW * 2)
+        self.setMinimumWidth(460 + self._SHADOW * 2)   # 15px text: 360 wrapped into a column
         self.setMaximumWidth(520 + self._SHADOW * 2)
 
         outer = QVBoxLayout(self)
@@ -326,6 +333,7 @@ class NAGOMessageBox(_NAGODialog):
             # Inserted BEFORE the button row so it reads as a qualifier on the
             # choice rather than an afterthought below it.
             self._checkbox = NAGOCheckBox(checkbox_label)
+            self._checkbox._label_px, self._checkbox._desc_px = 15, 14   # as the message
             vbox.addWidget(self._checkbox)
         vbox.addLayout(btn_row)
 
@@ -698,6 +706,12 @@ class NAGOCheckBox(QWidget):
     # rows of switches have the same rhythm on every page, with or without a
     # description line. The switch is painted centred in the extra room.
     _SW_ROW_H = 34
+    # Per instance where a window needs bigger text (dialogs use tooltip
+    # size, 15/14) or paths whose END matters (ElideMiddle keeps the folder
+    # name visible instead of cutting a long path after its first parts).
+    _label_px = 14
+    _desc_px = 12
+    _desc_elide = Qt.TextElideMode.ElideRight
 
     def _switch_content_h(self) -> int:
         th = 20
@@ -707,10 +721,10 @@ class NAGOCheckBox(QWidget):
 
     def _switch_fonts(self):
         f1 = QFont(self.font())
-        f1.setPixelSize(14)
+        f1.setPixelSize(self._label_px)
         f1.setWeight(QFont.Weight.Medium)
         f2 = QFont(self.font())
-        f2.setPixelSize(12)
+        f2.setPixelSize(self._desc_px)
         return f1, f2
 
     def sizeHint(self):
@@ -794,7 +808,7 @@ class NAGOCheckBox(QWidget):
             p.setPen(c2)
             p.drawText(QRectF(lx, 22, tw, m2.height()),
                        Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
-                       m2.elidedText(self._desc, Qt.TextElideMode.ElideRight, int(tw)))
+                       m2.elidedText(self._desc, self._desc_elide, int(tw)))
 
     def paintEvent(self, event):
         p = QPainter(self)

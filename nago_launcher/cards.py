@@ -1615,6 +1615,11 @@ class GameCard(QFrame):
         kill_pfx_act = None
         if _gt in ("proton", "gog"):
             pfx_sub = _mk_sub()
+            _pfx_there = bool(_pfx and _pfx.exists())
+            # Open Prefix first: the owner's most used item here.
+            if _pfx_there:
+                open_pfx_act, open_pfx_row = _make_menu_row(pfx_sub, "app-window", "Open Prefix", hover_sync=False)
+                pfx_sub.addAction(open_pfx_act)
             if self.is_prefix_running:
                 run_pfx_act, run_pfx_row = _make_menu_row(pfx_sub, "x-circle", "Stop Run in Prefix", hover_sync=False)
             else:
@@ -1631,9 +1636,7 @@ class GameCard(QFrame):
                 kill_pfx_act, kill_pfx_row = _make_menu_row(
                     pfx_sub, "warning", "Kill Prefix Processes", hover_sync=False)
                 pfx_sub.addAction(kill_pfx_act)
-            if _pfx and _pfx.exists():
-                open_pfx_act, open_pfx_row = _make_menu_row(pfx_sub, "app-window", "Open Prefix", hover_sync=False)
-                pfx_sub.addAction(open_pfx_act)
+            if _pfx_there:
                 # Size from the background prefix measure (no walk here);
                 # left off until that has measured this prefix.
                 _stats = getattr(self.window(), "_prefix_stats", None)

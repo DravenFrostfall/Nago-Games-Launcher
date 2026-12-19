@@ -23,7 +23,9 @@ class ProfileSuite(unittest.TestCase):
                 [sys.executable, "-m", "unittest", "discover", "-s", "tests/isolated",
                  "-p", "cases_*.py", "-v"],
                 cwd=repo, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                timeout=60,
+                # The isolated suite runs ~100 s on a normal machine (245 tests);
+                # 60 s timed it out once it grew. Generous so a busy CPU passes.
+                timeout=600,
             )
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertNotIn("Ran 0 tests", result.stdout)

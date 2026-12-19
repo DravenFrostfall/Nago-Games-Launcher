@@ -29,4 +29,8 @@ All rules live in this file. `CLAUDE.md` only points here.
   identify the running version.
 - Develop on `develop` and push there. Merge into `main` only when the owner
   explicitly asks. Users download the stable version from `main`.
+- No tiny text. The owner has asked for this many times. Text in windows
+  and dialogs (message boxes, the Remove dialog, their switches) is tooltip
+  size: 15px body, 14px switch descriptions. Never shrink text to make
+  something fit; change the layout instead.
 - See [MASTER_PLAN.md](MASTER_PLAN.md) for the roadmap, current phase and original assessment. Update its progress log when a milestone lands.

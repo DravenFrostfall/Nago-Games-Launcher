@@ -103,10 +103,16 @@ Disabling upscaling preserves both settings.
   prefix_path. Owners can delete after a borrower warning. Borrowers need
   the owner gone. Check both library and History for legacy Ludusavi matches.
   The two _prefix_busy helpers intentionally return different results.
-  Remove dialog: an install folder inside another entry's folder (a mod
-  manager's own subfolder of the game) may go, Trash only, never holding
-  that entry's exe or prefix. The Wine prefix row always shows for
-  Proton/GOG, greyed out with the reason when refused.
+  Remove dialog: asks "Remove X from your library?"; one line says all
+  switches go to the Trash (backups, shader and comet caches now trash too,
+  kept if the Trash fails). Only an installation on a drive without a Trash
+  is deleted for good, and its row says so. An install folder inside another
+  entry's folder may go (Trash only). The Wine prefix row always shows,
+  greyed out with the reason when refused; an installation inside the
+  prefix locks on when the prefix is picked. Sizes report through
+  _SizeRelay: emitting on the destroyed dialog segfaulted.
+- **Text size.** Dialog text is 15px (msgBoxMessage, Remove dialog), titles
+  18px. See AGENTS.md. App-wide floor still to be decided with the owner.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like
   winedmo → Force GStreamer on Proton-CachyOS.

@@ -154,6 +154,25 @@ class RemovalSafety(DesktopCase):
         self.assertIn("didn't create", sw.toolTip())
         self.assertEqual(borrowed.choice().get("prefix", []), [])
 
+    def test_install_inside_the_prefix_goes_with_it(self):
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        self.replace(removal, "_can_trash", return_value=True)
+        tool = self.pfx / "drive_c" / "Tool"
+        tool.mkdir()
+        game = dict(self.game, prefix_owned=1, install_dir=str(tool),
+                    exe_path=str(tool / "tool.exe"))
+        d = removal.RemoveEntryDialog(game, True)
+        pfx, inst = d.sw["prefix"], d.sw["install"]
+        self.assertTrue(inst.isEnabled())
+        pfx.setChecked(True)
+        self.assertFalse(inst.isEnabled())
+        self.assertTrue(inst.isChecked())
+        self.assertTrue(inst._desc.startswith("Goes with the Wine prefix"))
+        self.assertNotIn("install", d.choice())     # the prefix covers it
+        pfx.setChecked(False)
+        self.assertTrue(inst.isEnabled())
+        self.assertFalse(inst.isChecked())
+
     def test_install_deletion_cannot_bypass_prefix_protection(self):
         self.replace(removal, "_unsafe_delete_target", return_value="")
         game = dict(self.game, install_dir=str(self.pfx), exe_path=str(self.save))

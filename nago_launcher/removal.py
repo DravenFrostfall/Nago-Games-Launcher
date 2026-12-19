@@ -10,7 +10,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtCore import QObject, pyqtSignal, Qt
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
@@ -779,7 +779,10 @@ def _wipe_paths(paths, game=None, identities=None):
                 return _identity(p) == expected and _trash_or_delete_path(p) != "failed"
             allowed.extend(_comet_gameplay_dirs(game, rows))
             allowed.append(_shader_cache_target(game))
-        return p in allowed and _rmtree_checked(p, lambda rp: _identity(p) == expected)
+        # Trash, never a permanent delete: the dialog promises everything
+        # goes to the Trash, and save backups may be the only copy left.
+        # If the Trash fails the folder stays (reported as kept).
+        return p in allowed and _identity(p) == expected and _move_to_trash(p)
 
     if not game or not identities:
         return list(paths)
@@ -1130,21 +1133,26 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
             "previous_prefix": h.get("prefix_path") if same and direct and h.get("prefix_owned") else ""}
 
 
+class _SizeRelay(QObject):
+    sized = pyqtSignal(str, object)
+
+
 class RemoveEntryDialog(_NAGODialog):
-    """Remove a game or tool: the entry itself always goes (playtime,
-    settings, cover, logs); switches pick which on-disk leftovers go with it.
+    """Remove a game or tool: the entry always goes; switches pick which
+    on-disk leftovers go with it, all of them to the Trash (only an
+    installation on a drive without one is deleted for good, and its row
+    says so).
     Only things that exist and that NAGO may delete get a working switch;
     the Wine prefix and the installation always show, greyed out with the
     reason when refused. The game folder is the one dangerous choice — off,
     red when on, and only enabled when _install_delete_target vouches for
     the path."""
 
-    _sized = pyqtSignal(str, object)
-
     def __init__(self, game: dict, is_tool: bool, parent=None):
         super().__init__(parent)
         import html
         self.game = dict(game)
+        self._is_tool = is_tool
         self._accepted = False
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -1183,12 +1191,12 @@ class RemoveEntryDialog(_NAGODialog):
         tr.addStretch()
         v.addLayout(tr)
         name = html.escape(game.get("name") or "")
-        # Utilities don't track playtime.
-        what = "settings, cover and logs" if is_tool else "playtime, settings, cover and logs"
-        msg = QLabel(f"<b>{name}</b> leaves your {where}, along with its {what}.")
+        # Just the question: what else goes is the switches' job. (It used
+        # to list playtime, cover, settings and logs; nobody removing a game
+        # needs that, and playtime isn't even lost.)
+        msg = QLabel(f"Remove <b>{name}</b> from your {where}?")
         msg.setWordWrap(True)
         msg.setObjectName("msgBoxMessage")
-        msg.setStyleSheet("font-size: 14px;")   # msgBox default (13px) reads small here
         v.addWidget(msg)
         self._wrap_labels = [msg]
 
@@ -1224,6 +1232,8 @@ class RemoveEntryDialog(_NAGODialog):
         self._paths = {}
         for key, label, on, paths in rows:
             cb = NAGOCheckBox(label)
+            cb._label_px, cb._desc_px = 15, 14      # tooltip size: no fine print
+            cb._desc_elide = Qt.TextElideMode.ElideMiddle   # keep the path's end
             self._paths[key] = paths
             if key == "install":
                 cb._danger = True
@@ -1242,6 +1252,19 @@ class RemoveEntryDialog(_NAGODialog):
             if paths:
                 tip = "\n".join(_home_short(p) for p in paths)
                 cb.setToolTip(tip)
+        # The installation inside the prefix goes with it: lock its switch on.
+        if self._pfx_has_game and "install" in self.sw and "prefix" in self.sw:
+            self.sw["prefix"].toggled.connect(self._sync_install)
+            self._sync_install()
+        if rows:
+            # One line for all switches instead of "Moves to Trash" on each.
+            perm = self.t_install is not None and not self._install_trash
+            note = QLabel("Everything you switch on goes to the Trash"
+                          + (", except where it says otherwise." if perm else "."))
+            note.setWordWrap(True)
+            note.setObjectName("msgBoxMessage")
+            v.addWidget(note)
+            self._wrap_labels.append(note)
 
         br = QHBoxLayout()
         br.setSpacing(8)
@@ -1258,33 +1281,58 @@ class RemoveEntryDialog(_NAGODialog):
         v.addSpacing(4)
         v.addLayout(br)
 
-        self._sized.connect(self._on_sized)
-        jobs = [(k, p) for k, p in self._paths.items() if p and k in self.sw
-                and self.sw[k].isEnabled()]
+        # Refused rows have no paths; a locked installation (going with the
+        # prefix) is disabled but still gets its size.
+        jobs = [(k, p) for k, p in self._paths.items() if p and k in self.sw]
         if jobs:
-            def _work(jobs=jobs, sig=self._sized):
+            # Sizes report through a parentless relay the thread keeps alive,
+            # never through the dialog itself: measuring a big game folder
+            # outlives a quick click on Remove, and emitting on the destroyed
+            # dialog crashed NAGO (segfault). Qt drops the connection when
+            # the dialog goes, so late results just vanish.
+            relay = _SizeRelay()
+            relay.sized.connect(self._on_sized)
+
+            def _work(jobs=jobs, relay=relay):
                 for k, ps in jobs:
-                    n = sum(_dir_size(p) for p in ps)
-                    try:
-                        sig.emit(k, n)
-                    except RuntimeError:
-                        return
+                    relay.sized.emit(k, sum(_dir_size(p) for p in ps))
             threading.Thread(target=_work, daemon=True).start()
+
+    def _install_locked(self) -> bool:
+        cb = self.sw.get("prefix")
+        return bool(self._pfx_has_game and cb is not None and cb.isEnabled()
+                    and cb.isChecked())
+
+    def _sync_install(self, *_):
+        cb = self.sw.get("install")
+        if cb is None or not self.t_install:
+            return
+        locked = self._install_locked()
+        if locked:
+            cb.setChecked(True)
+        elif not cb.isEnabled():
+            cb.setChecked(False)
+        cb.setEnabled(not locked)
+        cb.setDescription(self._desc("install", getattr(self, "_install_size", None)))
 
     def _desc(self, key, size) -> str:
         sz = _human_size(size) if size is not None else "…"
         if key == "install":
-            how = "Moves to Trash" if self._install_trash else "Deletes permanently"
+            if self._install_locked():
+                return f"Goes with the Wine prefix · {sz} · {_home_short(self.t_install)}"
+            perm = "Deletes permanently · " if not self._install_trash else ""
             inside = f"Inside {self._install_parent}'s folder · " if self._install_parent else ""
-            return f"{inside}{how} · {sz} · {_home_short(self.t_install)}"
+            return f"{perm}{inside}{sz} · {_home_short(self.t_install)}"
         paths = self._paths.get(key) or []
         where = _home_short(paths[0]) if len(paths) == 1 else f"{len(paths)} folders"
-        if key == "prefix":
-            note = " · Includes the game" if self._pfx_has_game else ""
-            return f"Moves to Trash{note} · {sz} · {where}"
+        if key == "prefix" and self._pfx_has_game:
+            what = "utility" if self._is_tool else "game"
+            return f"Includes the {what} · {sz} · {where}"
         return f"{sz} · {where}"
 
     def _on_sized(self, key, n):
+        if key == "install":
+            self._install_size = int(n)
         cb = self.sw.get(key)
         if cb is not None:
             try:
