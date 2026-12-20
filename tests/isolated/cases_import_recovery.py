@@ -180,6 +180,8 @@ class ImportTests(cases_dialog.DialogCase):
         with patch.object(main_window.NAGOMessageBox, "warning") as warn:
             d._save()
             warn.assert_called_once()
+        d._v2a_search.clear()
+        self.assertEqual(d.name_input.toPlainText(), TITLE)
         d._v2a_search.setText("far cry")
         self.assertTrue(self.save(d)["exe_path"].endswith("FarCry5.exe"))
 
@@ -222,3 +224,63 @@ class ImportTests(cases_dialog.DialogCase):
         (self.root / "goggame-1.info").write_text('{"gameId":"1","rootGameId":"2","gameName":"DLC"}')
         (self.root / "goggame-2.info").write_text('{"gameId":"2","rootGameId":"2","gameName":"Base"}')
         self.assertEqual(stores.scan_install_dir_for_store(str(self.exe))["store_id"], "2")
+
+    def test_search_across_stores_keeps_duplicate_titles_and_correct_prefix(self):
+        self.replace(sources, "find_steam_games", return_value=[dict(name=TITLE, appid="1174180")])
+        scan = self.replace(sources, "find_launcher_games", wraps=sources.find_launcher_games)
+        d = GameDialog(self.config)
+        d._v2a_go("import")
+        self.assertEqual(d._v2a_source(), "steam")
+        scan.assert_not_called()
+        d._v2a_search.setText("red")
+        d._v2a_search.setText("RED DEAD")
+        matches = [d._v2a_list.item(i) for i in range(d._v2a_list.count())
+                   if not d._v2a_list.item(i).isHidden()]
+        self.assertEqual([it.text() for it in matches], [TITLE, TITLE])
+        self.assertEqual(d._v2a_count.text(), "2 games to import")
+        d._v2a_list.setCurrentItem(matches[1])
+        self.app.processEvents()
+        self.assertEqual(d._v2a_src_combo.currentData(), "utility:2")
+        self.assertEqual(d._v2a_search.text(), "RED DEAD")
+        self.assertEqual(d._utility_import()["utility_prefix"], str(self.pfx))
+        d._v2a_list.setCurrentItem(matches[0])
+        self.assertIsNone(d._utility_import())
+        self.assertEqual(d._v2a_src_combo.currentData(), "steam")
+        d._v2a_list.setCurrentItem(matches[1])
+        d._v2a_search.clear()
+        self.assertEqual(d._v2a_source(), "utility:2")
+        self.assertEqual(d._v2a_count.text(), "5 games to import")
+        scan.assert_called_once()
+        row = self.save(d)
+        self.assertEqual((row["prefix_path"], row["prefix_owned"]), (str(self.pfx), 0))
+        self.assertTrue(row["exe_path"].endswith("RDR2.exe"))
+
+    def test_search_switches_to_steam_without_writing_while_typing(self):
+        d = self.pick()
+        with patch.object(sources, "merge_save_config") as write:
+            d._v2a_search.setText("demo")
+            self.app.processEvents()
+            self.assertEqual(d._v2a_source(), "steam")
+            self.assertEqual(d.name_input.toPlainText(), "Demo")
+            self.assertIsNone(d._utility_import())
+            write.assert_not_called()
+        d._save()
+        self.assertEqual(d.result_data["exe_path"], "123")
+        self.assertEqual(d.result_data["game_type"], "steam")
+        self.assertFalse(d.result_data["_prefix_dropdown_choice"])
+
+    def test_search_across_two_non_steam_sources_and_manual_switch(self):
+        self.replace(general, "_is_lutris_installed", return_value=True)
+        other = self.root / "other.exe"
+        other.touch()
+        self.replace(sources, "find_gog_games_lutris", return_value=[
+            dict(name="Other", exe_path=str(other), platform="windows", source="Lutris")])
+        d = self.pick()
+        d._v2a_search.setText("other")
+        self.assertEqual(d._v2a_src_combo.currentData(), "lutris")
+        self.assertEqual(d.gog_combo.currentData()["exe_path"], str(other))
+        self.assertIsNone(d._utility_import())
+        combo = d._v2a_src_combo
+        combo.setCurrentIndex(combo.findData("utility:2"))
+        self.assertEqual(d._v2a_search.text(), "")
+        self.assertEqual(d._v2a_count.text(), "5 games to import")

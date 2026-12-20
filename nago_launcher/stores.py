@@ -246,7 +246,7 @@ def _classify_exe(path: str) -> str:
 
 # ── GOG library scanners (Heroic + Lutris) ────────────────────────────────────
 
-def scan_install_dir_for_store(exe_path: str) -> dict:
+def scan_install_dir_for_store(exe_path: str, *, local_only=False) -> dict:
     """
     Given a path to a game executable, walk up the directory tree looking for
     store breadcrumb files.  Checks the exe's directory plus up to 3 levels
@@ -274,7 +274,7 @@ def scan_install_dir_for_store(exe_path: str) -> dict:
                 if root_id and root_id != game_id:
                     continue
                 game_name = (data.get("gameName") or "").strip()
-                if not game_name and game_id:
+                if not game_name and game_id and not local_only:
                     game_name = _resolve_gog_title(game_id)
                 if game_name or game_id:
                     return {"store": "gog", "name": game_name, "store_id": game_id}
@@ -760,7 +760,7 @@ def _resolve_gog_title(app_name: str) -> str:
     return ""
 
 
-def find_gog_games_heroic() -> list[dict]:
+def find_gog_games_heroic(*, local_only=False) -> list[dict]:
     """
     Scan Heroic Games Launcher for installed GOG games.
     Returns list of dicts with keys: name, exe_path, install_path, platform,
@@ -825,7 +825,7 @@ def find_gog_games_heroic() -> list[dict]:
                 if not isinstance(entry, dict):
                     continue
                 # Heroic uses "appName" or "app_name"
-                app_name = entry.get("appName") or entry.get("app_name") or ""
+                app_name = str(entry.get("appName") or entry.get("app_name") or "")
                 if not app_name or app_name in seen:
                     continue
 
@@ -862,7 +862,8 @@ def find_gog_games_heroic() -> list[dict]:
                     title_map.get(app_name)
                     or (entry.get("title") or "").strip()
                     or (entry.get("name") or "").strip()
-                    or _resolve_gog_title(app_name)
+                    or (_load_gog_title_cache().get(app_name) or Path(install_path).name
+                        if local_only else _resolve_gog_title(app_name))
                 )
                 if not title:
                     continue  # nothing worked — skip silently
@@ -1097,7 +1098,7 @@ def find_gog_games_minigalaxy() -> list[dict]:
             exe_abs = ""
             chosen_root = ""
             for cd in cand_dirs:
-                gid = scan_install_dir_for_store(str(cd / "start.sh"))["store_id"]
+                gid = scan_install_dir_for_store(str(cd / "start.sh"), local_only=True)["store_id"]
                 exe_abs = _gog_resolve_exe(str(cd), gid)
                 if exe_abs:
                     chosen_root = str(cd)

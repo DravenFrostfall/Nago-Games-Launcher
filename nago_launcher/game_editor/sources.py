@@ -150,28 +150,23 @@ class GameSources:
         if title:
             self._autofill_name(title, force=True)
 
-    def _populate_gog_games(self, source: "str | None" = None):
-        # Default (no source): today's merged, deduplicated Heroic+Lutris list —
-        # used by the unconditional build-time call and by Edit's match lookup,
-        # both of which must keep seeing every detected install regardless of
-        # origin. source="lutris"/"heroic" is only passed by the Add flow's
-        # Import sub-picker, which is filtering to one source on purpose.
+    def _import_games(self, source, *, local_only=False):
         if source == "heroic":
-            games = find_gog_games_heroic()
-            _src_label = "Heroic"
-        elif source == "lutris":
-            games = find_gog_games_lutris()
-            _src_label = "Lutris"
-        elif source == "minigalaxy":
-            games = find_gog_games_minigalaxy()
-            _src_label = "Minigalaxy"
-        elif source and source.startswith("utility:"):
-            _u = self._launcher_util(source)
-            games = find_launcher_games(_u) if _u else []
-            _src_label = _u["name"] if _u else "launcher"
-        else:
-            games = find_all_gog_games()
-            _src_label = ""
+            return find_gog_games_heroic(local_only=local_only)
+        if source == "lutris":
+            return find_gog_games_lutris()
+        if source == "minigalaxy":
+            return find_gog_games_minigalaxy()
+        if source and source.startswith("utility:"):
+            utility = self._launcher_util(source)
+            return find_launcher_games(utility) if utility else []
+        return find_all_gog_games()
+
+    def _populate_gog_games(self, source=None, games=None):
+        if games is None:
+            games = self._import_games(source)
+        utility = self._launcher_util(source)
+        _src_label = utility["name"] if utility else (source or "").capitalize()
         self.gog_combo.blockSignals(True)
         self.gog_combo.clear()
         if not games:
@@ -431,18 +426,26 @@ class GameSources:
         else:
             self._browse_exe()
 
-    def _on_import_source_picked(self, val: str):
-        """Import sub-picker (Steam/Lutris/Heroic/launcher Utilities) — Add flow only."""
-        self._gog_mode = "import"
-        for b in self._import_src_btns:
-            b.setChecked(b.property("importValue") == val)
+    def _remember_import_source(self, val):
         if val and read_config("last_import_source", "") != val:
             try:
                 merge_save_config({"last_import_source": val})
             except OSError as e:
                 _NAGOLog.session(f"[warn] could not remember import source: {e}")
+
+    def _on_import_source_picked(self, val: str, *, search_games=None):
+        """Import sub-picker (Steam/Lutris/Heroic/launcher Utilities) — Add flow only."""
+        self._gog_mode = "import"
+        for b in self._import_src_btns:
+            b.setChecked(b.property("importValue") == val)
+        if search_games is None:
+            self._remember_import_source(val)
         if hasattr(self, "_row2_stack"):
             self._row2_stack.setCurrentIndex(1 if val == "steam" else 2)
+        # Do not carry a launcher's borrowed runner into another store.
+        if hasattr(self, "_before_launcher_proton"):
+            self.proton_selector._set_current(self._before_launcher_proton)
+            del self._before_launcher_proton
         if val == "steam":
             self._gog_import_source = None
             # Lazy: the Steam list is first read here (see _build). Kept on
@@ -459,12 +462,13 @@ class GameSources:
             self._gog_import_source = val
             # Populate BEFORE setting type_combo so the combo has games when
             # _on_type_change fires _on_gog_game_picked.
-            self._populate_gog_games(source=val)
+            self._populate_gog_games(source=val, games=search_games)
             # A launcher's games run on the launcher's Proton by default.
             _u = self._launcher_util(val)
             if _u and _u.get("proton_path"):
                 try:
                     from ..proton import starting_proton
+                    self._before_launcher_proton = self.proton_selector.selected_path()
                     self.proton_selector._set_current(starting_proton(_u["proton_path"], self.config))
                 except Exception as e:
                     _NAGOLog.session(f"[warn] launcher import: Proton pre-fill failed: {e}")

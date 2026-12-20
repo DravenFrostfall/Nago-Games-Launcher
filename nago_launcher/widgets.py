@@ -10,7 +10,7 @@ from PyQt6.QtCore import (
     pyqtSignal, QEasingCurve, QEvent, QRectF, QSize, Qt, QTimer, QVariantAnimation,
 )
 from PyQt6.QtGui import (
-    QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
+    QColor, QFont, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, qGray,
 )
 from PyQt6.QtWidgets import (
@@ -223,6 +223,16 @@ class _ImportListDelegate(QStyledItemDelegate):
         s = super().sizeHint(option, index)
         return QSize(s.width(), 34)
 
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        hint = index.data(Qt.ItemDataRole.UserRole + 1)
+        if hint and option.rect.width() > 0:
+            font = QFont(option.font)
+            font.setPixelSize(13)
+            width = min(QFontMetrics(font).horizontalAdvance(hint), option.rect.width() * 2 // 5)
+            option.text = option.fontMetrics.elidedText(
+                option.text, Qt.TextElideMode.ElideRight, max(0, option.rect.width() - width - 40))
+
     def paint(self, p, option, index):
         super().paint(p, option, index)
         hint = index.data(Qt.ItemDataRole.UserRole + 1)
@@ -235,7 +245,8 @@ class _ImportListDelegate(QStyledItemDelegate):
         _sel = bool(option.state & QStyle.StateFlag.State_Selected)
         p.setPen(QColor(255, 255, 255, 190) if _sel else QColor(_t("#8b8b94", "#71717a")))
         r = option.rect.adjusted(0, 0, -12, 0)
-        p.drawText(r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, str(hint))
+        hint = p.fontMetrics().elidedText(str(hint), Qt.TextElideMode.ElideRight, option.rect.width() * 2 // 5)
+        p.drawText(r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, hint)
         p.restore()
 
 

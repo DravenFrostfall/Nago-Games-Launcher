@@ -355,14 +355,15 @@ class AddGameLayout:
         _fv.addWidget(self._store_hint_widget)
         v.addWidget(self._v2a_files)
 
-        # Import: source chips + search + installed-games list.
+        # One joined control for browsing a store and searching all stores.
         self._v2a_import = QWidget()
         _iv = QVBoxLayout(self._v2a_import)
         _iv.setContentsMargins(0, 0, 0, 0)
         _iv.setSpacing(12)
-        _ch = QHBoxLayout()
+        bar = QWidget()
+        _ch = QHBoxLayout(bar)
         _ch.setContentsMargins(0, 0, 0, 0)
-        _ch.setSpacing(6)
+        _ch.setSpacing(0)
         # One dropdown of the launchers that were actually found: the apps
         # (Steam, Heroic, ...) first, then launcher Utilities with their game
         # counts. A button bar ran out of room at four sources. The old
@@ -400,14 +401,23 @@ class AddGameLayout:
                 _sb.toggled.connect(self._v2a_src_sync)
                 if _sb.isChecked():
                     self._v2a_src_show(_sb)
-            _ch.addWidget(_combo, 1)
-        _iv.addLayout(_ch)
+            _combo.setAccessibleName("Browse store")
+            _combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            _combo.setStyleSheet("QComboBox#dlgCombo { border-top-right-radius: 0; border-bottom-right-radius: 0; }")
+            _ch.addWidget(_combo, 3)
+        _iv.addWidget(bar)
         self._v2a_search = QLineEdit()
         self._v2a_search.setObjectName("dlgInput")
-        self._v2a_search.setPlaceholderText("Search installed games")
+        self._v2a_search.setPlaceholderText("Search all stores")
+        self._v2a_search.setAccessibleName("Search installed games in all stores")
+        self._v2a_search.setStyleSheet("QLineEdit#dlgInput { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }")
+        if _found:
+            height = max(_combo.sizeHint().height(), self._v2a_search.sizeHint().height(), 36)
+            _combo.setFixedHeight(height)
+            self._v2a_search.setFixedHeight(height)
         self._v2a_search.setClearButtonEnabled(True)
         self._v2a_search.textChanged.connect(self._v2a_filter)
-        _iv.addWidget(self._v2a_search)
+        _ch.addWidget(self._v2a_search, 3)
         self._v2a_list = QListWidget()
         self._v2a_list.setItemDelegate(_ImportListDelegate(self._v2a_list))
         self._v2a_list.setUniformItemSizes(True)
@@ -446,12 +456,22 @@ class AddGameLayout:
         for _sb in self._import_src_btns:
             _sb.toggled.connect(_later)
         self._v2a_list_src = None
+        self._search_games = {}
+        self.accepted.connect(self._v2a_remember_selection)
         self._v2a_sync()
+
+    def _v2a_remember_selection(self):
+        # Automatic selections while typing must not write config on every switch.
+        if self._valid_import_selection():
+            self._remember_import_source(self._v2a_source())
 
     def _v2a_src_picked(self, i: int):
         """Dropdown pick → click that source's hidden button."""
         b = self._v2a_src_by_val.get(self._v2a_src_combo.itemData(i))
         if b is not None and not b.isChecked():
+            self._v2a_search.blockSignals(True)
+            self._v2a_search.clear()
+            self._v2a_search.blockSignals(False)
             b.click()
 
     def _v2a_src_sync(self, on: bool):
@@ -514,6 +534,7 @@ class AddGameLayout:
         # (a programmatic pick, e.g. the Steam-library takeover) → rebuild.
         if run != "import":
             self._v2a_list_src = None
+            self._search_games.clear()
         if run == "import" and self._v2a_source() != getattr(self, "_v2a_list_src", None):
             self._v2a_after_source()
             return
@@ -547,95 +568,109 @@ class AddGameLayout:
         self._v2a_pill.setVisible(bool(_key))
 
     def _v2a_after_source(self):
-        """Rebuild the list from whichever combo the picked source filled."""
+        self._v2a_list_src = self._v2a_source()
+        self._v2a_build_results(bool(self._v2a_search.text().strip()))
+        self._v2a_filter(self._v2a_search.text())
+
+    def _v2a_build_results(self, searching):
+        """Keep row indices relative to their own store, including duplicate titles."""
         src = self._v2a_source()
-        self._v2a_list_src = src
         lst = self._v2a_list
         lst.blockSignals(True)
         lst.clear()
+        self._search_games.clear()
         try:
-            in_lib_appids, in_lib_exes, in_lib_dirs = editor_data.import_index()
+            library = editor_data.import_index()
         except Exception:
-            in_lib_appids, in_lib_exes, in_lib_dirs = set(), set(), set()
-        combo = self.steam_combo if src == "steam" else self.gog_combo
-        n_ok = 0
-        first_ok = -1
-        cur_row = -1          # row of the game the combo already points at
-        for i in range(combo.count()):
-            data = combo.itemData(i)
-            text = combo.itemText(i)
-            name, _, hint = text.partition("  —  ")
-            if src == "steam":
-                if not data:
-                    continue
-                in_lib = str(data) in in_lib_appids
+            library = set(), set(), set()
+        stores = [src] if src else []
+        if searching and src:
+            stores.extend(key for key in self._v2a_src_by_val if key != src)
+        for key in stores:
+            if key == "steam":
+                if not getattr(self, "_steam_populated", False):
+                    self._populate_steam_games()
+                games = [dict(name=self.steam_combo.itemText(i).rsplit("  —  appid", 1)[0],
+                              appid=self.steam_combo.itemData(i)) for i in range(self.steam_combo.count())]
+            elif key == src:
+                games = [self.gog_combo.itemData(i) for i in range(self.gog_combo.count())]
             else:
-                if not isinstance(data, dict) or not data:
-                    continue
-                _exe = data.get("exe_path") or ""
-                # Installed only: an entry whose files are gone can't import.
-                if _exe and not Path(_exe).is_file():
-                    continue
-                # Minigalaxy records no exe, only the folder — match on that.
-                _dir = str(data.get("install_dir") or data.get("install_path") or "").rstrip("/")
-                in_lib = ((bool(_exe) and _exe in in_lib_exes)
-                          or (not _exe and bool(_dir) and _dir in in_lib_dirs))
-            it = QListWidgetItem(name.strip())
-            it.setData(Qt.ItemDataRole.UserRole, i)
-            it.setData(Qt.ItemDataRole.UserRole + 1, "In library" if in_lib else hint.strip())
-            unavailable = src != "steam" and not _exe
-            if unavailable and not in_lib:
-                it.setData(Qt.ItemDataRole.UserRole + 1, "Executable not found")
-            if in_lib or unavailable:
-                it.setFlags(Qt.ItemFlag.NoItemFlags)
-                it.setForeground(QColor(_t("#5a5a62", "#a1a1aa")))
-            else:
-                n_ok += 1
-                if first_ok < 0:
-                    first_ok = lst.count()
-                if i == combo.currentIndex():
-                    cur_row = lst.count()
-            lst.addItem(it)
+                games = self._import_games(key, local_only=True)
+            if searching:
+                self._search_games[key] = games
+            self._v2a_append_games(key, games, library, searching)
+        if not lst.count() and src and not searching:
+            label = self._v2a_src_by_val[src].text().strip()
+            empty = QListWidgetItem(f"No games found in {label}")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            lst.addItem(empty)
         lst.blockSignals(False)
-        self._v2a_count.setText(f"{n_ok} game{'s' if n_ok != 1 else ''} to import"
-                                if src else "")
-        if first_ok < 0 and self.name_input.toPlainText().strip() == self._name_auto:
-            # Nothing importable — don't leave an already-added game's name
-            # in the field from the source's automatic first pick.
-            self.name_input.setPlainText("")
-        if lst.count() == 0:
-            _u = self._launcher_util(src) if src.startswith("utility:") else None
-            _e = QListWidgetItem(f"No games found in {_u['name']}" if _u else
-                                 f"No installed {src.capitalize() or ''} games found".replace("  ", " "))
-            _e.setFlags(Qt.ItemFlag.NoItemFlags)
-            lst.addItem(_e)
-        elif cur_row >= 0:
-            # Keep the combo's current game (e.g. the Steam-library takeover
-            # already picked the game whose exe you browsed) — just show it.
-            lst.blockSignals(True)
-            lst.setCurrentRow(cur_row)
-            lst.blockSignals(False)
-            lst.scrollToItem(lst.item(cur_row))
-        elif first_ok >= 0:
-            lst.setCurrentRow(first_ok)
-        self._v2a_filter(self._v2a_search.text())
-        self._v2a_sync()
+
+    def _v2a_append_games(self, src, games, library, searching):
+        appids, exes, folders = library
+        lst = self._v2a_list
+        combo = self.steam_combo if src == "steam" else self.gog_combo
+        label = self._v2a_src_by_val[src].text().strip()
+        active = src == self._v2a_source()
+        for i, game in enumerate(games):
+            if not game:
+                continue
+            if src == "steam":
+                if not game["appid"]:
+                    continue
+                in_lib = str(game["appid"]) in appids
+                unavailable = False
+                hint = f"appid {game['appid']}"
+            else:
+                exe = game.get("exe_path") or ""
+                if exe and not Path(exe).is_file():
+                    continue
+                folder = str(game.get("install_dir") or game.get("install_path") or "").rstrip("/")
+                in_lib = exe in exes if exe else folder in folders
+                unavailable = not exe
+                hint = game.get("source", "")
+            item = QListWidgetItem(game["name"].strip())
+            item.setData(Qt.ItemDataRole.UserRole, i)
+            item.setData(Qt.ItemDataRole.UserRole + 2, src)
+            if in_lib or unavailable:
+                hint = "In library" if in_lib else "Executable not found"
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                item.setForeground(QColor(_t("#5a5a62", "#a1a1aa")))
+                if searching:
+                    hint = f"{label} · {hint}"
+            elif searching:
+                hint = label
+            item.setData(Qt.ItemDataRole.UserRole + 1, hint)
+            item.setToolTip(f"{game['name']} — {hint}")
+            lst.addItem(item)
+            if active and i == combo.currentIndex() and not (in_lib or unavailable):
+                lst.setCurrentItem(item)
 
     def _v2a_filter(self, text: str):
-        q = (text or "").strip().lower()
+        q = text.strip().casefold()
+        if not self._v2a_source():
+            return
+        if bool(q) != bool(self._search_games):
+            self._v2a_build_results(bool(q))
         lst = self._v2a_list
         first = -1
+        count = 0
         for r in range(lst.count()):
             it = lst.item(r)
-            it.setHidden(bool(q) and q not in it.text().lower())
-            if first < 0 and not it.isHidden() and it.flags() & Qt.ItemFlag.ItemIsEnabled:
-                first = r
+            it.setHidden(bool(q) and q not in it.text().casefold())
+            if not it.isHidden() and it.flags() & Qt.ItemFlag.ItemIsEnabled:
+                count += 1
+                if first < 0:
+                    first = r
+        self._v2a_count.setText(f"{count} game{'s' if count != 1 else ''} to import")
         if not self._valid_import_selection():
             lst.setCurrentRow(first)
             if first < 0 and self.name_input.toPlainText().strip() == self._name_auto:
                 self.name_input.clear()
-        if hasattr(self, "_save_btn"):
-            self._save_btn.setEnabled(self._valid_import_selection())
+        elif not self.name_input.toPlainText().strip():
+            # Clearing a no-match query rebuilt the list with signals blocked.
+            self._v2a_pick_row(lst.currentRow())
+        self._v2a_sync()
 
     def _valid_import_selection(self):
         item = self._v2a_list.currentItem()
@@ -643,17 +678,24 @@ class AddGameLayout:
         combo = self.steam_combo if src == "steam" else self.gog_combo
         return bool(src and src == self._v2a_list_src and item and not item.isHidden()
                     and item.flags() & Qt.ItemFlag.ItemIsEnabled
+                    and item.data(Qt.ItemDataRole.UserRole + 2) == src
                     and item.data(Qt.ItemDataRole.UserRole) == combo.currentIndex())
 
     def _v2a_pick_row(self, row: int):
         it = self._v2a_list.item(row) if row >= 0 else None
-        if it is None or it.data(Qt.ItemDataRole.UserRole) is None:
+        if not it or it.isHidden() or not it.flags() & Qt.ItemFlag.ItemIsEnabled:
             return
-        idx = int(it.data(Qt.ItemDataRole.UserRole))
-        combo = self.steam_combo if self._v2a_source() == "steam" else self.gog_combo
+        src = it.data(Qt.ItemDataRole.UserRole + 2)
+        idx = it.data(Qt.ItemDataRole.UserRole)
+        if src != self._v2a_source():
+            # Reuse the exact scan that produced the row. A rescan could
+            # reorder the games and turn this index into another installation.
+            self._v2a_list_src = src
+            self._on_import_source_picked(src, search_games=self._search_games[src])
+        combo = self.steam_combo if src == "steam" else self.gog_combo
         if combo.currentIndex() != idx:
-            combo.setCurrentIndex(idx)     # existing handler fills the name
+            combo.setCurrentIndex(idx)
         else:
-            # Same index already selected — re-run the pick so the name follows.
             (self._on_steam_game_picked if combo is self.steam_combo
              else self._on_gog_game_picked)(idx)
+        self._v2a_sync()

@@ -169,9 +169,13 @@ Disabling upscaling preserves both settings.
   so Enter can't skip the hold. _run mutes the animation while setting it
   up: Qt emitted the old end value and a second press deleted instantly.
   _on_finished clicks only while isDown().
-- **Launcher import.** Add Game → Import is one dropdown: found apps,
-  a divider, then Utilities whose exe is a known launcher (launcher_kind:
-  Galaxy, Ubisoft, Rockstar, EA, Battle.net; Epic left out because its
+- **Launcher import.** Add Game → Import joins the store picker and search.
+  Empty search browses one source. Typing scans other detected stores locally
+  once per search. Each result carries its source and original index. Switch
+  via the cached scan to preserve duplicate titles and Utility identities.
+  Clearing search keeps the current source. Only persist automatic source
+  changes on acceptance. The picker lists apps then launcher Utilities
+  (Galaxy, Ubisoft, Rockstar, EA, Battle.net; Epic left out because its
   games need launcher tokens). launcher_import.py reads system.reg
   directly. Games borrow the Utility's prefix (_prefix_dropdown_choice) and
   its Proton. Galaxy games save as GOG, others as Proton. Exe pick: GOG
