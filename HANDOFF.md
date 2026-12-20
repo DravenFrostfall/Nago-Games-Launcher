@@ -177,6 +177,10 @@ Disabling upscaling preserves both settings.
   protonfixes, which NAGO keeps off) when the exe is one of those launchers
   or one is installed in the prefix. User env wins. Valve Proton ignores it.
   Untested on real launchers; check the launch log's writecopy line.
+- **Deleted Proton builds.** Edit Game lists an entry's own deleted build
+  as Missing. Add Game never does: borrowed values (Settings default,
+  launcher Utility, prefix owner) go through starting_proton, which picks
+  what a launch would use.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like
   winedmo → Force GStreamer on Proton-CachyOS.

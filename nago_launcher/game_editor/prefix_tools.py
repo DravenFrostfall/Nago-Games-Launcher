@@ -31,7 +31,7 @@ from ..threads import _NAGOThread
 from ..tools import find_winetricks
 from ..saves import resolve_steam_prefix, steam_prefix_libraries
 from ..proton import (
-    _COMBO_DETAIL_ROLE, _COMBO_SEP,
+    _COMBO_DETAIL_ROLE, _COMBO_SEP, starting_proton,
 )
 from ..processes import (
     _nago_entries_running_in_prefix, _prefix_run_exit_status,
@@ -48,6 +48,8 @@ class PrefixTools:
     def _build_prefix_tools(self):
         # ── Proton selector + prefix tool buttons ─────────────────────────
         default_proton = configured_proton(self.game, self.config)
+        if not self.game:
+            default_proton = starting_proton(default_proton, self.config)
 
         # Build Winecfg + Winetricks buttons first — passed into ProtonComboBox
         # so they sit inline on the same row as the combo and Rescan button.
@@ -348,7 +350,7 @@ class PrefixTools:
             try:
                 _owner_proton = editor_data.owner_proton(self._prefix_row_by_path[data])
                 if _owner_proton:
-                    self.proton_selector._set_current(_owner_proton)
+                    self.proton_selector._set_current(starting_proton(_owner_proton, self.config))
             except Exception as _e:
                 _NAGOLog.session(f"[prefix-dropdown] proton pre-fill failed: {_e}")
         self._update_prefix_hint()

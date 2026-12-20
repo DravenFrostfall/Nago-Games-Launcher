@@ -553,6 +553,15 @@ def resolve_proton_value(value: str, config: "dict | None" = None) -> tuple[str,
     return "GE-Proton", f"{gone} missing → GE-Proton (auto · latest)"
 
 
+def starting_proton(value: str, config: "dict | None" = None) -> str:
+    """The Proton a new entry starts with, from a value it borrows (the
+    Settings default, a launcher Utility's or a prefix owner's Proton). A
+    borrowed build that was deleted becomes what a launch would use, so Add
+    Game never lists a Missing build the new entry never had. Edit Game
+    keeps showing an entry's own deleted build: that one it did have."""
+    return resolve_proton_value(value, config)[0]
+
+
 # ── Steam library scanner ─────────────────────────────────────────────────────
 def _resolve_game_folder(game: dict) -> str:
     """Return the on-disk game folder path for any game type, or '' if unresolvable.

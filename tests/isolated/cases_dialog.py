@@ -638,3 +638,31 @@ class DialogTests(DialogCase):
             self.assertEqual(warn.call_args.args[1], "Duplicate Game")
             collect.assert_not_called()
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+
+class DeletedProtonTests(DialogCase):
+    """A deleted build shows as Missing only where the entry itself saved it."""
+
+    def missing_rows(self, dialog):
+        from nago_launcher.proton import _COMBO_DETAIL_ROLE
+        combo = dialog.proton_selector.combo
+        return [combo.itemText(i) for i in range(combo.count())
+                if "missing" in str(combo.itemData(i, _COMBO_DETAIL_ROLE) or "")]
+
+    def test_add_game_never_inherits_a_deleted_default(self):
+        gone = str(self.root / "compatibilitytools.d" / "Wineland-11.0")
+        profile.merge_save_config({"default_proton": gone})
+        self.config = profile.load_config()
+        d = GameDialog(self.config)
+        self.addCleanup(d.reject)
+        self.assertEqual(self.missing_rows(d), [])
+        self.assertEqual(d.proton_selector.selected_path(), "GE-Proton")
+
+    def test_edit_game_still_shows_its_own_deleted_build(self):
+        gone = str(self.root / "compatibilitytools.d" / "Wineland-11.0")
+        self.con.execute("UPDATE games SET proton_path=? WHERE id=1", (gone,))
+        self.con.commit()
+        d = GameDialog(self.config, self.row())
+        self.addCleanup(d.reject)
+        self.assertEqual(len(self.missing_rows(d)), 1)
+        self.assertEqual(d.proton_selector.selected_path(), gone)

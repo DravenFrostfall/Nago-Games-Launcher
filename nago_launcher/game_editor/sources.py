@@ -463,7 +463,8 @@ class GameSources:
             _u = self._launcher_util(val)
             if _u and _u.get("proton_path"):
                 try:
-                    self.proton_selector._set_current(_u["proton_path"])
+                    from ..proton import starting_proton
+                    self.proton_selector._set_current(starting_proton(_u["proton_path"], self.config))
                 except Exception as e:
                     _NAGOLog.session(f"[warn] launcher import: Proton pre-fill failed: {e}")
             self.type_combo.setCurrentIndex(2)
