@@ -314,6 +314,8 @@ class GameBackups:
         self._bk_list_stack = QStackedWidget()
         self._bk_list = SaveListView()
         self._bk_list.refresh_requested.connect(self._bk_list_refresh)
+        self._bk_has_backups = False
+        self._bk_list_empty = False
         self._bk_list_msg = FixedSlotLabel("")
         self._bk_list_msg.setObjectName("bkInfo")
         self._bk_list_msg.setWordWrap(True)
@@ -391,7 +393,18 @@ class GameBackups:
         return (lud, bool(find_ludusavi()) if lud else False,
                 self._current_exe_from_ui() or (self.game.get("exe_path") or "")) + row
 
-    def _bk_list_note(self, text: str):
+    def _bk_set_backup_availability(self, available: bool):
+        self._bk_has_backups = available
+        self._bk_restore_btn.setEnabled(available)
+        # The save scan and the backup search can finish in either order.
+        if self._bk_list_empty:
+            self._bk_list_note(None)
+
+    def _bk_list_note(self, text: str | None):
+        self._bk_list_empty = text is None
+        if self._bk_list_empty:
+            text = ("No save files found for this game, but backups are available."
+                    if self._bk_has_backups else "No save files found yet.")
         self._bk_list_msg.setText(text)
         self._bk_list_stack.setCurrentWidget(self._bk_list_msg)
 
@@ -441,8 +454,9 @@ class GameBackups:
         if kind == "msg":
             self._bk_list_note(payload)
         elif not payload:
-            self._bk_list_note("No save files found yet.")
+            self._bk_list_note(None)
         else:
+            self._bk_list_empty = False
             lst = self._bk_list
             if (self._bk_list_showing_rows()
                     and payload == getattr(self, "_bk_list_rows_shown", None)):
@@ -665,7 +679,7 @@ class GameBackups:
             self._bk_status.setText("Install Ludusavi from Settings to back up saves.")
             self._bk_state_stack.setCurrentWidget(self._bk_status)
             self._bk_backup_btn.setEnabled(False)
-            self._bk_restore_btn.setEnabled(raw_ok)
+            self._bk_set_backup_availability(raw_ok)
             return
         self._bk_lud_pill.hide()
         self._bk_state_stack.setCurrentWidget(self._bk_tiles_row)
@@ -705,7 +719,7 @@ class GameBackups:
             self._bk_manual_cnt.setText("Own folders")
             self._bk_manual_lbl.setText(f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
 
-        self._bk_restore_btn.setEnabled(bool(vs) or raw_ok)
+        self._bk_set_backup_availability(bool(vs) or raw_ok)
 
         # A flash owns the manual tile until its timer runs out.
         _ft = getattr(self, "_bk_flash_timer", None)

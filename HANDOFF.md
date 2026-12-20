@@ -7,7 +7,9 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
-**Save recovery** — For a confirmed Proton/GOG Ludusavi match, Show backups
+**Save recovery** — Empty Save locations mentions available backups
+whenever Show backups has results, regardless of which scan finishes first.
+For a confirmed Proton/GOG Ludusavi match, Show backups
 also lists exact matches from previous IDs, including History, read-only.
 Skip live keys and linked sources during recovery. Own linked titles
 remain visible but cannot be deleted in the picker. Recheck the DB prefix

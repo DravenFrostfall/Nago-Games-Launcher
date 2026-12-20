@@ -67,6 +67,25 @@ class DialogCase(DesktopCase):
 
 
 class DialogTests(DialogCase):
+    def test_empty_save_locations_follow_backup_availability(self):
+        def check(d):
+            empty = "No save files found yet."
+            backed_up = "No save files found for this game, but backups are available."
+            d._bk_set_backup_availability(False)
+            d._bk_list_show("rows", [])
+            self.assertEqual(d._bk_list_msg.text(), empty)
+            d._bk_set_backup_availability(True)
+            self.assertEqual(d._bk_list_msg.text(), backed_up)
+            d._bk_list_show("msg", "Checking…")
+            d._bk_set_backup_availability(True)
+            self.assertEqual(d._bk_list_msg.text(), "Checking…")
+            d._bk_list_show("rows", [])
+            self.assertEqual(d._bk_list_msg.text(), backed_up)
+            d._bk_set_backup_availability(False)
+            self.assertEqual(d._bk_list_msg.text(), empty)
+
+        self.edit(check)
+
     def test_save_locations_fit_eight_whole_rows(self):
         from nago_launcher import icons, theme
         from nago_launcher.game_editor import backups
