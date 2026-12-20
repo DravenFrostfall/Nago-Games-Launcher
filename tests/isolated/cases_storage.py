@@ -68,10 +68,109 @@ class StorageTests(ProfileCase):
             folder.mkdir(parents=True)
         self.assertEqual(removal._game_backup_dirs(a, [b]), [backups.backup_root(a).parent])
 
+    def test_linked_titles_and_indexes_only_visible_for_own_backups(self):
+        game = dict(id=4, game_type="proton")
+        root = backups.backup_root(game)
+        root.mkdir(parents=True)
+        external = self.root / "external"
+        external.mkdir()
+        (external / "mapping.yaml").write_text("name: Demo")
+        (root / "Demo").symlink_to(external)
+        (root / "Other").mkdir()
+        mapping = self.root / "other.yaml"
+        mapping.write_text("name: Other")
+        (root / "Other/mapping.yaml").symlink_to(mapping)
+        self.assertEqual(backups._titles_in(root, recovery=True), [])
+        from nago_launcher import saves_ui
+        with patch.object(saves_ui, "_trash_only") as trash:
+            for title in ("Demo", "Other"):
+                self.assertIn("read-only", saves_ui.delete_backup_version(str(root), title, "snapshot"))
+                self.assertIn("read-only", saves_ui.delete_all_backups([root / title]))
+            trash.assert_not_called()
+        with patch.object(backups, "_Session") as session:
+            api = session.return_value.__enter__.return_value
+            api.run.side_effect = lambda args, **kw: {
+                "games": {args[-1]: {"backups": [{"name": "snapshot"}]}}}
+            self.assertEqual([v["title"] for v in backups.versions(game, "")], ["Demo", "Other"])
+
+    def test_reinstall_finds_kept_versions_and_restores_to_borrowed_prefix(self):
+        db.init_db()
+        con = self.connect()
+        title = "Red Dead Redemption 2"
+        current = self.root / "Rockstar"
+        drive = current / "pfx" / "drive_c"
+        drive.mkdir(parents=True)
+        con.execute("INSERT INTO games(id,name,game_type,exe_path,prefix_path,prefix_owned,"
+                    "ludusavi_title) VALUES (300,?,'proton','RDR2.exe',?,0,?)",
+                    (title, str(current), title))
+        con.execute("INSERT INTO games(id,name,game_type,exe_path,backup_key) "
+                    "VALUES (301,'Other','proton','other.exe','253')")
+        con.commit()
+        game = db.db_get_game(300)
+        for key in (252, 253, 254):
+            for kind in backups.KINDS:
+                folder = backups.backup_root(dict(id=key), kind) / title
+                folder.mkdir(parents=True)
+                (folder / "mapping.yaml").write_text("name: " + (title if key != 254 else "Other"))
+        (backups.GAME_BACKUPS / "255").symlink_to(backups.GAME_BACKUPS / "252")
+        with patch.object(backups, "_Session") as session:
+            api = session.return_value.__enter__.return_value
+            api.run.return_value = {"games": {title: {"backups": [{"name": "snapshot"}]}}}
+            self.assertEqual(backups.versions_for_restore(game, title), [])
+            con.execute("UPDATE games SET ludusavi_confirmed=1 WHERE id=300")
+            con.commit()
+            self.assertEqual(backups.versions(game, title), [])
+            rows = backups.versions_for_restore(game, title)
+            self.assertEqual([(v["recovery"], v["kind"]) for v in rows],
+                             [("252", "manual"), ("252", "auto")])
+            old = self.root / "deleted"
+            api.run.return_value = {"games": {title: {"files": {str(old / "drive_c/save"): {}}}}}
+            plan = backups.restore_plan(game, title, rows[0])
+            self.assertEqual(plan["files"], [str(drive / "save")])
+            self.assertEqual(plan["destination"], str(drive))
+            for path in (str(self.root / "different"), ""):
+                con.execute("UPDATE games SET prefix_path=? WHERE id=300", (path,))
+                con.commit()
+                with self.assertRaisesRegex(backups.EngineError, "prefix changed"):
+                    backups.restore(game, title, rows[0], approved=plan)
+                self.assertFalse(any("--force" in c.args[0] for c in api.run.call_args_list))
+            con.execute("UPDATE games SET prefix_path=? WHERE id=300", (str(current),))
+            con.commit()
+            drive.rename(current / "original")
+            drive.mkdir()
+            with self.assertRaisesRegex(backups.EngineError, "destinations changed"):
+                backups.restore(game, title, rows[0], approved=plan)
+            self.assertFalse(any("--force" in c.args[0] for c in api.run.call_args_list))
+            plan = backups.restore_plan(game, title, rows[0])
+            api.reset_mock()
+            with self.assertRaises(backups.EngineError):
+                backups.restore(game, title, rows[0])
+            backups.restore(game, title, rows[0], approved=plan)
+            api.rewrite.assert_called_once_with(redirects=plan["redirects"])
+            self.assertFalse(old.exists())
+            self.assertEqual(db.db_get_game(300)["backup_key"], "")
+            api.run.return_value = {"games": {title: {"files": {str(self.root / "outside"): {}}}}}
+            with self.assertRaisesRegex(backups.EngineError, "outside"):
+                backups.restore_plan(game, title, rows[0])
+            (drive / "link").symlink_to(self.root)
+            linked = str(old / "drive_c/link/outside")
+            api.run.return_value = {"games": {title: {"files": {linked: {}}}}}
+            with self.assertRaisesRegex(backups.EngineError, "outside"):
+                backups.restore_plan(game, title, rows[0])
+            con.execute("UPDATE games SET backup_key='252' WHERE id=301")
+            con.commit()
+            with self.assertRaisesRegex(backups.EngineError, "changed"):
+                backups.restore(game, title, rows[0], approved=plan)
+
     def test_restore_previews_selected_version_and_redirects_before_writing(self):
         current = self.root / "current"
         (current / "pfx" / "drive_c").mkdir(parents=True)
-        game = dict(id=4, game_type="proton", prefix_path=str(current))
+        db.init_db()
+        con = self.connect()
+        con.execute("INSERT INTO games(id,name,game_type,exe_path,prefix_path) "
+                    "VALUES (4,'Demo','proton','demo.exe',?)", (str(current),))
+        con.commit()
+        game = db.db_get_game(4)
         version = dict(name="snapshot-1", title="Original title", root=str(backups.backup_root(game)))
         old = self.root / "old"
         save = str(old / "drive_c" / "save.dat")

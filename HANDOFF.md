@@ -1,11 +1,20 @@
 # NAGO handoff
 
-_Last updated 19 Dec 2026 by Claude Code on `develop`._
+_Last updated 20 Dec 2026 by Codex on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
 
 ## Current state
+
+**Save recovery** — For a confirmed Proton/GOG Ludusavi match, Show backups
+also lists exact matches from previous IDs, including History, read-only.
+Skip live keys and linked sources during recovery. Own linked titles
+remain visible but cannot be deleted in the picker. Recheck the DB prefix
+before writing and compare drive_c identity for previous installs.
+Ludusavi 0.31.0 passed disposable manual and auto restores and refused
+changed destinations. Still check a copy of RDR2 saves (possibly #252)
+in the actual Rockstar Utility prefix.
 
 **Prefix overhaul** — All six stages are implemented on develop.
 Use prefix_paths.py for filesystem checks. Keep the runner's WINEPREFIX

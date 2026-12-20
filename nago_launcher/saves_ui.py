@@ -151,7 +151,8 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         self._title = title
         self._versions = list(versions)
         self._labels = dict(root_labels or {})
-        self._tagged = len({v.get("root", "") for v in self._versions}) > 1
+        self._previous = {v["root"] for v in versions if v.get("recovery")}
+        self._tagged = bool(self._previous) or len({v.get("root", "") for v in self._versions}) > 1
         self._size_workers = []
         self.deleted_any = False
 
@@ -184,7 +185,11 @@ class RestoreVersionPickerDialog(_ResizableDialog):
             _sub_txt = "No save files exist yet, so restoring overwrites nothing."
         else:
             _sub_txt = "NAGO checks for existing saves after you choose a version."
-        sub = QLabel(_sub_txt + " Deleted backups go to the Trash.")
+        if self._previous:
+            _sub_txt += " Backups from previous installations are read-only."
+        else:
+            _sub_txt += " Deleted backups go to the Trash."
+        sub = QLabel(_sub_txt)
         sub.setWordWrap(True)
         lay.addWidget(sub)
 
@@ -209,6 +214,10 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         self._del_all_btn.setIcon(ph_icon("trash", 18))
         self._del_all_btn.setToolTip(tips.BK_DELETE_ALL)
         self._del_all_btn.clicked.connect(self._on_delete_all)
+        if self._previous:
+            self._del_all_btn.setEnabled(False)
+            self._list.currentRowChanged.connect(self._sync_delete)
+            self._sync_delete()
         btn_close = QPushButton("  Close")
         btn_close.setObjectName("secondary")
         btn_close.setIcon(ph_icon("x", 22))
@@ -326,9 +335,13 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         it = self._list.currentItem()
         return it.data(Qt.ItemDataRole.UserRole) if it is not None else None
 
+    def _sync_delete(self):
+        key = self._selected()
+        self._del_btn.setEnabled(bool(key) and key[0] not in self._previous)
+
     def _on_delete(self):
         key = self._selected()
-        if not key:
+        if not key or key[0] in self._previous:
             return
         root, name, vt = key
         why = _legacy_refusal(self._game, [v for v in self._versions
@@ -375,6 +388,8 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         self._list.setCurrentRow(min(row, self._list.count() - 1))
 
     def _on_delete_all(self):
+        if self._previous:
+            return
         why = _legacy_refusal(self._game, self._versions)
         if why:
             NAGOMessageBox.warning(self, "Shared Backups", why)
@@ -516,6 +531,12 @@ def _mapping_entries(lines: list) -> "list | None":
     return entries if entries else None
 
 
+def _linked_backup(folder: Path) -> bool:
+    # A linked title can point at a different installation's only backup.
+    return (folder.parent.is_symlink() or folder.is_symlink()
+            or (folder / "mapping.yaml").is_symlink())
+
+
 def backup_delete_plan(root: str, title: str, name: str) -> dict:
     """What deleting one backup takes: {'error'} or {'names': [the backup and
     the differentials built on it], 'only': True when nothing would be left
@@ -524,6 +545,8 @@ def backup_delete_plan(root: str, title: str, name: str) -> dict:
     folder = ludusavi_backup_folder(root, title)
     if folder is None:
         return {"error": "This backup's folder wasn't found."}
+    if _linked_backup(folder):
+        return {"error": "Linked backups are read-only in NAGO."}
     try:
         lines = (folder / "mapping.yaml").read_text(encoding="utf-8").splitlines()
     except OSError as e:
@@ -629,6 +652,8 @@ def delete_backup_version(root: str, title: str, name: str, game: "dict | None" 
 def delete_all_backups(folders: list) -> str:
     """Move whole ludusavi game folders (index included) to the Trash.
     '' on success, else the reason."""
+    if any(_linked_backup(f) for f in folders):
+        return "Linked backups are read-only in NAGO."
     for f in folders:
         why = _trash_only(f)
         if why:

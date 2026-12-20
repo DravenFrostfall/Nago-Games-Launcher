@@ -624,21 +624,24 @@ class GameBackups:
         if self._bk_vers_job or not self.game.get("id"):
             return
         self._bk_vers_job = True
+        generation = getattr(self, "_bk_generation", 0)
 
         def _got(vs, t=title):
             self._bk_vers_job = False
-            self._bk_vers, self._bk_vers_title = list(vs), t
+            if generation == getattr(self, "_bk_generation", 0):
+                self._bk_vers, self._bk_vers_title = list(vs), t
             try:
                 self._refresh_backup_card()
             except RuntimeError:
                 pass
 
-        def _fail(_m, t=title):
-            self._bk_vers_job = False
-            self._bk_vers, self._bk_vers_title = [], t
-        run_job(_engine.versions, dict(self.game), title, on_done=_got, on_failed=_fail)
+        def _fail(msg):
+            _NAGOLog.session(f"[backup] Could not list versions: {msg}")
+            _got([])
+        run_job(_engine.versions_for_restore, dict(self.game), title, on_done=_got, on_failed=_fail)
 
     def _bk_forget_versions(self):
+        self._bk_generation = getattr(self, "_bk_generation", 0) + 1
         self._bk_vers, self._bk_vers_title = None, None
 
     def _refresh_backup_card(self):
@@ -671,7 +674,7 @@ class GameBackups:
         title, last_manual, _loc, manual_summary, last_auto, auto_summary = self._bk_db_read()
         vs = None
         if installed and self.game.get("id"):
-            if self._bk_vers_title != title:
+            if self._bk_vers is not None and self._bk_vers_title != title:
                 self._bk_forget_versions()
             vs = self._bk_vers
             if vs is None:
@@ -720,6 +723,7 @@ class GameBackups:
         if not title:
             return
         self._bk_db_write(confirmed=1)
+        self._bk_forget_versions()
         _NAGOLog.session(f"[backup] match confirmed: {self.game.get('name')!r} -> {title!r}")
         self._refresh_backup_card()
 
@@ -1174,7 +1178,7 @@ class GameBackups:
                     "No backups were found on disk for this game.")
                 return
             self._bk_show_versions(title, vs, -1)
-        run_job(_engine.versions, game, title, on_done=_listed,
+        run_job(_engine.versions_for_restore, game, title, on_done=_listed,
                 on_failed=lambda m: (self._bk_set_busy(False),
                                      NAGOMessageBox.warning(self, "Couldn't List Backups", m)))
 
@@ -1182,6 +1186,8 @@ class GameBackups:
         labels = {}
         for v in vs:
             base = "Manual" if v["kind"] == "manual" else "On exit"
+            if v.get("recovery"):
+                base += f" · previous #{v['recovery']}"
             labels[v["root"]] = f"{base} (old)" if v["legacy"] else base
         dlg = RestoreVersionPickerDialog(self, self.game.get("name", ""), title, vs,
                                          overwrite_count=overwrite, root_labels=labels,
@@ -1205,9 +1211,13 @@ class GameBackups:
             if not plan["files"]:
                 self._on_restore_failed("That backup contains no save files.")
                 return
-            if plan["overwrite"]:
-                prompt = (f"This version can replace {plan['overwrite']} existing save files. "
-                          "Restore it?")
+            if plan["overwrite"] or v.get("recovery"):
+                prompt = ""
+                if v.get("recovery"):
+                    prompt = (f"Restore {match} from previous backup folder #{v['recovery']} "
+                              f"to this installation?\n\n{plan['destination']}\n\n")
+                if plan["overwrite"]:
+                    prompt += f"This version can replace {plan['overwrite']} existing save files. Restore it?"
                 if NAGOMessageBox.question(self, "Restore Saves", prompt) != QMessageBox.StandardButton.Yes:
                     self._bk_set_busy(False)
                     return

@@ -392,6 +392,18 @@ class SaveSafety(DesktopCase):
         self.assertEqual((saves_ui.raw_source(self.game) / "a").read_bytes(), b"first")
         self.assertFalse((saves_ui.raw_root(self.game) / "previous").exists())
 
+    def test_previous_install_versions_are_restore_only(self):
+        picker = saves_ui.RestoreVersionPickerDialog
+        self.replace(picker, "_start_sizing")
+        versions = [dict(root="/previous", name=".", recovery="252"), dict(root="/own", name=".")]
+        dialog = picker(None, "Game", "Game", versions)
+        self.assertFalse(dialog._del_btn.isEnabled())
+        self.assertFalse(dialog._del_all_btn.isEnabled())
+        self.assertEqual(dialog.chosen(), ("/previous", ".", "Game"))
+        dialog._list.setCurrentRow(1)
+        self.assertTrue(dialog._del_btn.isEnabled())
+        self.assertFalse(dialog._del_all_btn.isEnabled())
+
     def test_same_version_name_distinguishes_earlier_match(self):
         picker = saves_ui.RestoreVersionPickerDialog
         self.replace(picker, "_start_sizing")

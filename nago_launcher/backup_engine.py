@@ -22,10 +22,12 @@ Design (see the rewrite design note):
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -624,19 +626,24 @@ def _roots_to_list(game: dict) -> list:
     return out
 
 
-def _titles_in(root: Path) -> list:
+def _titles_in(root: Path, *, recovery=False) -> list:
     """Ludusavi titles backed up in one folder, read from each game folder's
     mapping.yaml ("name: <title>"). Listing a folder without naming titles
     makes Ludusavi check its whole game database (minutes), so the titles
     are read here and listed one by one."""
     out = []
     try:
-        subs = sorted(p for p in root.iterdir() if p.is_dir())
+        # Keep user-linked backups visible in their own library entry. A
+        # cross-install search must not follow links into someone else's saves.
+        subs = sorted(p for p in root.iterdir() if (not recovery or not p.is_symlink()) and p.is_dir())
     except OSError:
         return out
     for sub in subs:
         try:
-            with open(sub / "mapping.yaml", encoding="utf-8", errors="replace") as f:
+            mapping = sub / "mapping.yaml"
+            if (recovery and mapping.is_symlink()) or not mapping.is_file():
+                continue
+            with open(mapping, encoding="utf-8", errors="replace") as f:
                 head = [next(f, "") for _ in range(5)]
         except OSError:
             continue
@@ -659,31 +666,107 @@ def versions(game: dict, title: str) -> list:
     The game's own folders are listed whole, whatever title each backup was
     made under: change the match and the earlier backups are still there.
     The old shared folders hold every game, so only `title` is read there."""
-    from datetime import datetime
     out = []
-    with _Session(game, [title] if title else []) as s:
+    with _Session(game, [title] if title else []) as session:
         for kind, root, legacy in _roots_to_list(game):
             if not root.is_dir():
                 continue
             titles = ([title] if title else []) if legacy else _titles_in(root)
             for t in titles:
-                data = s.run(["backups", "--api", "--path", str(root), t],
-                             timeout=120, ok_empty=True)
-                g = _games(data)
-                entry = g.get(t) or (next(iter(g.values())) if len(g) == 1 else None)
-                for b in ((entry or {}).get("backups") or []):
-                    if not isinstance(b, dict) or not str(b.get("name") or "").strip():
-                        continue
-                    when = None
-                    try:
-                        when = datetime.fromisoformat(str(b.get("when") or "")).astimezone()
-                    except ValueError:
-                        pass
-                    out.append({"name": str(b["name"]).strip(), "when": when,
-                                "locked": bool(b.get("locked")), "kind": kind,
-                                "root": str(root), "legacy": legacy, "title": t})
-    out.sort(key=lambda v: v["when"].timestamp() if v["when"] else 0.0, reverse=True)
+                out.extend(_list_versions(session, kind, root, legacy, t))
+    return sorted(out, key=_version_time, reverse=True)
+
+
+def _version_time(v):
+    return v["when"].timestamp() if v["when"] else 0.0
+
+
+def _list_versions(s, kind, root, legacy, t, *, exact=False):
+    from datetime import datetime
+    out = []
+    data = s.run(["backups", "--api", "--path", str(root), t],
+                 timeout=120, ok_empty=True)
+    g = _games(data)
+    entry = g.get(t)
+    if not exact and not entry and len(g) == 1:
+        entry = next(iter(g.values()))
+    for b in ((entry or {}).get("backups") or []):
+        if not isinstance(b, dict) or not str(b.get("name") or "").strip():
+            continue
+        when = None
+        try:
+            when = datetime.fromisoformat(str(b.get("when") or "")).astimezone()
+        except ValueError:
+            pass
+        out.append({"name": str(b["name"]).strip(), "when": when,
+                    "locked": bool(b.get("locked")), "kind": kind,
+                    "root": str(root), "legacy": legacy, "title": t})
     return out
+
+
+def _recovery_roots(game, title):
+    """A fresh install can have a new ID even when the old saves were kept.
+    History and detached folders are read-only sources. Never borrow from
+    another live entry, including one that inherited an older backup key."""
+    from .db import db_con
+    if not title or game.get("game_type") not in ("proton", "gog") or not GAME_BACKUPS.is_dir():
+        return
+    with closing(db_con()) as con:
+        if not con.execute("SELECT 1 FROM games WHERE id=? AND ludusavi_title=? "
+                           "AND ludusavi_confirmed=1", (game["id"], title)).fetchone():
+            return
+        used = {str(key or gid) for gid, key in con.execute("SELECT id, backup_key FROM games")}
+    used.add(backup_root(game).parent.name)
+    for folder in GAME_BACKUPS.iterdir():
+        if not folder.name.isdecimal() or folder.name in used or folder.is_symlink():
+            continue
+        for kind in KINDS:
+            root = folder / kind
+            if root.is_symlink() or not root.is_dir():
+                continue
+            try:
+                if title in _titles_in(root, recovery=True):
+                    yield kind, root
+            except ValueError as exc:
+                _NAGOLog.session(f"[backup] Invalid mapping in {root}: {exc}")
+
+
+def versions_for_restore(game, title):
+    out = versions(game, title)
+    try:
+        for kind, root in _recovery_roots(game, title):
+            try:
+                with _Session(game, [title], backup_path=root) as session:
+                    rows = _list_versions(session, kind, root, False, title, exact=True)
+                out.extend(dict(v, recovery=root.parent.name) for v in rows)
+            except (EngineError, OSError, ValueError) as exc:
+                _NAGOLog.session(f"[backup] Cannot read {root}: {exc}")
+    except (sqlite3.Error, OSError) as exc:
+        _NAGOLog.session(f"[backup] Cannot check previous installs: {exc}")
+    return sorted(out, key=_version_time, reverse=True)
+
+
+def _check_recovery(game, title, version, plan):
+    if not (version or {}).get("recovery"):
+        return
+    root = Path(version["root"])
+    if (version["recovery"] != root.parent.name
+            or (version["kind"], root) not in _recovery_roots(game, title)):
+        raise EngineError("The previous backup or game match changed. Reopen Save backups.")
+    prefix = _prefix_now(game)
+    if not prefix or not plan["files"]:
+        raise EngineError("No current prefix or save files found.")
+    drive = Path(prefix) / "drive_c"
+    if not drive.is_dir() or drive.is_symlink():
+        raise EngineError("Open the game once to initialize its Wine prefix before restoring.")
+    resolved_drive = drive.resolve(strict=True)
+    identity = resolved_drive.stat()
+    plan["drive_identity"] = (str(resolved_drive), identity.st_dev, identity.st_ino)
+    for path in map(Path, plan["files"]):
+        if (".." in path.parts or not path.is_relative_to(drive)
+                or not path.resolve().is_relative_to(resolved_drive)):
+            raise EngineError("This backup includes files outside the current Wine prefix.")
+    plan["destination"] = str(drive)
 
 
 # ── Restore ───────────────────────────────────────────────────────────────────
@@ -719,7 +802,9 @@ def restore_plan(game: dict, title: str, version: dict | None = None) -> dict:
         args += ["--backup", version["name"]]
     with _Session(game, [title], backup_path=root) as s:
         data = s.run(args + [title], timeout=300, ok_empty=True)
-    return _plan_from(game, data)
+    plan = _plan_from(game, data)
+    _check_recovery(game, title, version, plan)
+    return plan
 
 
 def _plan_from(game: dict, data: dict) -> dict:
@@ -775,6 +860,17 @@ def version_size(game: dict, title: str, root: str, name: str) -> tuple:
     return count, int((data.get("overall") or {}).get("totalBytes", 0) or 0)
 
 
+def _verify_restore_prefix(game):
+    """The editor and worker keep snapshots, so re-read the assignment before writing."""
+    if game.get("game_type") not in ("proton", "gog"):
+        return
+    from .db import db_get_game
+    current = db_get_game(game["id"])
+    if (not current or current.get("game_type") not in ("proton", "gog")
+            or save_prefix(current) != Path(game["prefix_path"])):
+        raise EngineError("The game's Wine prefix changed. Reopen Save backups and review the destination.")
+
+
 def restore(game: dict, title: str, version: dict | None = None, approved=None) -> dict:
     """Restore one version (None = newest manual). Returns {fileCount,
     totalBytes, anyFailed, redirected}."""
@@ -787,6 +883,9 @@ def restore(game: dict, title: str, version: dict | None = None, approved=None) 
     with _lock_for(game), _Session(game, [title], backup_path=root) as s:
         plan = _plan_from(game, s.run(["restore", "--preview", "--api", "--path", str(root)]
                                       + sel + [title], timeout=300, ok_empty=True))
+        _check_recovery(game, title, version, plan)
+        if (version or {}).get("recovery") and approved is None:
+            raise EngineError("Review this previous installation before restoring.")
         if not plan["files"]:
             raise EngineError("That backup has no files to restore.")
         if approved is not None and approved != plan:
@@ -797,6 +896,7 @@ def restore(game: dict, title: str, version: dict | None = None, approved=None) 
             s.rewrite(redirects=plan["redirects"])
             for rd in plan["redirects"]:
                 _NAGOLog.session(f"[backup][restore] redirect {rd['source']} -> {rd['target']}")
+        _verify_restore_prefix(game)
         with rollback_files(plan["files"]):
             data = s.run(["restore", "--api", "--force", "--path", str(root)] + sel + [title],
                          timeout=900)
