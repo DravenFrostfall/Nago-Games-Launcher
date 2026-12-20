@@ -29,7 +29,7 @@ whenever Show backups has results, regardless of which scan finishes first.
 For a confirmed Proton/GOG Ludusavi match, Show backups
 also lists exact matches from previous IDs, including History, read-only.
 Skip live keys and linked sources during recovery. Own linked titles
-remain visible but cannot be deleted in the picker. Recheck the DB prefix
+remain visible but cannot be deleted in the picker. Previous installs prompt only on overwrite. Recheck the DB prefix
 before writing and compare drive_c identity for previous installs.
 Ludusavi 0.31.0 passed disposable manual and auto restores and refused
 changed destinations. Still check a copy of RDR2 saves (possibly #252)

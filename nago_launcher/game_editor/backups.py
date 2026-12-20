@@ -1225,13 +1225,10 @@ class GameBackups:
             if not plan["files"]:
                 self._on_restore_failed("That backup contains no save files.")
                 return
-            if plan["overwrite"] or v.get("recovery"):
-                prompt = ""
+            if plan["overwrite"]:
+                prompt = f"This version can replace {plan['overwrite']} existing save files. Restore it?"
                 if v.get("recovery"):
-                    prompt = (f"Restore {match} from previous backup folder #{v['recovery']} "
-                              f"to this installation?\n\n{plan['destination']}\n\n")
-                if plan["overwrite"]:
-                    prompt += f"This version can replace {plan['overwrite']} existing save files. Restore it?"
+                    prompt += f"\n\nDestination: {plan['destination']}"
                 if NAGOMessageBox.question(self, "Restore Saves", prompt) != QMessageBox.StandardButton.Yes:
                     self._bk_set_busy(False)
                     return

@@ -1,5 +1,5 @@
 """Use real SQLite migrations and filesystem fixtures. Never delete a game."""
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from nago_launcher import backup_engine as backups, config as profile, db, prefix, removal
 from profile_case import ProfileCase
@@ -92,6 +92,33 @@ class StorageTests(ProfileCase):
             api.run.side_effect = lambda args, **kw: {
                 "games": {args[-1]: {"backups": [{"name": "snapshot"}]}}}
             self.assertEqual([v["title"] for v in backups.versions(game, "")], ["Demo", "Other"])
+
+    def test_previous_install_prompts_only_on_overwrite(self):
+        from nago_launcher.game_editor import backups as ui
+        host = Mock(game={"name": "Demo"})
+        host._restore_blocked_by_running.return_value = False
+        version = dict(kind="manual", root="old", name="v1", legacy=False, recovery="252")
+        picker = self.replace(ui, "RestoreVersionPickerDialog").return_value
+        picker.exec.return_value = ui.QDialog.DialogCode.Accepted
+        picker.chosen.return_value = ("old", "v1", "Demo")
+        picker.deleted_any = False
+        question = self.replace(ui.NAGOMessageBox, "question", return_value=ui.QMessageBox.StandardButton.No)
+        jobs = self.replace(ui, "run_job")
+
+        def preview(overwrite):
+            ui.GameBackups._bk_show_versions(host, "Demo", [version], -1)
+            self.assertIs(jobs.call_args.args[0], backups.restore_plan)
+            plan = dict(files=["save"], overwrite=overwrite, destination="/new/drive_c")
+            jobs.call_args.kwargs["on_done"](plan)
+            return plan
+
+        plan = preview(0)
+        question.assert_not_called()
+        self.assertIs(jobs.call_args.args[0], backups.restore)
+        self.assertIs(jobs.call_args.kwargs["approved"], plan)
+        preview(1)
+        question.assert_called_once()
+        self.assertIs(jobs.call_args.args[0], backups.restore_plan)
 
     def test_reinstall_finds_kept_versions_and_restores_to_borrowed_prefix(self):
         db.init_db()
