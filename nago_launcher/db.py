@@ -32,7 +32,11 @@ def init_db():
     # issued inside an open transaction, so setting it after the BEGIN below
     # would leave cascades inert for this whole connection.
     con.execute("PRAGMA foreign_keys=ON")
+    # Keep the committed image readable until we know whether this startup
+    # actually migrates anything. A cache spill could acquire an exclusive lock.
+    con.execute("PRAGMA cache_spill=OFF")
     con.execute("BEGIN")
+    old_schema = con.execute("PRAGMA schema_version").fetchone()[0]
     con.execute("""
         CREATE TABLE IF NOT EXISTS games (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +114,7 @@ def init_db():
         ("dx_seen",          "TEXT DEFAULT ''"),
         ("dx_key",           "TEXT DEFAULT ''"),
         ("dx_last",          "TEXT DEFAULT ''"),
+        ("last_played", "TEXT"),
         ("last_session_minutes", "INTEGER DEFAULT 0"),
         ("upscale_enabled",  "INTEGER DEFAULT 0"),
         ("upscale_model",    "TEXT DEFAULT 'fast'"),
@@ -322,6 +327,8 @@ def init_db():
     # GOG store ID (from goggame-<id>.info) — enables GOG-ID matching in ludusavi
     # find (more reliable than name) and lets the <storeGameId> placeholder resolve
     # for GOG games whose manifest save paths use it.
+    if "launcher_key" not in existing_cols:
+        con.execute("ALTER TABLE games ADD COLUMN launcher_key TEXT DEFAULT ''")
     if "gog_id" not in existing_cols:
         con.execute("ALTER TABLE games ADD COLUMN gog_id TEXT DEFAULT ''")
     if "backup_summary" not in existing_cols:
@@ -400,7 +407,8 @@ def init_db():
         )
     """)
     _hcols = {r[1] for r in con.execute("PRAGMA table_info(history)")}
-    for _c, _d in (("icon_path", "TEXT DEFAULT ''"), ("rating", "REAL DEFAULT 0"),
+    for _c, _d in (("launcher_key", "TEXT DEFAULT ''"), ("auto_backup", "INTEGER DEFAULT 0"),
+                   ("icon_path", "TEXT DEFAULT ''"), ("rating", "REAL DEFAULT 0"),
                    ("categories", "TEXT DEFAULT ''"), ("backup_key", "TEXT DEFAULT ''"),
                    ("ludusavi_title", "TEXT DEFAULT ''"),
                    ("ludusavi_confirmed", "INTEGER DEFAULT 0"),
@@ -410,6 +418,8 @@ def init_db():
                    ("prefix_owned", "INTEGER DEFAULT 0")):
         if _c not in _hcols:
             con.execute(f"ALTER TABLE history ADD COLUMN {_c} {_d}")
+    from .playtime import init_archive
+    init_archive(con)
     # Preserve pre-History data without reactivating automatic archive matching.
     # Both the snapshot and retirement are part of the migration transaction.
     if con.execute("SELECT 1 FROM playtime_archive LIMIT 1").fetchone():
@@ -432,6 +442,15 @@ def init_db():
         source TEXT NOT NULL, target TEXT NOT NULL,
         device TEXT NOT NULL, inode TEXT NOT NULL
     )""")
+    if old_schema and (con.total_changes or _opti_to_proton or
+                       con.execute("PRAGMA schema_version").fetchone()[0] != old_schema):
+        from .recovery import snapshot
+        try:
+            snapshot("migration")
+        except OSError:
+            con.rollback()
+            con.close()
+            raise
     recover_prefix_moves(con)
     # Explicit COMMIT — con.commit() is a no-op under isolation_level=None
     # (the module isn't tracking the transaction; we opened it with BEGIN).
@@ -575,7 +594,7 @@ _GAME_DEFAULTS = {
     "video_decode_mode": "default", "legacy_dx": 0, "auto_backup": 0,
     "use_ludusavi": 1, "gamescope_enabled": 0, "upscale_enabled": 0,
     "upscale_model": "fast", "upscale_crop": "", "hdr_enabled": 0,
-    "hdr_monitor": "", "gog_id": "", "fsr4_upgrade": "", "optiscaler_dll": "",
+    "hdr_monitor": "", "gog_id": "", "launcher_key": "", "fsr4_upgrade": "", "optiscaler_dll": "",
     "fsr4_indicator": 0, "mangohud_enabled": 0, "fps_limit": 0, "proton_fps": 0,
     "dxvk_hud_auto": None, "fps_limiter": 1, "fps_overlay": 0, "rating": 0,
     "store_url": "", "install_dir": "", "is_tool": 0, "tool_dpi": 0,

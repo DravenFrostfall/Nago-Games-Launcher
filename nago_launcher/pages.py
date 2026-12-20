@@ -617,7 +617,7 @@ class HistoryPage(QWidget):
         name = html.escape(row.get("name") or "")
         box = NAGOMessageBox(
             "warning", "Remove from History",
-            f"Forget <b>{name}</b> and its playtime for good?",
+            f"Remove <b>{name}</b> from History? Your playtime will be kept.",
             parent=self, buttons=("Cancel", "Remove"), default_button="Cancel",
             checkbox_label="Delete save backups" if dirs else "")
         if dirs and box._checkbox is not None:
@@ -631,6 +631,8 @@ class HistoryPage(QWidget):
             return
         wipe = bool(dirs) and box.checkbox_checked()
         try:
+            from .recovery import snapshot
+            snapshot("remove-history", name=row.get("name"), entry_id=hid)
             con = db_con()
             if con.execute("DELETE FROM history WHERE id=?", (hid,)).rowcount != 1:
                 con.close()
@@ -639,6 +641,7 @@ class HistoryPage(QWidget):
             con.close()
         except Exception as e:
             _NAGOLog.session(f"[history] remove {hid}: {e}")
+            NAGOMessageBox.critical(self, "Remove from History", str(e))
             return
         _hi = (row.get("icon_path") or "").strip()
         if _hi and Path(_hi).resolve().is_relative_to(ART_PATH.resolve()):

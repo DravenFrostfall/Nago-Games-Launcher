@@ -178,6 +178,27 @@ Edit the `Exec=` and `Icon=` lines in the `.desktop` file to point to your insta
 
 ---
 
+## Local recovery
+
+NAGO keeps playtime, last session length and last played in `games.db` even after
+you remove a game from the library or History. When reimporting, NAGO asks
+before linking an uncertain match.
+
+For manual recovery, look in `~/.local/share/nago-launcher/recovery/` or
+`$XDG_DATA_HOME/nago-launcher/recovery/`. NAGO keeps up to ten verified copies
+of the database and available configuration. Each folder includes
+`metadata.json` with the timestamp, build, reason and file checksums.
+Keep these files private because they can contain API keys.
+
+Copies are made before removals, moves to History, prefix deletion, database
+migrations and full settings resets. Resetting a game's OptiScaler settings
+also saves its INI file. Ordinary play and settings edits have no backup schedule.
+If a required copy fails, NAGO stops the operation.
+
+These copies do not include games, prefixes or save files. Use Save backups for
+game progress. There is no automatic restore. Keep a separate copy on another
+drive for protection against disk failure.
+
 ## Notes
 
 - All game data, prefixes, covers, and logs are stored under `~/.local/share/nago-launcher/`

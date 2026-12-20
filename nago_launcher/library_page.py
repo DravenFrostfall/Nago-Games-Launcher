@@ -1087,6 +1087,8 @@ class LibraryPage(QWidget):
             return
 
         try:
+            from .recovery import snapshot
+            snapshot("delete-prefix", name=gname, entry_id=gid)
             current = self._entry_row(gid)
             again = prefix_delete_plan(current) if current else {}
             # Same folder, same sharers as confirmed: a new one since the

@@ -1045,7 +1045,11 @@ def optiscaler_reset_ini(gid) -> str:
         if gid in _load_state():
             return "The game is running (or NAGO is still cleaning up after it) — close it first."
         try:
-            (_game_data_dir(gid) / "OptiScaler.ini").unlink(missing_ok=True)
+            ini = _game_data_dir(gid) / "OptiScaler.ini"
+            if ini.is_file():
+                from .recovery import snapshot
+                snapshot("reset-optiscaler", entry_id=gid, ini=ini)
+            ini.unlink(missing_ok=True)
         except OSError as e:
             return str(e)
     return ""

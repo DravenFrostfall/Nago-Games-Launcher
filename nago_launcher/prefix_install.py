@@ -112,6 +112,13 @@ def insert_entry(con, data, override):
     """
     temp = data.get("tmp_prefix_path") if not override else None
     with con:
+        if pick := data.get("_utility_pick"):
+            from .launcher_import import verify_import
+            if override != pick["utility_prefix"] or data["exe_path"] != pick["exe_path"]:
+                raise OSError("The selected game or launcher changed. Reopen Add Game.")
+            if not con.in_transaction:
+                con.execute("BEGIN IMMEDIATE")
+            verify_import(pick, con)
         gid = db_insert_game(con, data, override)
         if override or data["game_type"] not in ("proton", "gog"):
             return gid, "", ""

@@ -7,6 +7,23 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
+**Profile recovery** — recovery.py keeps ten verified local copies under
+NAGO_HOME/recovery. Run only on removal, move to History, explicit prefix
+deletion, full settings replacement, OptiScaler INI reset and actual DB
+migrations. A separate reader sees the original DB before migration commit.
+Keep cache_spill off in that transaction. Failures block destructive actions.
+Never schedule copies or take a second copy for combined prefix removal.
+Restore is manual. See cases_recovery.py and README.md.
+
+**Import and playtime** — playtime.py snapshots totals, last session and
+last played into games.db (play_records) on game or History deletion and
+game → Utility conversion, in the same transaction. Keep these records
+independent of History, prefixes and backups. Never sum cumulative totals.
+Match Steam/GOG IDs, Rockstar/Ubisoft registry keys or an exact no-ID
+title, path and type. Ask before weak matches. Different known stores
+can share counters without transferring settings. Older removals without
+records still need separate investigation. See cases_import_recovery.py.
+
 **Save recovery** — Empty Save locations mentions available backups
 whenever Show backups has results, regardless of which scan finishes first.
 For a confirmed Proton/GOG Ludusavi match, Show backups
@@ -94,7 +111,8 @@ Disabling upscaling preserves both settings.
   before changing launch options. Session reuse remains deferred.
 - Launcher import was tested only on a fake prefix (tests/isolated/
   launcher_fixture.py). Check real Rockstar, Ubisoft and Galaxy prefixes:
-  names, chosen exes, and that the imported games launch.
+  names, chosen exes and launch. In a disposable profile remove a played
+  game and reimport it in another prefix. Check counters and save paths.
 - Verify Proton caps, independent Overlay toggling and MangoHud pacing with
   rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
   for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
@@ -158,7 +176,10 @@ Disabling upscaling preserves both settings.
   directly. Games borrow the Utility's prefix (_prefix_dropdown_choice) and
   its Proton. Galaxy games save as GOG, others as Proton. Exe pick: GOG
   manifest, registry exe, PlayGTAV.exe, then the biggest exe in the
-  shallowest folder. Last source is remembered (last_import_source).
+  shallowest folder. Save only visible picks. Recheck Utility, prefix,
+  drive_c and exe identities before insertion. Keep base GOG IDs. Non-GOG
+  Lutris Wine games use Proton. History remaps custom drive_c paths across
+  flat/nested prefixes and restores auto-backup for valid configurations.
 - **Restyle.** Use theme.restyle_app, never app.setStyleSheet directly: it
   pauses gc so a collected dialog can't segfault the widget walk.
 - **Windows sessions.** programs.py shares launcher identities. Snapshot

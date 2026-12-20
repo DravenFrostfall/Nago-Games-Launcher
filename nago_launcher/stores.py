@@ -266,10 +266,13 @@ def scan_install_dir_for_store(exe_path: str) -> dict:
             break
 
         # ── GOG: goggame-<id>.info ────────────────────────────────────────
-        for info_file in current.glob("goggame-*.info"):
+        for info_file in sorted(current.glob("goggame-*.info")):
             try:
-                data = json.loads(info_file.read_text(errors="ignore"))
-                game_id   = str(data.get("gameId") or "").strip()
+                data = json.loads(info_file.read_text(encoding="utf-8-sig"))
+                game_id = str(data.get("gameId") or "").strip()
+                root_id = str(data.get("rootGameId") or "").strip()
+                if root_id and root_id != game_id:
+                    continue
                 game_name = (data.get("gameName") or "").strip()
                 if not game_name and game_id:
                     game_name = _resolve_gog_title(game_id)
@@ -364,7 +367,7 @@ def resolve_gog_id(game: dict) -> str:
     Returns '' for non-GOG games or when no ID can be determined (callers then fall
     back to name matching, which is the safe degradation).
     """
-    if (game.get("game_type") or "").strip() != "gog":
+    if game.get("game_type") != "gog" and not game.get("gog_id"):
         return ""
     exe = (game.get("exe_path") or "").strip()
     if exe:
@@ -492,7 +495,9 @@ def _gog_resolve_exe(install_dir: str, game_id: str = "") -> str:
         info_files = sorted(root.glob("goggame-*.info"))
     for info_file in info_files:
         try:
-            info = json.loads(info_file.read_text(errors="ignore"))
+            info = json.loads(info_file.read_text(encoding="utf-8-sig"))
+            if info.get("rootGameId") and str(info["rootGameId"]) != str(info.get("gameId")):
+                continue
         except Exception:
             continue
         for task in info.get("playTasks", []):
@@ -875,6 +880,7 @@ def find_gog_games_heroic() -> list[dict]:
                     "platform":     (entry.get("platform") or "").lower(),
                     "source":       "Heroic (Flatpak)" if is_flatpak else "Heroic",
                     "app_name":     app_name,
+                    "gog_id":       app_name if app_name.isdecimal() else "",
                 })
         except Exception as e:
             _NAGOLog.session(f"[warn] find_gog_games_heroic: failed to parse installed.json at {installed_path}: {e}")
@@ -983,9 +989,11 @@ def find_gog_games_lutris() -> list[dict]:
                 con.row_factory = sqlite3.Row
                 col_names = {row[1] for row in con.execute("PRAGMA table_info(games)").fetchall()}
                 exe_col = "exe" if "exe" in col_names else "NULL as exe"
+                service = "service" if "service" in col_names else "NULL AS service"
+                product_id = "service_id" if "service_id" in col_names else "NULL AS service_id"
                 inst_filter = "AND installed = 1" if "installed" in col_names else ""
                 rows = con.execute(f"""
-                    SELECT name, slug, runner, directory, {exe_col}, configpath
+                    SELECT name, slug, runner, directory, {exe_col}, configpath, {service}, {product_id}
                     FROM games
                     WHERE (runner = 'wine'
                            OR (runner = 'linux'
@@ -1012,7 +1020,11 @@ def find_gog_games_lutris() -> list[dict]:
                                 fields = _lutris_yml_fields(_y)
                                 break
                     seen.add(key)
+                    gog = str(row["service"] or "").lower() == "gog"
+                    gid = str(row["service_id"] or "")
                     results.append({
+                        "game_type":   "gog" if gog else "",
+                        "gog_id":      gid if gog and gid.isdecimal() else "",
                         "name":        name,
                         "exe_path":    _lutris_resolve_exe(fields, directory),
                         "install_dir": directory,
@@ -1085,10 +1097,7 @@ def find_gog_games_minigalaxy() -> list[dict]:
             exe_abs = ""
             chosen_root = ""
             for cd in cand_dirs:
-                infos = sorted(cd.glob("goggame-*.info"))
-                if infos:
-                    m = re.search(r"goggame-(\d+)\.info", infos[0].name)
-                    gid = m.group(1) if m else gid
+                gid = scan_install_dir_for_store(str(cd / "start.sh"))["store_id"]
                 exe_abs = _gog_resolve_exe(str(cd), gid)
                 if exe_abs:
                     chosen_root = str(cd)
@@ -1107,6 +1116,7 @@ def find_gog_games_minigalaxy() -> list[dict]:
                 "install_dir": chosen_root or str(game_dir),
                 "source":      "Minigalaxy",
                 "app_name":    gid or name,
+                "gog_id":      gid if gid.isdecimal() else "",
             })
 
     results.sort(key=lambda g: g["name"].lower())

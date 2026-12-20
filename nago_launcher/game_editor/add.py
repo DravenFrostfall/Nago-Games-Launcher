@@ -512,11 +512,15 @@ class AddGameLayout:
             run = "proton"
         # Import shown with a different source than the list was built from
         # (a programmatic pick, e.g. the Steam-library takeover) → rebuild.
+        if run != "import":
+            self._v2a_list_src = None
         if run == "import" and self._v2a_source() != getattr(self, "_v2a_list_src", None):
             self._v2a_after_source()
             return
         for k, it in self._v2a_nav.items():
             it.setActive(k == run)
+        if hasattr(self, "_save_btn"):
+            self._save_btn.setEnabled(run != "import" or self._valid_import_selection())
         self._v2a_heading.setText({"native": "LINUX GAME", "import": "INSTALLED GAMES"}.get(
             run, f"WINDOWS {UTIL_NOUN.upper()}" if is_tool else "WINDOWS GAME"))
         self._v2a_mode.setVisible(run == "proton")
@@ -570,7 +574,7 @@ class AddGameLayout:
                     continue
                 _exe = data.get("exe_path") or ""
                 # Installed only: an entry whose files are gone can't import.
-                if _exe and not Path(_exe).exists():
+                if _exe and not Path(_exe).is_file():
                     continue
                 # Minigalaxy records no exe, only the folder — match on that.
                 _dir = str(data.get("install_dir") or data.get("install_path") or "").rstrip("/")
@@ -579,7 +583,10 @@ class AddGameLayout:
             it = QListWidgetItem(name.strip())
             it.setData(Qt.ItemDataRole.UserRole, i)
             it.setData(Qt.ItemDataRole.UserRole + 1, "In library" if in_lib else hint.strip())
-            if in_lib:
+            unavailable = src != "steam" and not _exe
+            if unavailable and not in_lib:
+                it.setData(Qt.ItemDataRole.UserRole + 1, "Executable not found")
+            if in_lib or unavailable:
                 it.setFlags(Qt.ItemFlag.NoItemFlags)
                 it.setForeground(QColor(_t("#5a5a62", "#a1a1aa")))
             else:
@@ -616,9 +623,27 @@ class AddGameLayout:
 
     def _v2a_filter(self, text: str):
         q = (text or "").strip().lower()
-        for r in range(self._v2a_list.count()):
-            it = self._v2a_list.item(r)
+        lst = self._v2a_list
+        first = -1
+        for r in range(lst.count()):
+            it = lst.item(r)
             it.setHidden(bool(q) and q not in it.text().lower())
+            if first < 0 and not it.isHidden() and it.flags() & Qt.ItemFlag.ItemIsEnabled:
+                first = r
+        if not self._valid_import_selection():
+            lst.setCurrentRow(first)
+            if first < 0 and self.name_input.toPlainText().strip() == self._name_auto:
+                self.name_input.clear()
+        if hasattr(self, "_save_btn"):
+            self._save_btn.setEnabled(self._valid_import_selection())
+
+    def _valid_import_selection(self):
+        item = self._v2a_list.currentItem()
+        src = self._v2a_source()
+        combo = self.steam_combo if src == "steam" else self.gog_combo
+        return bool(src and src == self._v2a_list_src and item and not item.isHidden()
+                    and item.flags() & Qt.ItemFlag.ItemIsEnabled
+                    and item.data(Qt.ItemDataRole.UserRole) == combo.currentIndex())
 
     def _v2a_pick_row(self, row: int):
         it = self._v2a_list.item(row) if row >= 0 else None

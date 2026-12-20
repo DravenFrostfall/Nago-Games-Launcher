@@ -133,6 +133,9 @@ def save_config(cfg: dict):
     if not isinstance(cfg, dict):
         raise TypeError("Expected a profile dictionary")
     with _config_lock:
+        if CFG_PATH.exists() and cfg != _profile_locked():
+            from .recovery import snapshot
+            snapshot("reset-settings")
         _write_locked(cfg)
 
 

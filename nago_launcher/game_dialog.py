@@ -233,6 +233,7 @@ class GameDialog(
             save_btn.setIcon(ph_icon("plus", 22, "#ffffff"))
         save_btn.setObjectName("primary")
         save_btn.setMinimumWidth(140)  # was fixed — "Save Changes" needs room to grow
+        self._save_btn = save_btn
         save_btn.clicked.connect(self._save)
         footer_row.addWidget(save_btn)
         layout.addLayout(footer_row)

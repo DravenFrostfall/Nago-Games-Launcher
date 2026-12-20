@@ -15,7 +15,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .db import db_con
+from .db import db_con, db_get_game
 from .install_detect import (
     _is_junk_installed_exe, _is_junk_uninstall_name, _REG_ICON_SUFFIX_RE, _REG_VALUE_RE,
     _resolve_gog_info, _translate_wine_path, _WINE_BUILTIN_EXES, _wine_reg_unescape,
@@ -108,7 +108,7 @@ def _candidates(pfx, own_exe: str = "") -> list:
     except OSError:
         own = ""
 
-    def add(name, win_folder, exe_hint="", gog=False):
+    def add(name, win_folder, exe_hint="", gog_id="", launcher_key=""):
         folder = _folder(win_folder, pfx)
         name = " ".join((name or "").split())
         if not folder or not name:
@@ -122,7 +122,8 @@ def _candidates(pfx, own_exe: str = "") -> list:
                 or any(t in low for t in _COMPONENT_TOKENS)):
             return
         seen.add(real)
-        found.append({"name": name, "install_dir": folder, "exe_hint": exe_hint, "gog": gog})
+        found.append({"name": name, "install_dir": folder, "exe_hint": exe_hint,
+                      "gog_id": gog_id, "launcher_key": launcher_key})
 
     uninstall_names = {}
     for key, vals in reg.items():
@@ -131,21 +132,21 @@ def _candidates(pfx, own_exe: str = "") -> list:
             uninstall_names[key[i + len(_UNINSTALL):]] = vals["displayname"]
 
     for key, vals in sorted(reg.items()):
-        if _child(key, _GOG_KEYS):
+        if gid := _child(key, _GOG_KEYS):
             if (vals.get("dependson") or "").strip():
                 continue    # DLC: rides along with its game
             add(vals.get("gamename") or vals.get("startmenu"), vals.get("path"),
-                vals.get("exe"), gog=True)
+                vals.get("exe"), gog_id=gid)
         elif (uid := _child(key, _UBI_KEYS)):
             dir_ = vals.get("installdir", "")
             name = (uninstall_names.get(f"uplay install {uid}")
                     or Path(dir_.replace("\\", "/").rstrip("/")).name)
-            add(name, dir_)
+            add(name, dir_, launcher_key="ubisoft:" + uid)
         elif (title := _child(key, _ROCKSTAR_KEYS)):
             if title not in _ROCKSTAR_SKIP and vals.get("installfolder"):
                 # The key is lower-cased here; the folder keeps its real case.
                 folder = vals["installfolder"]
-                add(Path(folder.replace("\\", "/").rstrip("/")).name, folder)
+                add(Path(folder.replace("\\", "/").rstrip("/")).name, folder, launcher_key="rockstar:" + title)
     for key, vals in sorted(reg.items()):
         if _UNINSTALL in key and vals.get("installlocation"):
             add(vals.get("displayname"), vals["installlocation"], vals.get("displayicon", ""))
@@ -243,17 +244,59 @@ def find_launcher_games(util: dict) -> list:
     shape as the other GOG-combo imports, plus what saving needs to borrow
     the Utility's prefix."""
     games = []
+    root = wine_data_root(util["prefix"])
+    prefix_identity = _identity(root)
+    drive_identity = _identity(root / "drive_c")
+    launcher_identity = _identity(util.get("exe_path"))
     for c in _candidates(util["prefix"], util.get("exe_path", "")):
         exe = pick_game_exe(c["install_dir"], c["exe_hint"], util["prefix"])
-        gog = c["gog"] or bool(_resolve_gog_info(c["install_dir"])[0])
+        gog = c["gog_id"] or bool(_resolve_gog_info(c["install_dir"])[0])
         games.append({
             "name": c["name"], "exe_path": exe, "install_dir": c["install_dir"],
             "source": Path(exe).name if exe else "exe not found",
             # GOG games keep NAGO's GOG type (direct launch, comet); the rest
             # run as Proton games in the launcher's prefix.
             "game_type": "gog" if gog else "proton",
+            "gog_id": c["gog_id"] if c["gog_id"].isdecimal() else "",
+            "launcher_key": c["launcher_key"],
+            "utility_exe": util.get("exe_path", ""),
+            "utility_identity": prefix_identity,
+            "drive_identity": drive_identity,
+            "launcher_identity": launcher_identity,
+            "game_identity": _identity(exe),
             "utility_id": util["id"], "utility_prefix": util["prefix"],
             "utility_proton": util.get("proton_path", ""),
         })
     games.sort(key=lambda g: g["name"].lower())
     return games
+
+
+def _identity(path):
+    if path:
+        try:
+            st = os.stat(path)
+            return st.st_dev, st.st_ino
+        except OSError:
+            pass
+    return None
+
+
+def verify_import(pick, con=None):
+    """Reject stale selections even when a replacement uses the same path."""
+    from .prefix import PrefixLookupError
+    try:
+        row = db_get_game(pick["utility_id"], con=con)
+        if row and row["is_tool"] and row["game_type"] == "proton":
+            prefix = resolve_prefix(row, persist=False)
+            root = wine_data_root(prefix)
+            if (str(prefix) == pick["utility_prefix"] and row["exe_path"] == pick["utility_exe"]
+                    and (root / "system.reg").is_file() and (root / "drive_c").is_dir()
+                    and all(pick.get(key) and _identity(path) == tuple(pick[key])
+                            for key, path in (("utility_identity", root),
+                                              ("drive_identity", root / "drive_c"),
+                                              ("launcher_identity", row["exe_path"]),
+                                              ("game_identity", pick["exe_path"])))):
+                return
+    except (OSError, sqlite3.Error, PrefixLookupError):
+        pass
+    raise OSError("The launcher, its prefix or the game changed. Reopen Add Game and select it again.")

@@ -433,6 +433,7 @@ class GameSources:
 
     def _on_import_source_picked(self, val: str):
         """Import sub-picker (Steam/Lutris/Heroic/launcher Utilities) — Add flow only."""
+        self._gog_mode = "import"
         for b in self._import_src_btns:
             b.setChecked(b.property("importValue") == val)
         if val and read_config("last_import_source", "") != val:
@@ -913,6 +914,11 @@ class GameSources:
                         self._on_import_source_picked("steam")
                     self.steam_combo.setCurrentIndex(_match_idx)
                     self._on_steam_game_picked(_match_idx)
+                    if getattr(self, "_add_v2", False):
+                        self._v2a_search.blockSignals(True)
+                        self._v2a_search.clear()
+                        self._v2a_search.blockSignals(False)
+                        self._v2a_after_source()
                     return True   # Steam takeover — caller should not run Proton follow-up
                 # appid resolved but not in the user's library — Proton fallback.
 

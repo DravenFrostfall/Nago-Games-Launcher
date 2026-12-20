@@ -34,6 +34,10 @@ class ValidatedEntry:
 def validate(dialog) -> ValidatedEntry | None:
     name = clean_game_name(dialog.name_input.toPlainText())
     kind = dialog.type_combo.currentData()
+    if (not dialog.game and getattr(dialog, "_add_v2", False)
+            and dialog._v2a_source() and not dialog._valid_import_selection()):
+        NAGOMessageBox.warning(dialog, "Select a Game", "Select an available game from the list.")
+        return
 
     if kind == "steam":
         appid = dialog.steam_combo.currentData() or ""
@@ -106,7 +110,19 @@ def validate(dialog) -> ValidatedEntry | None:
     # only Galaxy's games are GOG games. The rest are Proton games.
     _util_pick = dialog._utility_import() if hasattr(dialog, "_utility_import") else None
     if _util_pick and not _gog_native:
+        from ..launcher_import import verify_import
+        try:
+            verify_import(_util_pick)
+        except OSError as exc:
+            NAGOMessageBox.warning(dialog, "Import Changed", str(exc))
+            return
         db_game_type = _util_pick.get("game_type") or "proton"
+    elif (kind == "gog" and not _gog_native and not dialog.game
+          and dialog._gog_mode == "import" and dialog._gog_import_source == "lutris"
+          and gog_data.get("game_type") != "gog"
+          and scan_install_dir_for_store(exe_value)["store"] != "gog"
+          and not gog_data.get("gog_id")):
+        db_game_type = "proton"
     proton_path = dialog.proton_selector.selected_path() if db_game_type in ("proton", "gog") else ""
 
     # ── Validate install_dir field (Add Game only) ───────────────────────
@@ -194,7 +210,14 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
     _util_pick = dialog._utility_import() if hasattr(dialog, "_utility_import") else None
     if _util_pick and db_game_type in ("proton", "gog"):
         choice = _util_pick["utility_prefix"]
+    imported = (dialog.gog_combo.currentData() or {}) if (
+        not dialog.game and kind == "gog" and dialog._gog_mode == "import") else {}
+    previous = dialog.game if dialog.game and dialog.game.get("exe_path") == exe_value else {}
+    gog_id = (imported.get("gog_id") or scan_install_dir_for_store(exe_value).get("store_id")
+              or previous.get("gog_id") or "") if kind != "steam" else ""
     return {
+        "_utility_pick": _util_pick,
+        "launcher_key": imported.get("launcher_key") or previous.get("launcher_key") or "",
         "name":                name,
         "exe_path":            exe_value,
         "game_type":           db_game_type,
@@ -277,14 +300,7 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "optiscaler_dll":      "" if db_game_type == "steam" else (
                                dialog._opti_setting_from_ui()
                                if hasattr(dialog, "_opti_dll_combo") else ""),
-        # Not gated on db_game_type: a GOG *Linux* build saves as "native"
-        # (see the WINDOWS_EXE_EXTS gate in _scan_exe_for_store) but is
-        # still a GOG game, and the id is what lets ludusavi match by
-        # --gog-id instead of falling back to fuzzy name matching. The
-        # scan returns "" for any folder without a goggame breadcrumb, so
-        # non-GOG games are unaffected.
-        "gog_id":              (scan_install_dir_for_store(exe_value).get("store_id", "")
-                                if exe_value else ""),
+        "gog_id": gog_id,
         "tmp_prefix_identity": dialog._tmp_prefix_identity,
         "tmp_prefix_path":     str(dialog._tmp_prefix_path) if dialog._tmp_prefix_path else "",
         "install_dir":         _install_dir,

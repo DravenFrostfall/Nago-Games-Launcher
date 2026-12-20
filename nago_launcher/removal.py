@@ -23,6 +23,7 @@ from .common import (
 )
 from .logs import _NAGOLog
 from .db import db_con
+from . import playtime
 from .gog import COMET_XDG_DATA
 from .icons import ph_label
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOHoldButton
@@ -31,7 +32,7 @@ from .prefix import (
     slugify, _prefix_folder_id, PrefixIndex, PrefixLookupError,
 )
 from .prefix_paths import (
-    PENDING, directory_identity as _identity, has_wine_layout, is_wine_prefix, remap_prefix_path,
+    PENDING, directory_identity as _identity, has_wine_layout, is_wine_prefix, remap_prefix_path, wine_data_root,
 )
 from .prefix_recovery import history_prefix
 from .tools import _game_shader_cache_dir
@@ -122,11 +123,11 @@ def _runtime_family(game_type: str) -> str:
 # ── History & trace removal ───────────────────────────────────────────────────
 # History keeps a "shell" of a game you're done with: its name, playtime and
 # where it lived. Everything else NAGO knew about it is wiped when it moves
-# there. Remove forgets a game outright; its window picks which on-disk
+# there. Remove keeps play statistics independently and picks which on-disk
 # leftovers go with it. The finders below only ever return paths NAGO itself
 # created for that one entry, and every delete re-checks its target first.
 
-_HISTORY_COLS = ("name", "game_type", "exe_path", "install_dir", "store_key",
+_HISTORY_COLS = ("launcher_key", "auto_backup", "name", "game_type", "exe_path", "install_dir", "store_key",
                  "umu_store", "gog_id", "store_url", "launch_args", "env_vars",
                  "playtime_minutes", "last_session_minutes", "last_played",
                  "rating", "categories", "backup_key", "ludusavi_title",
@@ -161,7 +162,7 @@ def _protected_dirs() -> set:
         v = os.environ.get(var, "").strip()
         if v:
             out.add(_real(v))
-    for p in (NAGO_HOME, TOOLS_HOME, PREFIXES_PATH, THUMB_CACHE.parent,
+    for p in (NAGO_HOME, NAGO_HOME / "recovery", TOOLS_HOME, PREFIXES_PATH, THUMB_CACHE.parent,
               NAGO_SAVE_BACKUPS):
         out.add(_real(p))
     try:
@@ -189,6 +190,8 @@ def _unsafe_delete_target(rp: str, *, prefix_trash=False) -> str:
             return "it's a drive (mount point)"
     except OSError:
         return "can't be checked"
+    if _is_within(rp, _real(NAGO_HOME / "recovery")):
+        return "inside NAGO recovery storage"
     for prot in _protected_dirs():
         if rp == prot:
             return "protected folder"
@@ -761,6 +764,9 @@ def _delete_row(con, game):
 
 
 def remove_row(game):
+    from .recovery import snapshot
+    snapshot("remove-utility" if game.get("is_tool") else "remove-game",
+             name=game.get("name"), entry_id=game["id"])
     with closing(db_con()) as con, con:
         _delete_row(con, game)
 
@@ -839,6 +845,8 @@ def _history_shell(game: dict) -> dict:
         "game_type": gt,
         "exe_path": (game.get("exe_path") or "").strip(),
         "install_dir": (game.get("install_dir") or "").strip(),
+        "launcher_key": game.get("launcher_key") or "",
+        "auto_backup": int(bool(game.get("auto_backup"))),
         "store_key": _archive_store_key(gt, game.get("exe_path") or "", game.get("gog_id") or ""),
         "umu_store": (game.get("umu_store") or "").strip(),
         "gog_id": (game.get("gog_id") or "").strip(),
@@ -903,17 +911,10 @@ def history_cats_to_game(con, row: dict, gid: int) -> list:
         "SELECT category_id FROM game_categories WHERE game_id=?", (gid,))]
 
 
-def _history_match_sql(shell: dict) -> "tuple[str, tuple] | None":
-    """WHERE clause finding History rows for the same game: Steam by AppID,
-    otherwise the store id when there is one, else the exe path."""
-    gt, key, exe = shell["game_type"], shell["store_key"], shell["exe_path"]
-    if gt == "steam":
-        return ("game_type='steam' AND store_key=?", (key,)) if key else None
-    if key:
-        return ("store_key=? AND store_key!='' AND game_type!='steam'", (key,))
-    if exe:
-        return ("exe_path=? AND game_type!='steam'", (exe,))
-    return None
+def _history_candidates(con, game):
+    cur = con.execute("SELECT * FROM history")
+    cols = [d[0] for d in cur.description]
+    return playtime.candidates(game, (dict(zip(cols, r)) for r in cur))
 
 
 def remap_saved_paths(con, gid, old):
@@ -930,7 +931,20 @@ def remap_saved_paths(con, gid, old):
         return
     if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
         return
-    adjusted = [remap_prefix_path(value, old, row[1]) or value for value in paths]
+    # The old install may be gone. Read its layout from the saved path,
+    # then resolve the new Windows tree from the destination on disk.
+    target = Path(row[1])
+    windows = wine_data_root(target)
+    adjusted = []
+    for value in paths:
+        mapped = remap_prefix_path(value, old, target)
+        if mapped:
+            parts = Path(mapped).relative_to(target).parts
+            if parts[:2] == ("pfx", "drive_c"):
+                mapped = str(windows.joinpath(*parts[1:]))
+            elif parts[:1] == ("drive_c",):
+                mapped = str(windows.joinpath(*parts))
+        adjusted.append(mapped or value)
     if adjusted != paths:
         con.execute("UPDATE games SET custom_save_paths=? WHERE id=?",
                     (json.dumps(adjusted), gid))
@@ -958,32 +972,55 @@ def history_saves_to_game(con, h: dict, gid: int) -> str | None:
                      int(h.get("use_ludusavi") if h.get("use_ludusavi") is not None else 1),
                      h.get("custom_save_paths") or "", gid))
         remap_saved_paths(con, gid, h.get("prefix_path"))
+        if h.get("auto_backup"):
+            if h.get("use_ludusavi") != 0:
+                valid = bool(h.get("ludusavi_confirmed") and (h.get("ludusavi_title") or "").strip())
+            else:
+                try:
+                    paths = json.loads(h.get("custom_save_paths") or "[]")
+                    valid = isinstance(paths, list) and paths and all(
+                        isinstance(p, str) and Path(p).is_absolute() and Path(p).name
+                        and ".." not in Path(p).parts for p in paths)
+                except ValueError:
+                    valid = False
+            if valid:
+                con.execute("UPDATE games SET auto_backup=1 WHERE id=?", (gid,))
         return con.execute("SELECT prefix_path FROM games WHERE id=?", (gid,)).fetchone()[0] or h.get("prefix_path")
     return None
 
 
 def history_add(game: dict, *, remove=False) -> int:
-    """Write the shell for `game`. A History row for the same game merges
-    into it (playtime adds up — the two can only coexist if the game came
-    back without being restored)."""
+    """Merge only an unambiguous entry. Overlapping totals must not be added twice."""
+    if remove:
+        from .recovery import snapshot
+        snapshot("move-to-history", name=game.get("name"), entry_id=game["id"])
     sh = _history_shell(game)
     con = db_con()
     try:
         con.execute("BEGIN IMMEDIATE")
+        # A session or Steam sync may have finished since the card was loaded.
+        if remove:
+            latest = con.execute("SELECT playtime_minutes,last_session_minutes,last_played "
+                                 "FROM games WHERE id=?", (game["id"],)).fetchone()
+            if latest:
+                sh.update(playtime_minutes=int(latest[0] or 0), last_session_minutes=int(latest[1] or 0),
+                          last_played=latest[2] or "")
         cats = _game_category_pairs(con, game.get("id")) if game.get("id") else []
-        m = _history_match_sql(sh)
-        old = con.execute("SELECT id, playtime_minutes, last_played, icon_path, rating, "
-                          "categories FROM history WHERE " + m[0], m[1]).fetchall() if m else []
+        score, matches = _history_candidates(con, sh)
+        old = matches if score >= 2 and len(matches) == 1 else []
         keep_icon = ""
-        for oid, opt, olp, oic, orat, ocats in old:
+        for prior in old:
+            oid, opt, olp, oic, orat, ocats = (prior[k] for k in (
+                "id", "playtime_minutes", "last_played", "icon_path", "rating", "categories"))
             if not sh["rating"] and orat:
                 sh["rating"] = float(orat)
             for pr in _history_cat_pairs({"categories": ocats}):
                 if pr[0] not in [c[0] for c in cats]:
                     cats.append(pr)
-            sh["playtime_minutes"] += int(opt or 0)
+            sh["playtime_minutes"] = max(sh["playtime_minutes"], int(opt or 0))
             if (olp or "") > (sh["last_played"] or ""):
                 sh["last_played"] = olp
+                sh["last_session_minutes"] = int(prior.get("last_session_minutes") or 0)
             if oic and Path(oic).is_file() and not keep_icon:
                 keep_icon = oic
             con.execute("DELETE FROM history WHERE id=?", (oid,))
@@ -1078,74 +1115,47 @@ def history_rows() -> list:
 
 def history_find_library_match(row: dict) -> "dict | None":
     """A Library/Tools entry that is the same game as History row `row`."""
-    gt = row.get("game_type") or ""
-    key = row.get("store_key") or ""
-    exe = row.get("exe_path") or ""
-    for r in _db_rows(include_history=False) or []:
-        if r.get("is_tool"):
-            continue
-        if gt == "steam" or r.get("game_type") == "steam":
-            if gt == r.get("game_type") == "steam" and key and \
-                    (r.get("exe_path") or "").strip() == key:
-                return r
-            continue
-        rkey = _archive_store_key(r.get("game_type") or "", r.get("exe_path") or "",
-                                  r.get("gog_id") or "")
-        if key and rkey == key:
-            return r
-        if exe and (r.get("exe_path") or "").strip() and _real(r["exe_path"]) == _real(exe):
-            return r
-    return None
+    games = (g for g in _db_rows(include_history=False) or [] if not g.get("is_tool"))
+    score, matches = playtime.candidates(row, games)
+    return matches[0] if score >= 2 and len(matches) == 1 else None
 
 
 def restore_from_history(con, new_id: int, game_type: str, store_key: str,
-                         exe_path: str, game_name: str, d: dict) -> "dict | None":
+                         exe_path: str, game_name: str, d: dict, confirm=None) -> "dict | None":
     """Add Game found this game in History: bring back its playtime, and its
     launch args and env vars when the runner family is the same and the new
     entry left those fields empty. The History row goes away."""
-    sh = {"game_type": (game_type or "").strip().lower(), "store_key": store_key or "",
-          "exe_path": (exe_path or "").strip()}
-    m = _history_match_sql(sh)
-    row = None
-    if m:
-        cur = con.execute("SELECT * FROM history WHERE " + m[0] + " LIMIT 2", m[1])
-        matches = cur.fetchall()
-        if len(matches) > 1:
-            return None
-        if matches:
-            row = matches[0]
-            cols = [x[0] for x in cur.description]
-    direct = row is not None
-    if not direct and exe_path and sh["game_type"] != "steam":
-        cur = con.execute("SELECT * FROM history WHERE game_type!='steam' AND name=?",
-                          (game_name,))
-        cols = [x[0] for x in cur.description]
-        matches = [r for r in cur if Path(r[cols.index("exe_path")] or "").name == Path(exe_path).name
-                   and not (store_key and r[cols.index("store_key")])]
-        if len(matches) == 1:
-            row = matches[0]
-    if row is None:
+    sh = dict(d, name=game_name, game_type=game_type, store_key=store_key, exe_path=exe_path)
+    score, matches = _history_candidates(con, sh)
+    # A different store or runtime can reuse playtime independently. Leave
+    # its History settings and backup ownership with the original entry.
+    if score == 1:
+        key = playtime.product(sh)
+        matches = [prior for prior in matches
+                   if _runtime_family(game_type) == _runtime_family(prior["game_type"])
+                   and not (key and playtime.product(prior))]
+    if not matches:
         return None
-    h = dict(zip(cols, row))
+    h = matches[0] if score >= 2 and len(matches) == 1 else None
+    if not h and confirm:
+        for prior in matches:
+            if confirm(prior, True):
+                h = prior
+                break
+    if not h:
+        return None
+    direct = score >= 2 and (score == 3 or h.get("exe_path") == exe_path)
     same = bool(_runtime_family(sh["game_type"])) and \
         _runtime_family(sh["game_type"]) == _runtime_family(h.get("game_type") or "")
-    sets = {"playtime_minutes": int(h.get("playtime_minutes") or 0),
-            "last_session_minutes": int(h.get("last_session_minutes") or 0),
-            "last_played": h.get("last_played") or ""}
+    playtime.restore_minutes(con, new_id, h)
+    sets = {}
     if same:
-        if not (d.get("launch_args") or "").strip() and h.get("launch_args"):
-            sets["launch_args"] = h["launch_args"]
-        if not (d.get("env_vars") or "").strip() and h.get("env_vars"):
-            sets["env_vars"] = h["env_vars"]
-    if sh["game_type"] == "steam":
-        # Steam's own count may already be imported; keep whichever is higher
-        # (no API key means Steam's is 0).
-        cur_pt = con.execute("SELECT playtime_minutes FROM games WHERE id=?",
-                             (new_id,)).fetchone()
-        if cur_pt and int(cur_pt[0] or 0) >= sets["playtime_minutes"]:
-            sets.pop("playtime_minutes")
-    con.execute("UPDATE games SET " + ", ".join(f"{k}=?" for k in sets) +
-                " WHERE id=?", tuple(sets.values()) + (new_id,))
+        for field in ("launch_args", "env_vars"):
+            if not (d.get(field) or "").strip() and h.get(field):
+                sets[field] = h[field]
+    if sets:
+        con.execute("UPDATE games SET " + ", ".join(f"{k}=?" for k in sets) +
+                    " WHERE id=?", tuple(sets.values()) + (new_id,))
     history_icon_to_game(con, h, new_id, game_name)
     if float(h.get("rating") or 0):
         con.execute("UPDATE games SET rating=? WHERE id=? AND COALESCE(rating, 0)=0",
@@ -1225,10 +1235,8 @@ class RemoveEntryDialog(_NAGODialog):
         tr.addStretch()
         v.addLayout(tr)
         name = html.escape(game.get("name") or "")
-        # Just the question: what else goes is the switches' job. (It used
-        # to list playtime, cover, settings and logs; nobody removing a game
-        # needs that, and playtime isn't even lost.)
-        msg = QLabel(f"Remove <b>{name}</b> from your {where}?")
+        note = "" if game.get("is_tool") else " Your playtime will be kept."
+        msg = QLabel(f"Remove <b>{name}</b> from your {where}?{note}")
         msg.setWordWrap(True)
         msg.setObjectName("msgBoxMessage")
         v.addWidget(msg)

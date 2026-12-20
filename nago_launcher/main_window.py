@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
+from . import playtime
 from .config import get_setting, load_config, merge_save_config
 from .licenses import ensure_tool_licenses
 from .wine_reg import restore_stale_dpi
@@ -22,7 +23,7 @@ from .common import (
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .db import (
-    db_get_game,
+    db_get_game, format_playtime,
     db_add_category, db_con, db_delete_category, db_get_categories,
     db_get_game_categories, db_rename_category, db_set_game_categories, init_db,
     steam_playtime_for_appid,
@@ -1380,8 +1381,8 @@ class MainWindow(QMainWindow):
             hp = int(h.get("playtime_minutes") or 0)
             if hp > int(dup.get("playtime_minutes") or 0):
                 sets["playtime_minutes"] = hp
-                sets["last_session_minutes"] = int(h.get("last_session_minutes") or 0)
             if (h.get("last_played") or "") > (dup.get("last_played") or ""):
+                sets["last_session_minutes"] = int(h.get("last_session_minutes") or 0)
                 sets["last_played"] = h.get("last_played") or ""
             if choice == "Replace":
                 sets["launch_args"] = h.get("launch_args") or ""
@@ -1401,7 +1402,7 @@ class MainWindow(QMainWindow):
                 _dcats = history_cats_to_game(con, h, dup["id"])
                 history_saves_to_game(con, h, dup["id"])
                 _sv = ("backup_key", "ludusavi_title", "ludusavi_confirmed",
-                       "use_ludusavi", "custom_save_paths")
+                       "use_ludusavi", "custom_save_paths", "auto_backup")
                 _svr = con.execute(f"SELECT {', '.join(_sv)} FROM games WHERE id=?",
                                    (dup["id"],)).fetchone()
                 if _svr:
@@ -1442,6 +1443,7 @@ class MainWindow(QMainWindow):
                   h.get("store_url") or "", int(h.get("playtime_minutes") or 0),
                   int(h.get("last_session_minutes") or 0), h.get("last_played") or ""))
             new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+            con.execute("UPDATE games SET launcher_key=? WHERE id=?", (h.get("launcher_key") or "", new_id))
             if gt in ("proton", "gog"):
                 # Installed inside a prefix (kept when it moved to History):
                 # run it from that prefix again, not a new empty one.
@@ -1784,6 +1786,8 @@ class MainWindow(QMainWindow):
         identities = {p: _identity(p) for p in (new_pfx, old_pfx)}
 
         def trash_unused(path):
+            from .recovery import snapshot
+            snapshot("delete-prefix", name=gname, entry_id=new_id)
             if not identities[path] or _identity(path) != identities[path]:
                 return "failed"
             return _trash_or_delete_path(path)
@@ -1901,7 +1905,7 @@ class MainWindow(QMainWindow):
 
                 if _prefix_override_applied:
                     _NAGOLog.session(
-                        f"[add-game] pinned shared prefix for tool: {_prefix_override_path}")
+                        f"[add-game] pinned shared prefix: {_prefix_override_path}")
                 _NAGOLog.session(
                     f'[add-game] "{d["name"]}"'
                 )
@@ -2002,13 +2006,32 @@ class MainWindow(QMainWindow):
                 # which the `store_key != ''` guards below then skip.
                 _archive_key = _archive_store_key(_gt, _exe, d.get("gog_id", ""))
 
-                # All types restore silently — playtime, last session, last
-                # played and settings. No prompt: removing and re-adding a game
-                # is unambiguous intent to restore its history. A game found
-                # in History comes back with its playtime, launch args and env
-                # vars, and leaves History.
+                declined = set()
+
+                def confirm(prior, history):
+                    key = (prior["name"], prior["exe_path"], prior["playtime_minutes"])
+                    if key in declined:
+                        return False
+                    minutes = format_playtime(prior["playtime_minutes"] or 0) or "0 min"
+                    detail = prior["exe_path"] or ""
+                    if prior["game_type"] == "steam":
+                        detail = f"Steam App ID {detail}"
+                    what = ("Restore its History entry, including playtime, settings and backup links"
+                            if history else "Restore only its playtime and last session")
+                    message = (f"Is <b>{html.escape(_gname)}</b> the same game as "
+                               f"<b>{html.escape(prior['name'])}</b>?<br><br>"
+                               f"{html.escape(detail)}<br>{minutes} · Last played "
+                               f"{html.escape(prior['last_played'] or 'unknown')}<br><br>"
+                               f"{what}? Choosing No keeps the old record separate.")
+                    accepted = NAGOMessageBox.question(self, "Previous Game Found", message)
+                    if accepted != QMessageBox.StandardButton.Yes:
+                        declined.add(key)
+                        return False
+                    return True
+
                 _restore = (None if d.get("is_tool") else restore_from_history(
-                    con, new_id, _gt, _archive_key, _exe, _gname, d))
+                    con, new_id, _gt, _archive_key, _exe, _gname, d, confirm=confirm))
+                restored_time = not _restore and playtime.restore_record(con, new_id, d, confirm)
                 self._hist_restored = bool(_restore)
                 if _restore:
                     self._set_status(f"Restored {_gname} from History")
@@ -2107,6 +2130,8 @@ class MainWindow(QMainWindow):
                 self._set_status(_prefix_restore_msg)
             elif getattr(self, "_hist_restored", False):
                 self._set_status(f"Restored {d['name']} from History")
+            elif restored_time:
+                self._set_status(f"Added {d['name']} and restored playtime")
             else:
                 self._set_status(f"Added: {d['name']}")
 
