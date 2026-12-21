@@ -562,8 +562,8 @@ class GameGraphics:
     def _run_fsr_scan(self) -> None:
         """Scan the game's files for upscaler DLLs in a background thread and
         show the result in the Display footer for Proton, GOG and Steam."""
-        lbl = getattr(self, "_fsr_detect_lbl", None)
-        if lbl is None or not self.game or not self.game.get("id"):
+        # Native games and utilities have no support card.
+        if not hasattr(self, "_support_card") or not self.game or not self.game.get("id"):
             return
         gt = (self.game.get("game_type") or "").lower()
         install_dir = (self.game.get("install_dir") or "").strip()
@@ -577,7 +577,7 @@ class GameGraphics:
             if not (install_dir and Path(install_dir).is_dir()):
                 install_dir = _resolve_game_folder(self.game)
             if not install_dir or not Path(install_dir).is_dir():
-                lbl.setVisible(False)
+                self._support_card.hide()
                 return
             exe = ""
             _man = Path(install_dir).parent.parent / f"appmanifest_{appid}.acf"
@@ -589,7 +589,7 @@ class GameGraphics:
                 exe = self.exe_input.text().strip()
             exe = exe or (self.game.get("exe_path") or "").strip()
             if gt not in ("proton", "gog") or not exe or not Path(exe).exists():
-                lbl.setVisible(False)
+                self._support_card.hide()
                 return
         gid = self.game.get("id")
         token = object()
@@ -643,7 +643,7 @@ class GameGraphics:
 
         body = sep.join(_frag(text) for text, _tone in res) if res else _frag("No built-in upscalers found")
         lbl.setText(head + body)
-        lbl.setVisible(True)
+        self._support_card.show()
 
     def _opti_setting_from_ui(self) -> str:
         """The optiscaler_dll value the controls stand for ('' when off)."""

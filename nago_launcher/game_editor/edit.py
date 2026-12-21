@@ -4,7 +4,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QFont, QIcon
 from PyQt6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
@@ -280,6 +280,8 @@ class EditGameLayout:
         bh.setSpacing(12)
         nav, nv = _v2_segbar()
         pane, pv = section_pane()
+        self._edit_pane = pane
+        self._pane_margins = pv.contentsMargins()
         self._v2_stack = QStackedWidget()
         pv.addWidget(self._v2_stack)
         bh.addWidget(nav, 0)
@@ -551,8 +553,20 @@ class EditGameLayout:
         # ── Display ─────────────────────────────────────────────────────────
         if not is_tool:
             pg, v = section_page()
+            v.setSpacing(8 if is_steam else 10)
+
+            def card(*rows):
+                frame = QFrame()
+                frame.setObjectName("displayCard")
+                column = QVBoxLayout(frame)
+                pad = 7 if is_steam else 9
+                column.setContentsMargins(13, pad, 13, pad)
+                column.setSpacing(7)
+                for row in rows:
+                    column.addWidget(row)
+                return frame
+
             if is_pg:
-                v.setSpacing(13)
                 pg.setStyleSheet("QLabel#fieldHintSm { font-size: 14px; color: "
                                  + _t("#b6b9c3", "#52525b") + "; }")
             if is_steam:
@@ -564,13 +578,13 @@ class EditGameLayout:
                     self._hdr_cb.setChecked(True)
                 self._st_hdr.setChecked(self._hdr_cb.isChecked())
                 self._hdr_cb.toggled.connect(self._st_hdr.setChecked)
-                v.setSpacing(9)
                 self._hdr_cb.setSwitch("", label="HDR")
                 self._st_mangohud.setSwitch(self._MH_DESC_OFF, label="MangoHud")
                 self._st_fps_combo.setItemText(0, "No FPS cap")
                 self._sync_mh_desc()
                 self._st_gamescope.setSwitch("", label="Gamescope")
-                _grid = QGridLayout()
+                steam_controls = QWidget()
+                _grid = QGridLayout(steam_controls)
                 _grid.setContentsMargins(0, 0, 0, 0)
                 _grid.setHorizontalSpacing(16)
                 _grid.setVerticalSpacing(12)
@@ -612,7 +626,7 @@ class EditGameLayout:
                     _e.setEnabled(self._st_gamescope.isChecked())
                     self._st_gamescope.toggled.connect(_e.setEnabled)
                 _grid.addWidget(_gs, 1, 1)
-                v.addLayout(_grid)
+                v.addWidget(card(steam_controls))
             else:
                 self._hdr_cb.setSwitch("")
                 self._gamescope_cb.setSwitch("")
@@ -620,18 +634,13 @@ class EditGameLayout:
                 if is_pg:
                     self._fsr4_cb.setSwitch("", label="FSR4 upgrade")
                 self._fps_limit_combo.setItemText(0, "No FPS cap")
-                _pair = QWidget()
-                _ph = QHBoxLayout(_pair)
-                _ph.setContentsMargins(0, 0, 0, 0)
-                _ph.setSpacing(12)
-                _ph.addWidget(self._v2_solo(self._hdr_cb), 1)
-                _ph.addWidget(self._v2_solo(self._gamescope_cb), 1)
-                # FSR4 upgrade: a plain switch like these two, so it joins
-                # their row (needs a Proton runner, so Proton/GOG only).
+                switches = QHBoxLayout()
+                switches.setSpacing(v.spacing())
+                switches.addWidget(card(self._v2_solo(self._hdr_cb)), 1)
+                switches.addWidget(card(self._v2_solo(self._gamescope_cb)), 1)
                 if is_pg:
-                    _ph.addWidget(self._v2_solo(self._fsr4_cb), 1)
-                v.addWidget(_pair)
-                v.addWidget(section_divider())
+                    switches.addWidget(card(self._v2_solo(self._fsr4_cb)), 1)
+                v.addLayout(switches)
                 # Frame limiter picks who caps; the Overlay switch before it
                 # is only the HUD (MangoHud, whichever limiter). MangoHud
                 # limiter with the overlay off still runs MangoHud hidden to
@@ -665,33 +674,12 @@ class EditGameLayout:
                 # Same height as the selector, so captions and bottoms line up.
                 self._fps_limit_combo.setFixedWidth(self._V2_COMBO_W)
                 _fh.addWidget(self._v2_field("Limit", self._fps_limit_combo), 0, _top)
-                v.addWidget(_fps_row)
-            if is_pg or is_steam:
-                v.addWidget(section_divider())
-            if not is_pg and not is_steam:
-                v.addWidget(section_title("Upscaling"))
+                v.addWidget(card(_fps_row))
             if is_pg or is_steam:
                 # Short on purpose: at the 13px text floor the longer
                 # "OptiScaler plugin: DLSS inputs without spoofing" clipped.
                 self._opti_patcher_cb.setSwitch("DLSS inputs without spoofing",
                                                 label="OptiPatcher")
-                _orow = QWidget()
-                _oh = QHBoxLayout(_orow)
-                _oh.setContentsMargins(0, 0, 0, 0)
-                _oh.setSpacing(12)
-                _omid = Qt.AlignmentFlag.AlignVCenter
-                _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
-                self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
-                _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
-                v.addWidget(_orow)
-                # Reserve two lines so warnings never displace the switches below.
-                warning = self._opti_warn_lbl
-                warning.ensurePolished()
-                warning.setMinimumHeight(2 * warning.fontMetrics().lineSpacing())
-                policy = warning.sizePolicy()
-                policy.setRetainSizeWhenHidden(True)
-                warning.setSizePolicy(policy)
-                v.addWidget(warning)
                 _prow = QWidget()
                 _prh = QHBoxLayout(_prow)
                 _prh.setContentsMargins(0, 0, 0, 0)
@@ -701,14 +689,27 @@ class EditGameLayout:
                 for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
                     _b.setFixedWidth(self._V2_PAIR_BTN_W)
                     _prh.addWidget(_b, 0, Qt.AlignmentFlag.AlignVCenter)
-                v.addWidget(_prow)
+                _orow = QWidget()
+                _oh = QHBoxLayout(_orow)
+                _oh.setContentsMargins(0, 0, 0, 0)
+                _oh.setSpacing(12)
+                _omid = Qt.AlignmentFlag.AlignVCenter
+                _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
+                self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
+                _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
+                # Reserve two lines so warnings never displace the switches below.
+                warning = self._opti_warn_lbl
+                warning.ensurePolished()
+                warning.setMinimumHeight(2 * warning.fontMetrics().lineSpacing())
+                policy = warning.sizePolicy()
+                policy.setRetainSizeWhenHidden(True)
+                warning.setSizePolicy(policy)
+                v.addWidget(card(_prow, section_divider(), _orow, warning))
             if not is_steam:
                 # Works on Wayland sessions too: the launch path forces the game
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the
                 # upscaler can capture it. "X11 only" read as "not on Wayland".
                 self._upscale_cb.setSwitch("AI window upscaling via XWayland")
-                if is_pg:
-                    v.addWidget(section_divider())
                 self._upscale_config_btn = QPushButton("Configure…")
                 self._upscale_config_btn.setObjectName("secondary")
                 self._upscale_config_btn.setEnabled(self._upscale_cb.isChecked())
@@ -717,22 +718,22 @@ class EditGameLayout:
                     "QPushButton:disabled { color: " + _t("#9396a0", "#74747e") + "; }")
                 self._upscale_cb.toggled.connect(self._upscale_config_btn.setEnabled)
                 self._upscale_config_btn.clicked.connect(self._configure_upscale)
-                v.addWidget(self._v2_row(self._upscale_cb, self._upscale_config_btn))
+                v.addWidget(card(self._v2_row(self._upscale_cb, self._upscale_config_btn)))
             v.addStretch(1)
             if is_pg or is_steam:
                 footer = self._fsr_detect_lbl
                 footer.setWordWrap(True)
                 footer.setTextFormat(Qt.TextFormat.RichText)
-                footer.setStyleSheet(
-                    f"font-size: 13px; padding-top: 8px; border-top: 1px solid {_t('#39393f', '#d6d6de')};")
+                footer.setStyleSheet("font-size: 13px;")
                 # Anchor the first line as scan results arrive. Leave room
                 # for a second line and let longer lists grow naturally.
                 footer.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
                 footer.ensurePolished()
-                footer.setMinimumHeight((8 if is_steam else 16) + 2 * footer.fontMetrics().lineSpacing())
+                footer.setMinimumHeight(2 * footer.fontMetrics().lineSpacing())
                 footer.setText("Checking game files…")
                 footer.setVisible(True)
-                v.addWidget(footer)
+                self._support_card = card(footer)
+                v.addWidget(self._support_card)
             _add("display", "monitor", "Display", pg)
 
     def _build_launch_page(self, _add, cur, is_steam, is_tool):
@@ -887,6 +888,20 @@ class EditGameLayout:
     def _v2_go(self, key: str):
         if key not in self._v2_pages:
             return
+        # Display's cards replace the shared panel. Restore the original
+        # margins on other tabs, including the whole-row backup list.
+        pane = self._edit_pane
+        cards = key == "display"
+        if bool(pane.property("displayCards")) != cards:
+            pane.setProperty("displayCards", cards)
+            if cards:
+                pane.layout().setContentsMargins(0, 0, 0, 0)
+            else:
+                pane.layout().setContentsMargins(self._pane_margins)
+            pane.style().unpolish(pane)
+            pane.style().polish(pane)
+            pane.event(QEvent(QEvent.Type.StyleChange))
+            pane.update()
         self._v2_stack.setCurrentWidget(self._v2_pages[key])
         for k, it in self._v2_nav.items():
             it.setActive(k == key)

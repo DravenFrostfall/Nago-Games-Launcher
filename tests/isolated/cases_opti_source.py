@@ -295,7 +295,7 @@ class EditDialogTests(cases_dialog.DialogCase):
                 for _ in range(3):
                     self.app.processEvents()
                 self.assertEqual(pane.verticalScrollBar().maximum(), 0)
-                self.assertEqual(footer.geometry().bottom(), pane.widget().rect().bottom())
+                self.assertEqual(footer.parentWidget().geometry().bottom(), pane.widget().rect().bottom())
                 for w in controls:
                     self.assertTrue(w.isVisible())
                 return [(w.mapTo(d, w.rect().topLeft()), w.size()) for w in controls]
@@ -313,11 +313,15 @@ class EditDialogTests(cases_dialog.DialogCase):
             self.assertTrue(warning.isVisible())
             self.assertGreater(warning.height(), 22)
             method = d._opti_dll_combo
-            bottom = method.mapTo(pane.widget(), method.rect().bottomLeft()).y()
-            self.assertLess(bottom, warning.y())
+            card = warning.parentWidget()
+            self.assertEqual(card.objectName(), "displayCard")
             patcher = d._opti_patcher_cb
-            self.assertLess(warning.geometry().bottom(),
-                            patcher.mapTo(pane.widget(), patcher.rect().topLeft()).y())
+            self.assertTrue(card.isAncestorOf(patcher))
+            self.assertTrue(card.isAncestorOf(method))
+            self.assertLess(patcher.mapTo(card, patcher.rect().bottomLeft()).y(),
+                            method.mapTo(card, method.rect().topLeft()).y())
+            self.assertLess(method.mapTo(card, method.rect().bottomLeft()).y(), warning.y())
+            self.assertLess(warning.geometry().bottom(), card.height())
             self.assertLessEqual(warning.heightForWidth(warning.width()), warning.height())
             d._on_fsr_scan_done(d._fsr_scan_token, [
                 ("FSR 3.1 · FSR 4 upgrade on DX12", "good"),

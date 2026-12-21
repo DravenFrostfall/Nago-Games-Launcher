@@ -389,6 +389,30 @@ class DialogTests(DialogCase):
             self.assertEqual(page.verticalScrollBar().maximum(), 0)
             dialog.reject()
 
+    def test_display_cards_missing_steam_folder_and_tab_switching(self):
+        from nago_launcher import theme
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(theme.restyle_app, self.app, self.app.styleSheet())
+        theme._apply_stylesheet(self.app, self.config)
+        self.replace(graphics, "_resolve_game_folder", return_value="")
+        dialog = GameDialog(self.config, dict(self.row(), game_type="steam", exe_path="456", install_dir=""))
+        self.addCleanup(dialog.reject)
+        dialog._target_screen = lambda: None
+        dialog._lock_height()
+        dialog.show()
+        for key in ("game", "display", "game", "display"):
+            dialog._v2_go(key)
+            self.app.processEvents()
+            pane = dialog._v2_pages[key]
+            if key == "game":
+                self.assertEqual(pane.viewport().width(), 544)
+                continue
+            self.assertTrue(dialog._support_card.isHidden())
+            self.assertEqual(pane.verticalScrollBar().maximum(), 0)
+            card = dialog._opti_warn_lbl.parentWidget()
+            self.assertTrue(card.isAncestorOf(dialog._opti_patcher_cb))
+            self.assertTrue(card.isAncestorOf(dialog._opti_mode))
+
     def test_steam_options_are_saved_separately_from_handoff(self):
         self.con.execute("UPDATE games SET game_type='steam', exe_path='123'")
         self.con.commit()
