@@ -169,39 +169,34 @@ class EditGameLayout:
         #   tool  — hidden (nothing that runs for a tool consumes it; the
         #           hidden field round-trips the DB value on save,
         #           preserving the prefix remap).
-        _inst_row = QHBoxLayout()
-        _inst_row.setContentsMargins(0, 0, 0, 0)
-        _inst_row.setSpacing(8)
         self._install_dir_input = QLineEdit(self.game.get("install_dir") or "")
         self._install_dir_input.setObjectName("dlgInput")
         self._install_dir_input.setPlaceholderText(
             f"{self._noun.capitalize()} install folder")
-        self._install_dir_browse_btn = QPushButton("Browse…")
-        self._install_dir_browse_btn.setObjectName("secondary")
-        _tight_btn(self._install_dir_browse_btn, 32)
-        self._install_dir_browse_btn.clicked.connect(self._browse_install_dir)
-        # Open folder belongs to the install folder, not the executable.
-        self._install_open_btn = QPushButton("Open folder")
-        self._install_open_btn.setObjectName("secondary")
-        _tight_btn(self._install_open_btn, 32)
-        self._install_open_btn.clicked.connect(self._open_install_dir)
-        self._install_dir_hint = QLabel("")
-        self._install_dir_hint.setObjectName("fieldHint")
-        _inst_row.addWidget(self._install_dir_browse_btn)
-        _inst_row.addWidget(self._install_open_btn)
-        _inst_row.addWidget(self._install_dir_hint)
-        _inst_row.addStretch(1)
         _inst_wrap = QWidget()
         _inst_wrap_v = QVBoxLayout(_inst_wrap)
         _inst_wrap_v.setContentsMargins(0, 0, 0, 0)
         _inst_wrap_v.setSpacing(8)
         _inst_wrap_v.addWidget(self._install_dir_input)
-        _inst_wrap_v.addLayout(_inst_row)
         if cur == "steam":
             self._install_dir_input.setReadOnly(True)
-            self._install_dir_browse_btn.setEnabled(False)
-            self._install_dir_browse_btn.setVisible(False)
-            self._install_dir_hint.setText("Managed by Steam")
+        else:
+            _inst_row = QHBoxLayout()
+            _inst_row.setContentsMargins(0, 0, 0, 0)
+            _inst_row.setSpacing(8)
+            self._install_dir_browse_btn = QPushButton("Browse…")
+            self._install_dir_browse_btn.setObjectName("secondary")
+            _tight_btn(self._install_dir_browse_btn, 32)
+            self._install_dir_browse_btn.clicked.connect(self._browse_install_dir)
+            # The chosen install directory can differ from the executable's folder.
+            self._install_open_btn = QPushButton("Open folder")
+            self._install_open_btn.setObjectName("secondary")
+            _tight_btn(self._install_open_btn, 32)
+            self._install_open_btn.clicked.connect(self._open_install_dir)
+            _inst_row.addWidget(self._install_dir_browse_btn)
+            _inst_row.addWidget(self._install_open_btn)
+            _inst_row.addStretch(1)
+            _inst_wrap_v.addLayout(_inst_row)
         if self._entity == "tool":
             _inst_wrap.setVisible(False)
         _inst_wrap.setParent(self._park)
@@ -345,7 +340,7 @@ class EditGameLayout:
             "_hdr_cb", "_gamescope_cb", "_overlay_cb", "_use_wined3d_cb", "_fsr4_cb",
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
-            "_st_legacy_dx", "_legacy_dx_cb", "_st_opti_sw",
+            "_st_legacy_dx", "_legacy_dx_cb",
             "_st_no_esync", "_st_no_fsync", "_use_nwjs_cb", "use_comet_chk")]
         for _w in _watch_toggles:
             if _w is not None:
@@ -353,7 +348,7 @@ class EditGameLayout:
         if getattr(self, "_opti_mode", None) is not None:
             self._opti_mode.changed.connect(lambda _i=0: self._v2_refresh_status())
         for _c in (self.proton_selector.combo, self._fps_limit_combo,
-                   getattr(self, "_st_fsr4_combo", None), getattr(self, "_st_opti_combo", None),
+                   getattr(self, "_st_fsr4_combo", None),
                    getattr(self, "_st_ntsync_combo", None), getattr(self, "_st_fps_combo", None)):
             if _c is not None:
                 _c.currentIndexChanged.connect(lambda _i=0: self._v2_refresh_status())
@@ -464,17 +459,16 @@ class EditGameLayout:
         pg, v = section_page()
         self._install_dir_input.setCursorPosition(0)
         if is_steam:
-            v.setSpacing(10)  # Keep the companion row above the Steam command.
             self.steam_hint.setVisible(False)
             _ro_bg, _ro_fg = _t("#26262b", "#e6e6ea"), _t("#a1a1aa", "#52525b")
             self._install_dir_input.setStyleSheet(
                 f"QLineEdit#dlgInput {{ background: {_ro_bg}; color: {_ro_fg}; }}")
             self._steam_name_lbl.setStyleSheet(
                 f"QLabel#dlgReadOnly {{ background: {_ro_bg}; color: {_t('#d4d4d8', '#3f3f46')}; }}")
-            _appid = QLabel(f"appid {self.game.get('exe_path', '')}")
-            _appid.setObjectName("fieldHint")
-            v.addWidget(self._v2_field("Steam game", self._src_stack, _appid))
-            v.addWidget(self._v2_field("Install folder", self._install_dir_widget))
+            v.addWidget(self._src_stack)
+            managed = QLabel("Managed by Steam")
+            managed.setObjectName("fieldHint")
+            v.addWidget(self._v2_field("Install folder", self._install_dir_widget, managed))
         else:
             _exe_lbl = (f"{UTIL_NOUN} executable" if is_tool else
                         "GOG game" if (cur == "gog" and getattr(self, "_gog_mode", "") == "import")
@@ -489,8 +483,9 @@ class EditGameLayout:
             v.addWidget(self._use_nwjs_cb)
         v.addWidget(self._store_hint_widget)
         v.addWidget(section_divider())
-        self.store_url_input.setPlaceholderText("Shown in the card's right-click menu")
-        v.addWidget(self._v2_field("Store page", self.store_url_input))
+        if not is_steam:
+            self.store_url_input.setPlaceholderText("Shown in the card's right-click menu")
+            v.addWidget(self._v2_field("Store page", self.store_url_input))
         if not is_tool:
             from .companion import CompanionField
             self.companion = CompanionField(self)
@@ -562,7 +557,6 @@ class EditGameLayout:
                 pg.setStyleSheet("QLabel#fieldHintSm { font-size: 14px; color: "
                                  + _t("#b6b9c3", "#52525b") + "; }")
             if is_steam:
-                self._hdr_cb.setSwitch("")
                 self._hdr_tooltip_base = tips.HDR_STEAM
                 self._hdr_cb.setToolTip(self._hdr_tooltip_base)
                 # One switch for both halves: the monitor (hdr_enabled) and the
@@ -571,28 +565,35 @@ class EditGameLayout:
                     self._hdr_cb.setChecked(True)
                 self._st_hdr.setChecked(self._hdr_cb.isChecked())
                 self._hdr_cb.toggled.connect(self._st_hdr.setChecked)
-                # Two rows on one grid: HDR | MangoHud + FPS cap, then
-                # Gamescope | its size fields. The fields start where
-                # MangoHud's switch does and the refresh-rate box sits under
-                # the FPS cap (both 150 px), so the right side reads as one
-                # column.
+                v.setSpacing(9)
+                self._hdr_cb.setSwitch("", label="HDR")
                 self._st_mangohud.setSwitch(self._MH_DESC_OFF, label="MangoHud")
                 self._st_fps_combo.setItemText(0, "No FPS cap")
                 self._sync_mh_desc()
                 self._st_gamescope.setSwitch("", label="Gamescope")
                 _grid = QGridLayout()
                 _grid.setContentsMargins(0, 0, 0, 0)
-                _grid.setHorizontalSpacing(28)
+                _grid.setHorizontalSpacing(16)
                 _grid.setVerticalSpacing(12)
                 _grid.setColumnStretch(1, 1)
                 # Top-aligned and not centred in its box, so its toggle lines
                 # up with MangoHud's (whose label has a second line under it).
                 self._hdr_cb.sw_centred = False
-                _grid.addWidget(self._hdr_cb, 0, 0, Qt.AlignmentFlag.AlignTop)
+                self._st_fsr4_sw = NAGOCheckBox()
+                self._st_fsr4_sw.setSwitch("", label="FSR4")
+                self._st_fsr4_sw.sw_centred = False
+                self._st_fsr4_sw.setToolTip(tips.FSR4)
+                self._v2_bind_steam_combo(self._st_fsr4_sw, self._st_fsr4_combo, "1")
+                _grid.setColumnMinimumWidth(0, 204)
+                switches = QHBoxLayout()
+                switches.setSpacing(12)
+                switches.addWidget(self._hdr_cb)
+                switches.addWidget(self._st_fsr4_sw)
+                _grid.addLayout(switches, 0, 0, Qt.AlignmentFlag.AlignTop)
                 _grid.addWidget(self._v2_row(self._st_mangohud, self._st_fps_combo), 0, 1)
                 # Narrower than the page's dropdown column: the caps are short
                 # ("No FPS cap", "144"), and MangoHud's line needs the room.
-                self._st_fps_combo.setFixedWidth(150)
+                self._st_fps_combo.setFixedWidth(136)
                 _grid.addWidget(self._st_gamescope, 1, 0, Qt.AlignmentFlag.AlignVCenter)
                 _gs = QWidget()
                 _gsh = QHBoxLayout(_gs)
@@ -607,7 +608,7 @@ class EditGameLayout:
                         _sl = QLabel(_sep)
                         _sl.setObjectName("fieldHint")
                         _gsh.addWidget(_sl)
-                self._st_gs_r.setFixedWidth(150)
+                self._st_gs_r.setFixedWidth(136)
                 self._st_gs_r.setPlaceholderText("Hz")
                 for _e in (self._st_gs_w, self._st_gs_h, self._st_gs_r):
                     _e.setEnabled(self._st_gamescope.isChecked())
@@ -670,62 +671,42 @@ class EditGameLayout:
                 v.addWidget(_fps_row)
             if is_pg or is_steam:
                 v.addWidget(section_divider())
-            if not is_pg:
+            if not is_pg and not is_steam:
                 v.addWidget(section_title("Upscaling"))
-            if is_steam:
-                self._st_fsr4_sw = NAGOCheckBox()
-                self._st_fsr4_sw.setSwitch("Swaps FSR 3.1 for FSR 4", label="FSR4 upgrade")
-                self._st_opti_sw.setSwitch("", label="OptiScaler")
-                self._st_fsr4_sw.setToolTip(
-                    tips.FSR4)
-                self._v2_bind_steam_combo(self._st_fsr4_sw, self._st_fsr4_combo, "1")
-                # FSR4, then OptiScaler + its dropdown, on one row — laid out
-                # like HDR + MangoHud above. Toggles line up at the top (FSR4
-                # has a second line under its label); the dropdown is 150 px
-                # here so both fit.
-                self._st_opti_sw.sw_centred = False
-                _uo = QWidget()
-                _uoh = QHBoxLayout(_uo)
-                _uoh.setContentsMargins(0, 0, 0, 0)
-                _uoh.setSpacing(28)
-                _uoh.addWidget(self._st_fsr4_sw, 0, Qt.AlignmentFlag.AlignTop)
-                _uoh.addWidget(self._v2_row(self._st_opti_sw, self._st_opti_combo), 1)
-                self._st_opti_combo.setFixedWidth(150)
-                v.addWidget(_uo)
-            else:
-                if is_pg:
-                    # Short on purpose: at the 13px text floor the longer
-                    # "OptiScaler plugin: DLSS inputs without spoofing" clipped.
-                    self._opti_patcher_cb.setSwitch("DLSS inputs without spoofing",
-                                                    label="OptiPatcher")
-                    _orow = QWidget()
-                    _oh = QHBoxLayout(_orow)
-                    _oh.setContentsMargins(0, 0, 0, 0)
-                    _oh.setSpacing(12)
-                    _omid = Qt.AlignmentFlag.AlignVCenter
-                    _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
-                    self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
-                    self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
-                    _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
-                    v.addWidget(_orow)
-                    # Reserve two lines so warnings never displace the switches below.
-                    warning = self._opti_warn_lbl
-                    warning.ensurePolished()
-                    warning.setMinimumHeight(2 * warning.fontMetrics().lineSpacing())
-                    policy = warning.sizePolicy()
-                    policy.setRetainSizeWhenHidden(True)
-                    warning.setSizePolicy(policy)
-                    v.addWidget(warning)
-                    _prow = QWidget()
-                    _prh = QHBoxLayout(_prow)
-                    _prh.setContentsMargins(0, 0, 0, 0)
-                    _prh.setSpacing(8)
-                    _prh.addWidget(self._opti_patcher_cb, 1,
-                                   Qt.AlignmentFlag.AlignVCenter)
-                    for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
-                        _b.setFixedWidth(self._V2_PAIR_BTN_W)
-                        _prh.addWidget(_b, 0, Qt.AlignmentFlag.AlignVCenter)
-                    v.addWidget(_prow)
+            if is_pg or is_steam:
+                # Short on purpose: at the 13px text floor the longer
+                # "OptiScaler plugin: DLSS inputs without spoofing" clipped.
+                self._opti_patcher_cb.setSwitch("DLSS inputs without spoofing",
+                                                label="OptiPatcher")
+                _orow = QWidget()
+                _oh = QHBoxLayout(_orow)
+                _oh.setContentsMargins(0, 0, 0, 0)
+                _oh.setSpacing(12)
+                _omid = Qt.AlignmentFlag.AlignVCenter
+                _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
+                self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
+                self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
+                _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
+                v.addWidget(_orow)
+                # Reserve two lines so warnings never displace the switches below.
+                warning = self._opti_warn_lbl
+                warning.ensurePolished()
+                warning.setMinimumHeight(2 * warning.fontMetrics().lineSpacing())
+                policy = warning.sizePolicy()
+                policy.setRetainSizeWhenHidden(True)
+                warning.setSizePolicy(policy)
+                v.addWidget(warning)
+                _prow = QWidget()
+                _prh = QHBoxLayout(_prow)
+                _prh.setContentsMargins(0, 0, 0, 0)
+                _prh.setSpacing(8)
+                _prh.addWidget(self._opti_patcher_cb, 1,
+                               Qt.AlignmentFlag.AlignVCenter)
+                for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
+                    _b.setFixedWidth(self._V2_PAIR_BTN_W)
+                    _prh.addWidget(_b, 0, Qt.AlignmentFlag.AlignVCenter)
+                v.addWidget(_prow)
+            if not is_steam:
                 # Works on Wayland sessions too: the launch path forces the game
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the
                 # upscaler can capture it. "X11 only" read as "not on Wayland".
@@ -752,7 +733,7 @@ class EditGameLayout:
                 # for a second line and let longer lists grow naturally.
                 footer.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
                 footer.ensurePolished()
-                footer.setMinimumHeight(16 + 2 * footer.fontMetrics().lineSpacing())
+                footer.setMinimumHeight((8 if is_steam else 16) + 2 * footer.fontMetrics().lineSpacing())
                 footer.setText("Checking game files…")
                 footer.setVisible(True)
                 v.addWidget(footer)
@@ -803,14 +784,10 @@ class EditGameLayout:
             # (game_bin_folders).
             _idir = (self.game.get("install_dir") or "").strip()
 
-            def _st_opti():
-                # "auto" leaves protonfixes on its own default, dxgi.dll.
-                _d = self._st_opti_value()
-                return "dxgi" if _d == "auto" else _d[:-4] if _d.endswith(".dll") else _d
-            _dh = dll_hint(
-                self._st_env_input, lambda: game_bin_folders(_idir), _st_opti)
-            self._st_opti_combo.currentIndexChanged.connect(_dh._sync)
-            self._st_opti_sw.toggled.connect(_dh._sync)
+            _dh = dll_hint(self._st_env_input, lambda: game_bin_folders(_idir),
+                           lambda: self._opti_override_name() if self._opti_on() else "")
+            self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
+            self._opti_mode.changed.connect(lambda _i: _dh._sync())
             v.insertWidget(_st_env_at, self._v2_field("Environment variables",
                                                       self._st_env_input, _dh))
             v.addWidget(self._v2_field("Game arguments", self._st_args_input))
@@ -985,7 +962,7 @@ class EditGameLayout:
                     parts.append(f"{_sfps} FPS")
                 if self._st_fsr4_combo.currentData():
                     parts.append("FSR4")
-                if self._st_opti_value():
+                if self._opti_on():
                     parts.append("OptiScaler")
             else:
                 if on("_gamescope_cb"):

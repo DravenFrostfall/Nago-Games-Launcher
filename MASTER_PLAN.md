@@ -40,6 +40,7 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 19 Dec 2026 | Launcher reliability. Added shared Windows process identification, handoff and exit tracking, targeted Force Terminate, pre-launch snapshots and an early comet reuse check. Real store client tests remain open. Launcher persistence deferred. |
 | 21 Dec 2026 | [Thumbnail loading and scrolling](docs/performance-grid.md#step-4--thumbnail-loading-and-scrolling). Prefetch nearby rows in the background. Check fast jumps with detailed art before considering the pooled renderer. |
 | 21 Dec 2026 | Manual companion shortcuts. Import a portable folder or link a native app, share it across games and preserve its shortcut through History. |
+| 21 Dec 2026 | Steam OptiScaler source selector and per-game deployment wrapper. Simulated Steam launches tested. Hardware verification pending. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 

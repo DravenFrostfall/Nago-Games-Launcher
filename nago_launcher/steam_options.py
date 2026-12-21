@@ -2,6 +2,9 @@
 
 import json
 import re
+import shlex
+import sys
+from pathlib import Path
 
 from .launch_options import (
     LEGACY_DX_ENV, mangohud_add_no_display, mangohud_uncapped_config,
@@ -15,7 +18,7 @@ DEFAULTS = {
     "mangohud": 0, "fps_limit": 0,
     "gamescope": 0, "gs_w": "", "gs_h": "", "gs_r": "", "gs_probed": "",
     "hdr": 0,
-    "fsr4_ver": "", "opti_dll": "",
+    "fsr4_ver": "", "opti_dll": "", "opti_nago": "",
     "env": "", "args": "",
 }
 
@@ -60,7 +63,11 @@ def split_paste(env: str, args: str, *, in_env: bool):
     pieces = re.split(r"(?i)%command%", env if in_env else args, maxsplit=1)
     if len(pieces) == 1:
         return None
-    prefix, moved = _split_prefix(pieces[0])
+    # A pasted NAGO launch line must not nest a second wrapper or keep an
+    # old game ID when the current selection changes.
+    before = re.sub(r"""(?:^|\s)(?:'[^']+'|"[^"]+"|\S+) -E (?:'[^']*/steam_opti.py'|"[^"]*/steam_opti.py"|\S*/steam_opti.py) \d+ \d+(?=\s|$)""",
+                    " ", pieces[0])
+    prefix, moved = _split_prefix(before)
     moved.extend(_tokens(re.sub(r"(?i)%command%", " ", pieces[1])))
     if in_env:
         moved.extend(_tokens(args))
@@ -69,7 +76,7 @@ def split_paste(env: str, args: str, *, in_env: bool):
     return " ".join(prefix), " ".join(moved)
 
 
-def build_line(options: dict, fps_cycle) -> str:
+def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
     """Emit generated variables, user overrides, wrappers, one placeholder and arguments.
 
     fps_cycle reads the global MangoHud limits only if needed. Steam owns the
@@ -200,6 +207,11 @@ def build_line(options: dict, fps_cycle) -> str:
         env.append(_extra)
 
     parts = list(env)
+    if opts.get("opti_nago") and str(game_id).isdigit() and str(appid).isdigit():
+        # Stay outside Gamescope, MangoHud and the Steam Linux Runtime. The
+        # wrapper receives the expanded command as argv and never re-parses it.
+        script = Path(__file__).resolve().with_name("steam_opti.py")
+        parts.append(shlex.join([sys.executable, "-E", str(script), str(game_id), str(appid)]))
 
     if _gs_on:
         _gs = ["gamescope"]

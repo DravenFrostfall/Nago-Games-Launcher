@@ -80,6 +80,8 @@ class GameSources:
             # Edit flow — show label instead of combo; hide rescan
             if self.game and self.game.get("id"):
                 name = self.steam_combo.currentText() or saved_appid or "Unknown"
+                if saved_appid and getattr(self, "_steam_synthetic_appid", None) == saved_appid:
+                    name = f"{name}  —  appid {saved_appid}"
                 self._steam_name_lbl.setText(name)
                 self.steam_combo.setVisible(False)
                 self._steam_name_lbl.setVisible(True)

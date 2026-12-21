@@ -207,6 +207,9 @@ class GameGraphics:
         # environment value takes precedence. Some CachyOS builds reject pinned versions.
 
         _saved_opti = (self.game.get("optiscaler_dll", "") if self.game else "") or ""
+        steam = self.game.get("game_type") == "steam"
+        if steam:
+            _saved_opti = self._st_saved_opti
         _opti_opt = parse_opti_setting(_saved_opti)
         # Off / NAGO's copy / Proton's copy, per game. Proton's affects the
         # entire prefix, including launchers. Support depends on the build:
@@ -215,7 +218,7 @@ class GameGraphics:
         self._opti_mode = NAGOChoiceBar(
             ("Off", "NAGO", "Proton"),
             0 if not _saved_opti else (self._OPTI_PROTON if _opti_opt["proton"] else self._OPTI_NAGO))
-        self._opti_mode.setToolTip(tips.OPTISCALER)
+        self._opti_mode.setToolTip(tips.ST_OPTI if steam else tips.OPTISCALER)
 
         # How OptiScaler gets loaded: one dropdown with the same two-pane
         # popup as Proton's — DLL names on one side, ASI loader names on the
@@ -287,6 +290,16 @@ class GameGraphics:
             lambda _i: self._refresh_opti_dll_states())
         self._opti_patcher_cb.toggled.connect(
             lambda _c: self._refresh_opti_dll_states())
+
+        if steam:
+            def changed(*_):
+                self._st_auto = False
+                self._rebuild_steam_opts()
+            self._st_env_input.textChanged.connect(lambda _: self._refresh_opti_dll_states())
+            self._opti_mode.changed.connect(changed)
+            self._opti_dll_combo.currentIndexChanged.connect(changed)
+            self._opti_patcher_cb.toggled.connect(self._rebuild_steam_opts)
+            self._rebuild_steam_opts()
 
         # Scan once on dialog open if FSR4 was already saved for this game.
         if self.game and self._fsr4_cb.isChecked():
@@ -496,8 +509,8 @@ class GameGraphics:
 
     _MH_DESC_ON = "Overlay on"
     _MH_DESC_OFF = "Overlay off"
-    _MH_DESC_CAPPED = "Overlay on · FPS capped"
-    _MH_DESC_HIDDEN = "Overlay hidden · FPS capped"
+    _MH_DESC_CAPPED = "On · Capped"
+    _MH_DESC_HIDDEN = "Hidden · Capped"
 
     def _sync_mh_desc(self):
         """The Steam launch-options generator has its own MangoHud switch."""
@@ -647,7 +660,9 @@ class GameGraphics:
         return make_opti_setting("dll", sel, "auto", patcher, proton)
 
     def _opti_plan_from_ui(self) -> "dict | None":
-        if not self.game:
+        # Steam supplies the actual executable only at launch. Its App ID
+        # must never be treated as a path relative to NAGO's working directory.
+        if not self.game or self.game.get("game_type") == "steam":
             return None
         exe = (self._current_exe_from_ui() if hasattr(self, "_current_exe_from_ui")
                else "") or (self.game.get("exe_path") or "").strip()
@@ -687,7 +702,8 @@ class GameGraphics:
         # NAGO-only parts (OptiPatcher, this game's saved ini).
         combo.proton_names = PROTON_OPTISCALER_NAMES if proton else None
         # Keep a saved Proton selection checked so saving under Wine preserves it.
-        wine = self._opti_system_wine()
+        steam = self.game.get("game_type") == "steam"
+        wine = not steam and self._opti_system_wine()
         mode.button(self._OPTI_PROTON).setEnabled(not wine)
         combo.setEnabled(on and not (wine and proton))
         self._opti_patcher_cb.setEnabled(on and not proton)
@@ -696,7 +712,20 @@ class GameGraphics:
             b.setEnabled(on and not proton and has_id)
         msg = ""
         route, why = optiscaler_route(self._opti_setting_from_ui(), system_wine=wine)
-        if on and route == "off":
+        if steam and on:
+            if not proton and "PROTON_USE_OPTISCALER=" in self._st_env_input.text():
+                msg = "Remove PROTON_USE_OPTISCALER from Launch → Environment variables to use NAGO mode."
+            elif proton:
+                msg = "Requires a compatible Proton build selected in Steam."
+            elif route != "nago":
+                msg = "Install OptiScaler in Settings → Tools before using NAGO mode."
+            elif asi and asi_loader_file() is None:
+                msg = "Install Ultimate ASI Loader in Settings → Tools unless the game already has one."
+            elif self._opti_patcher_cb.isChecked() and optipatcher_file() is None:
+                msg = "Install OptiPatcher in Settings → Tools to enable the plugin."
+            else:
+                msg = "Save and paste the generated line into Steam Launch Options. Use only with compatible games."
+        elif on and route == "off":
             msg = why
         elif on and route == "proton" and proton_supports_optiscaler(self._opti_proton_build()) is False:
             # The game's Proton build doesn't read what NAGO sets: Proton's

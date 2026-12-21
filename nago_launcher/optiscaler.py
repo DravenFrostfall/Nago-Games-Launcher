@@ -19,6 +19,8 @@ Layout:
 """
 import json
 import os
+import fcntl
+from contextlib import contextmanager
 import re
 import shutil
 import subprocess
@@ -764,6 +766,22 @@ def optiscaler_blocker(game: dict, setting: str) -> str:
 
 
 # ── Deployment record ─────────────────────────────────────────────────────────
+@contextmanager
+def _deployment_lock():
+    """Serialize journal writes between the GUI and independent Steam wrappers."""
+    with _STATE_LOCK:
+        OPTISCALER_HOME.mkdir(parents=True, exist_ok=True)
+        with (_STATE.parent / ".deployment.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+
+def _steam_active(rec):
+    # A wrapper may still be starting Proton when NAGO opens or sweeps.
+    pid = rec.get("steam_pid")
+    return bool(pid and Path(f"/proc/{pid}").exists())
+
+
 def _load_state() -> dict:
     try:
         return json.loads(_STATE.read_text())
@@ -800,10 +818,12 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
     if opt["patcher"] and patcher_src is None:
         _NAGOLog.launch("[warn] optiscaler    OptiPatcher is on but not installed — "
                         "Settings → Tools → OptiScaler, press update")
-    with _STATE_LOCK:
-        # A record left over from an earlier run of this game goes first.
-        if gid in _load_state():
-            _undeploy(gid)
+    with _deployment_lock():
+        previous = _load_state().get(gid)
+        if previous:
+            if _steam_active(previous) or (previous.get("steam_pid") and _prefix_busy(previous["pfx"])):
+                return None
+            _undeploy_locked(gid)
         plan = optiscaler_plan(game, setting)
         target = plan["target"]
         if target is None:
@@ -817,6 +837,26 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
             _NAGOLog.launch("[warn] optiscaler    the ASI loader isn't installed — "
                             "Settings → Tools → OptiScaler, press update")
             return None
+        steam = game.get("game_type") == "steam"
+        if steam:
+            # Only the wrapper supplies this resolved, manifest-checked folder.
+            if target != game.get("_steam_target") or any(
+                    r.get("dir") == str(target) for r in _load_state().values() if isinstance(r, dict)):
+                return None
+            # Wine treats names case-insensitively. Refuse dangling links too.
+            reserved = {"optiscaler.ini", plan["dll"].lower()}
+            if plan["loader"] and not plan["own_loader"]:
+                reserved.add(plan["loader"].lower())
+            if any(p.name.lower() in reserved or _is_ours(p) for p in target.iterdir()):
+                return None
+            if patcher_src:
+                folder = target
+                for part in _PATCHER_SUBDIR.parts:
+                    folder /= part
+                    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                        return None
+                if folder.exists() and any(p.name.lower() == _PATCHER_ASSET.lower() for p in folder.iterdir()):
+                    return None
         pre_runtime = [n for n in _RUNTIME_FILES if (target / n).exists()]
         state = _load_state()
         gen = int(state.get("_gen", 0)) + 1
@@ -824,6 +864,8 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
                "pfx": wineprefix, "gen": gen, "version": src.name,
                "pre_runtime": pre_runtime, "started": time.time(), "tweaks": [],
                "extras": [], "method": opt["method"]}
+        if steam:
+            rec["steam_pid"] = os.getpid()
         state["_gen"] = gen
         state[gid] = rec
         _save_state(state)          # written first, so a crash mid-way is still cleaned up
@@ -832,7 +874,7 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
 
         def _link(src_path: Path, rel: str):
             dest = target / rel
-            if _is_ours(dest):
+            if not steam and _is_ours(dest):
                 dest.unlink()
             os.symlink(src_path, dest)
             rec["created"].append(rel)
@@ -871,8 +913,11 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
             text, rec["tweaks"] = _apply_tweaks(
                 _read_ini(ini), _run_tweaks(
                     gid, target / _PATCHER_SUBDIR if patcher_src is not None else None))
-            _write_ini(target / "OptiScaler.ini", text)
-            rec["ini"] = True
+            with (target / "OptiScaler.ini").open("xb") as stream:
+                stat = os.fstat(stream.fileno())
+                rec["ini_identity"] = [stat.st_dev, stat.st_ino]
+                rec["ini"] = True
+                stream.write(text.encode("utf-8", "surrogateescape"))
         except OSError as e:
             # Typically a drive that can't hold symlinks (exFAT, FAT32).
             failed = e
@@ -881,7 +926,7 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
             state[gid] = rec
             _save_state(state)
         if failed is not None:
-            _undeploy(gid)          # takes back whatever was linked before the failure
+            _undeploy_locked(gid)   # takes back whatever was linked before the failure
             _NAGOLog.launch(f"[warn] optiscaler    couldn't link it into {target} ({failed.strerror or failed}). "
                             "The game's drive may not support links (exFAT/FAT32) — "
                             "game started without OptiScaler.")
@@ -901,7 +946,17 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
     return {"gen": gen, "overrides": [n[:-4] for n in overrides if n.lower().endswith(".dll")]}
 
 
-def _undeploy(gid: str) -> None:
+def _undeploy(gid: str, *, generation=None, wrapper=False) -> None:
+    with _deployment_lock():
+        rec = _load_state().get(gid)
+        if not rec or (generation is not None and rec.get("gen") != generation):
+            return
+        if _steam_active(rec) and not (wrapper and rec["steam_pid"] == os.getpid()):
+            return
+        _undeploy_locked(gid)
+
+
+def _undeploy_locked(gid: str) -> None:
     """Take a game's OptiScaler back out of its folder. Saves the game's
     OptiScaler.ini (OptiScaler writes overlay changes there) and moves the
     run's logs into OPTISCALER_GAMES/<id>/."""
@@ -922,7 +977,9 @@ def _undeploy(gid: str) -> None:
         if rec.get("ini"):
             ini = d / "OptiScaler.ini"
             try:
-                if ini.is_file() and not ini.is_symlink():
+                identity = rec.get("ini_identity")
+                if (ini.is_file() and not ini.is_symlink() and
+                        (not identity or [ini.stat().st_dev, ini.stat().st_ino] == identity)):
                     data.mkdir(parents=True, exist_ok=True)
                     if ini.stat().st_size > 0:
                         tw = rec.get("tweaks") or [["Log", k, v] for k, v in
@@ -992,7 +1049,10 @@ def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
                 # quits a moment before it starts the game doesn't count.
                 idle = idle + 1 if (not wineprefix or _prefix_busy(wineprefix) == 0) else 0
                 if idle >= 2:
-                    _undeploy(gid)
+                    if _steam_active(rec):
+                        idle = 0
+                        continue
+                    _undeploy(gid, generation=gen)
                     return
             time.sleep(5)
     threading.Thread(target=_wait, daemon=True, name=f"optiscaler-cleanup-{gid}").start()
@@ -1012,6 +1072,8 @@ def optiscaler_sweep_stale() -> None:
 def optiscaler_forget_game(gid) -> None:
     """An entry was removed from NAGO: undo any deployment, drop its data."""
     _undeploy(str(gid))
+    if str(gid) in _load_state():
+        return
     shutil.rmtree(_game_data_dir(gid), ignore_errors=True)
 
 

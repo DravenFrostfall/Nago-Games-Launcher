@@ -178,6 +178,26 @@ Edit the `Exec=` and `Icon=` lines in the `.desktop` file to point to your insta
 
 ---
 
+## Steam OptiScaler
+
+For a compatible Windows game running through Steam Proton, open **Edit → Display**.
+Avoid using DLL mods in games with anti-cheat. Choose **NAGO** for the copy from
+Settings → Tools, with optional OptiPatcher, ASI loading and per-game INI settings.
+Choose **Proton** for the version provided by a supporting Steam compatibility tool.
+
+Copy the generated line, save the game in NAGO, then paste the line into the
+game's **Steam → Properties → General → Launch Options**. Replace the line
+when changing modes or other launch options. Remove it before moving or
+uninstalling NAGO or its Python environment. NAGO mode references both paths.
+
+Steam runs the wrapper even when the NAGO window is closed. It reads the saved
+settings for that game and verifies the App ID, Steam manifest and Proton command.
+A direct Windows game executable in a standard Steam library is required.
+Recognized launcher programs, ambiguous Unreal bootstrappers, native games,
+conflicting files and unverified targets skip managed deployment. Steam still
+runs the original command. A sandboxed Steam client must be able to access
+NAGO, its Python interpreter, data and game directories.
+
 ## Companion apps
 
 In **Edit Game → Game**, open **Companion app** to choose a native Linux tool

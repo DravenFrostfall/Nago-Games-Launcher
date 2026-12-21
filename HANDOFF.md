@@ -7,6 +7,19 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
+**Steam OptiScaler** — Shared Display controls, Steam settings in steam_opts.
+Legacy opti_dll stays Proton. opti_nago uses steam_opti.py in the copied Steam
+launch line. Keep the Steam handoff unchanged. The wrapper validates App ID,
+manifest and Proton target and shares the deployment journal with the GUI.
+See cases_steam_opti.py. Still verify real Steam Proton, pressure-vessel file
+visibility, Insert, plugin loading, INI save and cleanup on exit and Steam Stop.
+
+**Steam Edit Game** — Keep the title and App ID in one read-only field,
+including uninstalled games. Use Open → Game Folder from the card. Keep
+“Managed by Steam” beside Install folder. Omit the Steam store URL field.
+Open → Store Page uses the App ID. Leave room for the companion dropdown
+and optional graphics API footer. See cases_dialog.py.
+
 **Companion apps** — Edit Game → Game has one editable dropdown for Import,
 Link and reuse. The companions table keeps managed paths and original names
 independent of games. Seed once from games and History. Never guess an entry
@@ -242,4 +255,4 @@ Disabling upscaling preserves both settings.
   winedmo → Force GStreamer on Proton-CachyOS.
 
 Future work includes large UI modules and optional Steam launch controls
-(currently MangoHud only, no OptiScaler source selector). See TODO for ideas.
+(Steam FPS limiting currently uses MangoHud). See TODO for ideas.

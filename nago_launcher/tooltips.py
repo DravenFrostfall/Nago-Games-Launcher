@@ -708,11 +708,11 @@ ST_JP = ("Runs the game with a Japanese locale, for Japanese games that show gar
          "`HOST_LC_ALL`: it starts Wine with `LC_ALL=C`, which ignores a plain "
          "`LANG`.\n\n"
          "Your system needs the ja_JP.UTF-8 locale installed.")
-ST_OPTI = ("Start with Auto to use Proton’s default, `dxgi.dll`.\n\n"
-           "If the game already includes that file, choose another DLL name supported by "
-           "your Proton build. NAGO can’t check the files in Steam’s prefix. An unsupported "
-           "name can prevent OptiScaler from loading without showing an error.\n\n"
-           "Proton may download about 300 MB of DLSS and XeSS files into the prefix.")
+ST_OPTI = ("For compatible Windows games running through Steam Proton. Avoid games "
+           "with anti-cheat. Save and copy the generated line to Steam Launch Options.\n\n"
+           "NAGO uses a launch wrapper to add the files temporarily, with support for "
+           "ASI loaders, OptiPatcher and this game's INI. Keep NAGO installed at this path.\n\n"
+           "Proton uses the copy supplied by a compatible build. Select the build in Steam.")
 ST_ENV = ("Enter extra `VAR=value` pairs separated by spaces. Your values take precedence "
           "over matching variables in the generated line.")
 ST_ARGS = ("Enter options for the game. NAGO places them after `%command%` in Steam’s "

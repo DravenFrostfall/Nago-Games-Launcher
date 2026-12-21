@@ -334,6 +334,28 @@ class DialogTests(DialogCase):
         self.assertIn("fps_limit=60", p.env["MANGOHUD_CONFIG"])
         self.assertIn("no_display", p.env["MANGOHUD_CONFIG"])
 
+    def test_steam_edit_shows_appid_once_with_graphics_footer(self):
+        from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+        for appid in ("123", "456"):  # Installed and missing from Steam.
+            game = dict(self.row(), game_type="steam", exe_path=appid,
+                        dx_key=graphics._DX_RULES, dx_seen="dx12", dx_last="dx12")
+            dialog = GameDialog(self.config, game)
+            dialog.show()
+            dialog._v2_go("game")
+            page = dialog._v2_stack.currentWidget()
+            page.setFixedSize(544, 302)
+            QApplication.processEvents()
+            labels = [label.text() for label in page.findChildren(QLabel) if label.isVisible()]
+            self.assertNotIn("Steam game", labels)
+            self.assertNotIn("Store page", labels)
+            self.assertFalse(dialog.store_url_input.isVisible())
+            self.assertIn("Managed by Steam", labels)
+            self.assertNotIn("Open folder", [b.text() for b in page.findChildren(QPushButton)])
+            self.assertEqual(sum(f"appid {appid}" in text for text in labels), 1)
+            self.assertIn(f"appid {appid}", dialog._steam_name_lbl.text())
+            self.assertEqual(page.verticalScrollBar().maximum(), 0)
+            dialog.reject()
+
     def test_steam_options_are_saved_separately_from_handoff(self):
         self.con.execute("UPDATE games SET game_type='steam', exe_path='123'")
         self.con.commit()

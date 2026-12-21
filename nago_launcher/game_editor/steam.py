@@ -143,14 +143,8 @@ class SteamControls:
         self._st_jp_locale.setToolTip(tips.ST_JP)
 
         # ── Upscaling ─────────────────────────────────────────────────────────
-        # Both of these are handled by the Proton build itself when it sees the
-        # variable — nothing has to be staged in the prefix first — so they
-        # travel in a launch-options string exactly like the sync flags above.
-        # Needs Proton-CachyOS or GE-Proton 11+ selected as the game's
-        # compatibility tool in Steam; the vars are inert on anything else.
-        # Each combo's "Off" entry is the disabled state; the Edit layout puts
-        # a switch in front of it (_v2_bind_steam_combo).
-        #
+        # Steam's FSR4 switch asks the selected Proton build to upgrade FSR.
+        # OptiScaler shares the Display controls with Proton/GOG entries.
         # "Auto" emits PROTON_FSR4_UPGRADE=1, which is the variable's original
         # boolean form — 1 fetches the latest known-good DLL. Recent builds
         # restrict the pinned versions they will download, and AMD has
@@ -160,32 +154,6 @@ class SteamControls:
         self._st_fsr4_combo = NAGOComboBox()
         self._st_fsr4_combo.addItem("Off", userData="")
         self._st_fsr4_combo.addItem("Auto", userData="1")
-
-        self._st_opti_combo = NAGOComboBox()
-        self._st_opti_combo.setObjectName("dlgCombo")
-        # On/off is the switch (_st_opti_sw); the dropdown only says how, and
-        # keeps its pick, greyed, while the switch is off.
-        self._st_opti_sw = NAGOCheckBox("OptiScaler")
-        self._st_opti_sw.toggled.connect(self._st_opti_combo.setEnabled)
-        # "Auto" emits PROTON_USE_OPTISCALER=1 and NO name, leaving protonfixes
-        # on its own default — upscalers.py reads
-        # env.get('PROTON_OPTISCALER_NAME', 'dxgi.dll'), so omitting the name is
-        # not "no hijack", it is dxgi.dll chosen by the thing that knows which
-        # symlinks it installed.
-        #
-        # Prefer it here. Steam launches these games itself, so NAGO can't put
-        # its own OptiScaler beside the exe at launch the way it does for
-        # Proton/GOG entries: Steam entries keep Proton's prefix-wide one.
-        # Steam manages compatdata. NAGO cannot verify the installed DLL aliases, and
-        # unsupported names fail silently. Offer only known aliases.
-        self._st_opti_combo.addItem("Auto", userData="auto")
-        for _dll in ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll"):
-            self._st_opti_combo.addItem(_dll, userData=_dll)
-        # 133, not less: that is the widest entry ("dbghelp.dll", 78px of text)
-        # plus the 55px of arrow and padding the dlgCombo style adds.
-        self._st_opti_combo.setFixedWidth(133)
-        self._st_opti_combo.setToolTip(
-            tips.ST_OPTI)
 
         # ── The generated line ────────────────────────────────────────────────
         self._st_env_input = QLineEdit()
@@ -220,7 +188,7 @@ class SteamControls:
                    self._st_hdr, self._st_mangohud, self._st_fps_combo,
                    self._st_ntsync_combo, self._st_no_esync, self._st_no_fsync,
                    self._st_wow64, self._st_jp_locale, self._st_legacy_dx,
-                   self._st_fsr4_combo, self._st_opti_combo, self._st_opti_sw,
+                   self._st_fsr4_combo,
                    self._st_env_input,
                    self._st_args_input, self._st_output, self._st_copy_btn):
             _w.setParent(self._park)
@@ -229,11 +197,10 @@ class SteamControls:
         self._load_steam_opts_state(self.game.get("steam_opts", ""))
         for _w in (self._st_no_esync, self._st_no_fsync,
                    self._st_wow64, self._st_jp_locale, self._st_legacy_dx,
-                   self._st_mangohud, self._st_gamescope, self._st_hdr,
-                   self._st_opti_sw):
+                   self._st_mangohud, self._st_gamescope, self._st_hdr):
             _w.toggled.connect(self._rebuild_steam_opts)
         for _c in (self._st_fps_combo, self._st_ntsync_combo,
-                   self._st_fsr4_combo, self._st_opti_combo):
+                   self._st_fsr4_combo):
             _c.currentIndexChanged.connect(self._rebuild_steam_opts)
         for _w in (self._st_gs_w, self._st_gs_h, self._st_gs_r,
                    self._st_env_input, self._st_args_input):
@@ -251,15 +218,8 @@ class SteamControls:
 
         self._rebuild_steam_opts()
 
-    def _st_opti_value(self) -> str:
-        """Steam OptiScaler as saved / emitted: "" while the switch is off,
-        else the dropdown's pick ("auto" or a DLL name)."""
-        if not self._st_opti_sw.isChecked():
-            return ""
-        return self._st_opti_combo.currentData() or "auto"
-
     def _v2_bind_steam_combo(self, sw, combo, default_on):
-        """Steam FSR4 / OptiScaler: a switch in front of the existing combo.
+        """Steam FSR4: a switch in front of the existing combo.
         The combo keeps its "Off" item, so the generator and the saved JSON
         are untouched — the switch just drives it to Off and back."""
         sw.setChecked(bool(combo.currentData()))
@@ -301,14 +261,16 @@ class SteamControls:
             _w.setChecked(bool(d.get(_k, 0)))
 
         for _c, _k in ((self._st_ntsync_combo, "ntsync"),
-                       (self._st_fsr4_combo, "fsr4_ver"),
-                       (self._st_opti_combo, "opti_dll")):
+                       (self._st_fsr4_combo, "fsr4_ver")):
             for _i in range(_c.count()):
                 if _c.itemData(_i) == d.get(_k):
                     _c.setCurrentIndex(_i)
                     break
-        self._st_opti_sw.setChecked(bool(d.get("opti_dll")))
-        self._st_opti_combo.setEnabled(self._st_opti_sw.isChecked())
+        # Older Steam entries only supported Proton. Auto omits the DLL variable.
+        self._st_saved_opti = d.get("opti_nago") if isinstance(d.get("opti_nago"), str) else ""
+        self._st_auto = d.get("opti_dll") == "auto"
+        if not self._st_saved_opti and d.get("opti_dll"):
+            self._st_saved_opti = ("dxgi.dll" if self._st_auto else str(d["opti_dll"])) + "+proton"
 
         for _i in range(self._st_fps_combo.count()):
             if self._st_fps_combo.itemData(_i) == d.get("fps_limit"):
@@ -367,6 +329,8 @@ class SteamControls:
 
     def _steam_opts_state(self) -> dict:
         """Current control states, for serialisation into the steam_opts column."""
+        setting = self._opti_setting_from_ui() if self.game.get("game_type") == "steam" else ""
+        proton = setting.endswith("+proton")
         return {
             "no_esync":  int(self._st_no_esync.isChecked()),
             "no_fsync":  int(self._st_no_fsync.isChecked()),
@@ -383,7 +347,8 @@ class SteamControls:
             "gs_probed": self._st_gs_probed,
             "hdr":       int(self._st_hdr.isChecked()),
             "fsr4_ver":  self._st_fsr4_combo.currentData() or "",
-            "opti_dll":  self._st_opti_value(),
+            "opti_dll":  ("auto" if self._st_auto else setting.split("+")[0]) if proton else "",
+            "opti_nago": setting if not proton else "",
             "env":       self._st_env_input.text().strip(),
             "args":      self._st_args_input.text().strip(),
         }
@@ -402,7 +367,8 @@ class SteamControls:
         self._rebuild_steam_opts()
 
     def _rebuild_steam_opts(self, *_):
-        line = steam_options.build_line(self._steam_opts_state(), lambda: mangohud_fps_cycle()[0])
+        line = steam_options.build_line(self._steam_opts_state(), lambda: mangohud_fps_cycle()[0],
+                                        game_id=self.game.get("id"), appid=self.game.get("exe_path"))
         self._st_output.setPlainText(line)
 
     def _on_steam_opts_copy(self):
