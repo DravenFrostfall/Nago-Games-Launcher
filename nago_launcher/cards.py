@@ -1117,10 +1117,10 @@ class GameCard(QFrame):
     def _render_placeholder(self) -> QPixmap:
         # Only paint initials for cards that reach the viewport before their
         # artwork. A cache hit can skip this allocation entirely.
-        screen = self.screen() or QApplication.primaryScreen()
-        dpr = screen.devicePixelRatio() if screen else 1.0
-        pw = max(1, round(self._cover_w * dpr))
-        ph = max(1, round(self._cover_h * dpr))
+        dpr = self.devicePixelRatioF()
+        rect = theme.cover_rect(self._cover_w, self._cover_h)
+        pw = max(1, round(rect.width() * dpr))
+        ph = max(1, round(rect.height() * dpr))
 
         base = QPixmap(pw, ph)
         base.fill(Qt.GlobalColor.transparent)
@@ -1232,7 +1232,6 @@ class GameCard(QFrame):
         """Draw the card background and cover image directly — no QLabel involved."""
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         w = self.width()
         h = self.height()
@@ -1254,7 +1253,10 @@ class GameCard(QFrame):
         if self._cover_pixmap is None and not self._cover_pending:
             self._cover_pixmap = self._render_placeholder()
         if self._cover_pixmap:
-            p.drawPixmap(QRect(1, 1, self._cover_w - 2, self._cover_h - 1), self._cover_pixmap)
+            # Draw at native pixel size. Fractional scaling can put the inset
+            # between physical pixels, where bilinear filtering softens text.
+            rect = theme.cover_rect(self._cover_w, self._cover_h)
+            p.drawPixmap(rect.topLeft(), self._cover_pixmap)
 
         # ── Cover gradient — dark scrim over bottom of cover for name legibility ──
         # Skipped when the scrim is already baked into the cover pixmap

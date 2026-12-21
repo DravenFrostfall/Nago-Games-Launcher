@@ -727,9 +727,10 @@ def _wipe_entry_data(game: dict) -> None:
                 app = QApplication.instance()
                 if app is not None:
                     dprs |= {round(s.devicePixelRatio(), 3) for s in app.screens()}
+                rect = theme.cover_rect(theme.CARD_W, theme.COVER_H)
                 for d in dprs:
                     for scrim in (True, False):
-                        cp = _thumb_cache_path(v, theme.CARD_W, theme.COVER_H, theme.COVER_RADIUS, d, scrim)
+                        cp = _thumb_cache_path(v, rect.width(), rect.height(), theme.COVER_RADIUS, d, scrim)
                         if cp is not None:
                             cp.unlink(missing_ok=True)
             if p.exists() and ART_PATH.resolve() in p.resolve().parents:

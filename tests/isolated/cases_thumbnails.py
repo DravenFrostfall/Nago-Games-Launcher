@@ -125,3 +125,28 @@ class ThumbnailTests(DesktopCase):
             key.touch()
         art_workers._prune_thumb_cache([(self.paths[:-2], spec), ([self.paths[-2]], spec)])
         self.assertEqual([key.exists() for key in keys], [True, True, False])
+
+    def test_native_pixel_detail_survives_first_load_and_disk_cache(self):
+        page = self.page
+        page.reload("Game 00")
+        self.drain()
+        card = page._cards[1]
+        dpr = page.devicePixelRatioF()
+        width = round((card.width() - 2) * dpr)
+        height = round((card.height() - 1) * dpr)
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        # One-pixel stripes expose even a small extra resize at paint time.
+        for x in range(width):
+            for y in range(height):
+                image.setPixel(x, y, 0xffffff if x % 2 else 0)
+        self.assertTrue(image.save(self.paths[0]))
+        for source in ("original", "cache"):
+            with self.subTest(source=source):
+                page.reload()
+                self.drain()
+                card = page._cards[1]
+                self.assertEqual(card._cover_pixmap.size(), image.size())
+                rendered = card.grab().toImage()
+                values = [rendered.pixelColor(x, height // 3).red()
+                          for x in range(width // 4, 3 * width // 4)]
+                self.assertTrue(all(abs(a - b) == 255 for a, b in zip(values, values[1:])))

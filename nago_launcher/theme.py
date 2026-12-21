@@ -4,7 +4,7 @@ import functools
 import gc
 import re
 
-from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtCore import QRect, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication
 
@@ -320,10 +320,15 @@ def _darken_hex(hex_color: str, amount: int = 20) -> str:
 
 
 CARD_W = DEFAULTS["card_width"]
-COVER_H = CARD_W * 3 // 2   # true 2:3 ratio, no clipping ever
+COVER_H = CARD_W * 3 // 2   # outer 2:3 card
 CARD_H = COVER_H              # no strip — name lives inside cover over gradient
 CARD_RADIUS  = round(CARD_W * 0.0667)  # ~12px at 175px; scales with card width
 COVER_RADIUS = CARD_RADIUS - 2          # inner edge; offset by the 2px card border
+
+
+def cover_rect(width: int, height: int) -> QRect:
+    """Compose for the inner image area so painting needs no second resize."""
+    return QRect(1, 1, width - 2, height - 1)
 
 
 def _apply_card_width(width: int):

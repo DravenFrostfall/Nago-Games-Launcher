@@ -334,16 +334,13 @@ def _prune_thumb_cache(snapshots) -> None:
 class ThumbnailWorker(_NAGOThread):
     """Loads AND fully composes card covers off the main thread.
 
-    All expensive work — decode, two-pass smooth downscale, center-crop,
+    All expensive work — decode, smooth scaling, center-crop,
     top-corner rounding, and the bottom name-scrim gradient — runs here on
     QImage (thread-safe to paint on, unlike QPixmap). The main thread only
     does a cheap QPixmap.fromImage per cover in _on_thumb_loaded.
 
-    The scaling math matches the card's own cover path exactly (same DPR
-    target, same two-pass SmoothTransformation, same KeepAspectRatioByExpanding
-    + center-crop, same corner path) so output is pixel-identical to the old
-    main-thread path. Sizes and DPR are captured at construction — a rebuild
-    after a card-width change always spawns a fresh worker with fresh values.
+    Capture the inner cover dimensions and display scale at construction.
+    Resample the original just once, directly to the physical target.
 
     `generation` is echoed back in the loaded signal so LibraryPage can drop
     late emissions from a superseded worker (e.g. card width changed while
@@ -392,14 +389,6 @@ class ThumbnailWorker(_NAGOThread):
                 if src.isNull():
                     continue
 
-                # Two-pass downscale to physical target: halve first when source
-                # is >2× the target in either dimension, then hit the exact
-                # physical size.
-                if src.width() > pw * 2 or src.height() > ph * 2:
-                    src = src.scaled(max(pw, src.width() // 2),
-                                     max(ph, src.height() // 2),
-                                     Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                     Qt.TransformationMode.SmoothTransformation)
                 result = src.scaled(pw, ph,
                                     Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                     Qt.TransformationMode.SmoothTransformation)

@@ -29,6 +29,8 @@ All rules live in this file. `CLAUDE.md` only points here.
   identify the running version.
 - Develop on `develop` and push there. Merge into `main` only when the owner
   explicitly asks. Users download the stable version from `main`.
+- Keep artwork sharp. Prepare covers for their exact display area at the
+  window's pixel ratio. Avoid a second resize when painting cached images.
 - No tiny text. The owner has asked for this many times. Nothing anywhere
   is smaller than 13px (`MIN_TEXT_PX` in common.py; tests/test_text_floor.py
   fails on any literal size below it, and computed sizes must clamp to it).

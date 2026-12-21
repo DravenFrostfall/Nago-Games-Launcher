@@ -236,6 +236,19 @@ class LibraryPage(QWidget, LibraryThumbnails):
         if self.container.height() < 200:
             self.container.setFixedHeight(200)
 
+    def event(self, event):
+        handled = super().event(event)
+        if (event.type() == getattr(QEvent.Type, "DevicePixelRatioChange", None)
+                and getattr(self, "_thumb_spec", None)
+                and self._thumb_spec[3] != self.devicePixelRatioF()):
+            # A window can move between displays without changing logical size.
+            for card in self._cards.values():
+                if card._cover_pixmap is not None:
+                    card._set_placeholder()
+            self._reset_thumbnails()
+            self._update_thumbnails(force=True)
+        return handled
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         # Same-frame reflow: cards track the window edge instead of landing a

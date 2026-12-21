@@ -29,7 +29,8 @@ class LibraryThumbnails:
         self._thumb_failed.clear()
         self._thumb_window = None
         self._thumb_wanted.clear()
-        self._thumb_spec = (theme.CARD_W, theme.COVER_H, theme.COVER_RADIUS,
+        rect = theme.cover_rect(theme.CARD_W, theme.COVER_H)
+        self._thumb_spec = (rect.width(), rect.height(), theme.COVER_RADIUS,
                             self.devicePixelRatioF(), not theme._CARD_HOVER_DETAILS)
         if self._tw:
             self._tw.requestInterruption()

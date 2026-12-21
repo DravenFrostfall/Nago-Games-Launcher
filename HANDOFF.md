@@ -120,7 +120,9 @@ Disabling upscaling preserves both settings.
   for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
   [grid results](docs/performance-grid.md) before changing the live library.
   Step 4 uses library_thumbnails.py for both grids. Keep cache reads off the
-  UI thread, retain offscreen disk keys and reject stale batches. Check fast
+  UI thread, retain offscreen disk keys and reject stale batches. Use
+  theme.cover_rect for the inner cover size and paint at native resolution.
+  Test moving between monitors with different scale factors. Check fast
   jumps and reversals with detailed covers at 200%. Drag still assumes every
   card exists. The pooled renderer stays in benchmarks.
 
