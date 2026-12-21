@@ -190,6 +190,15 @@ game's **Steam → Properties → General → Launch Options**. Replace the line
 when changing modes or other launch options. Remove it before moving or
 uninstalling NAGO or its Python environment. NAGO mode references both paths.
 
+In NAGO mode, the generated line includes the loader in `WINEDLLOVERRIDES`.
+For example, choosing DXGI adds `dxgi=n,b`. If your Environment variables
+already specify `dinput8,dsound,d3dcompiler_47=n,b`, the result is
+`WINEDLLOVERRIDES="dxgi,dinput8,dsound,d3dcompiler_47=n,b"`. Explicit user
+overrides take precedence. ASI Auto previews `dinput8` and checks the actual
+game folder at launch. The wrapper adjusts the generated override if it
+chooses another loader or skips deployment. Copy the full line, including
+the wrapper and its arguments.
+
 Steam runs the wrapper even when the NAGO window is closed. It reads the saved
 settings for that game and verifies the App ID, Steam manifest and Proton command.
 A direct Windows game executable in a standard Steam library is required.
@@ -198,20 +207,28 @@ conflicting files and unverified targets skip managed deployment. Steam still
 runs the original command. A sandboxed Steam client must be able to access
 NAGO, its Python interpreter, data and game directories.
 
+Moving a Steam game to History and restoring the same App ID preserves its
+Steam settings and per-game INI. After a crash, NAGO retries cleanup on startup,
+when saving Steam settings, or on the next managed launch. If the library drive
+was offline, reconnect it first. You can check the deployment and cleanup
+messages in `logs/steam-optiscaler-<appid>.log` under NAGO's data folder.
+
 ## Companion apps
 
 In **Edit Game → Game**, open **Companion app** to choose a native Linux tool
 such as a mod manager or server launcher. Select an imported app from the list
 to reuse it immediately, or choose one of the two actions at the top.
 
+- **Link existing application…** runs the original file in place. Recommended
+  for mod managers that use hardlinks, which require the mod files and the game
+  to share a filesystem. Linking also works for apps with absolute symlinks or
+  links outside their folder. Several games can share one copy.
+  Selecting a file already in `companions/` links it automatically.
 - **Import application folder…** copies the entire folder you select into
   `~/.local/share/nago-launcher/companions/`. Pick the folder containing the
   app's modules and data, then select its startup file (for example, `run.sh`).
   The copy is independent. Changes to the original won't sync. Settings outside
   the folder and system dependencies stay where they are.
-- **Link existing application…** runs the original file in place. Use this for apps with absolute
-  symlinks or links outside their folder. Several games can share one copy.
-  Selecting a file already in `companions/` links it automatically.
 
 Click the selected name to edit it for this game. Hover to see the startup
 path. Click **×** and save to remove only this game's shortcut. Imported apps

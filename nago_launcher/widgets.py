@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 
 from .widgets_base import _HairLine
 from .common import THUMB_CACHE
-from .theme import _current_theme, _hex_to_rgba, _t, _tint, DARK_TOKENS
+from .theme import FIELD_HEIGHT, _current_theme, _hex_to_rgba, _t, _tint, DARK_TOKENS
 from .icons import ph_icon
 
 
@@ -464,18 +464,20 @@ class NAGOChoiceBar(QWidget):
     real change by the user; setCurrent() is silent."""
     changed = pyqtSignal(int)
 
-    def __init__(self, options, current: int = 0, height: int = 28, icons=None, parent=None):
+    def __init__(self, options, current: int = 0, icons=None, parent=None):
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.bar, h = _v2_segbar()
-        self.bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.bar.setFixedHeight(FIELD_HEIGHT)
+        h.setContentsMargins(3, 3, 3, 3)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         lay.addWidget(self.bar)
         self._btns = []
         self._cur = -1
         for i, text in enumerate(options):
             b = _ChoiceButton(text, icons[i] if icons else None)
-            b.setFixedHeight(height)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=i: self._pick(k))
             h.addWidget(b, 1)

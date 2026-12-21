@@ -147,8 +147,9 @@ def init_db():
         # the real no_esync / use_wow64 / gamescope_enabled columns: those drive
         # NAGO's own launch path, and a Steam row carrying them set would be a
         # live behaviour change the day anything makes them apply to Steam.
-        # This column is inert by construction — nothing reads it but the
-        # generator that wrote it.
+        # Steam's wrapper reads the saved settings by App ID and a stable
+        # original row ID. Keep that ID outside the editable settings.
+        ("steam_opti_id", "INTEGER DEFAULT 0"),
         ("steam_opts",       "TEXT DEFAULT ''"),
         # use_nwjs: run this Proton entry through the NW.js runtime instead.
         # An OVERRIDE on the launch path, not a runner: exe_path stays the
@@ -409,7 +410,8 @@ def init_db():
         )
     """)
     _hcols = {r[1] for r in con.execute("PRAGMA table_info(history)")}
-    for _c, _d in (("companion_name", "TEXT DEFAULT ''"), ("companion_path", "TEXT DEFAULT ''"),
+    for _c, _d in (("steam_opts", "TEXT DEFAULT ''"), ("steam_opti_id", "INTEGER DEFAULT 0"),
+                   ("companion_name", "TEXT DEFAULT ''"), ("companion_path", "TEXT DEFAULT ''"),
                    ("launcher_key", "TEXT DEFAULT ''"), ("auto_backup", "INTEGER DEFAULT 0"),
                    ("icon_path", "TEXT DEFAULT ''"), ("rating", "REAL DEFAULT 0"),
                    ("categories", "TEXT DEFAULT ''"), ("backup_key", "TEXT DEFAULT ''"),

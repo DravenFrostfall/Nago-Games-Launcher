@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt, QTimer
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon
+from PyQt6.QtGui import QColor, QFont, QIcon
 from PyQt6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSizePolicy,
     QTextEdit, QVBoxLayout, QWidget,
@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 
 from ..common import _util, UTIL_NOUN
 from .. import editor_data
-from ..theme import _current_theme, _t, _tint
+from ..theme import FIELD_HEIGHT, _current_theme, _t, _tint
 from ..icons import ph_icon, store_icon
 from ..proton import _COMBO_DETAIL_ROLE
 from ..launcher_import import LAUNCHER_LABELS
@@ -251,7 +251,7 @@ class AddGameLayout:
         self.name_input.setFont(_nf)
         self.name_input.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         self.name_input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.name_input.setFixedHeight(QFontMetrics(_nf).lineSpacing() + 6)
+        self.name_input.setFixedHeight(FIELD_HEIGHT)
         self._apply_name_align()
         self._banner.info_v.addWidget(self.name_input)
         self._v2a_name_hint = QLabel("Fills in from the executable you pick")
@@ -318,15 +318,14 @@ class AddGameLayout:
         # Fixed-height row so the card's content doesn't jump when the
         # Installed / Run installer switch comes and goes with the runner.
         _hrw = QWidget()
-        _hrw.setFixedHeight(32)
+        _hrw.setFixedHeight(FIELD_HEIGHT)
         _hr = QHBoxLayout(_hrw)
         _hr.setContentsMargins(0, 0, 0, 0)
         self._v2a_heading = section_title("")
         _hr.addWidget(self._v2a_heading)
         _hr.addStretch(1)
-        # NAGO's choice bar, 32 tall to fit this fixed-height heading row.
         _modes = ("browse", "install")
-        self._v2a_mode = NAGOChoiceBar(("Installed", "Run installer"), height=24)
+        self._v2a_mode = NAGOChoiceBar(("Installed", "Run installer"))
         self._v2a_mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._v2a_mode.setFixedWidth(260)
         self._v2a_mode.changed.connect(lambda k, ms=_modes: (self._on_proton_mode_picked(ms[k]),
@@ -411,10 +410,6 @@ class AddGameLayout:
         self._v2a_search.setPlaceholderText("Search all stores")
         self._v2a_search.setAccessibleName("Search installed games in all stores")
         self._v2a_search.setStyleSheet("QLineEdit#dlgInput { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }")
-        if _found:
-            height = max(_combo.sizeHint().height(), self._v2a_search.sizeHint().height(), 36)
-            _combo.setFixedHeight(height)
-            self._v2a_search.setFixedHeight(height)
         self._v2a_search.setClearButtonEnabled(True)
         self._v2a_search.textChanged.connect(self._v2a_filter)
         _ch.addWidget(self._v2a_search, 3)

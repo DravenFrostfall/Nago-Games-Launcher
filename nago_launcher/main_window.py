@@ -1372,10 +1372,14 @@ class MainWindow(QMainWindow):
         lp = self.library_page
         dup = history_find_library_match(h)
         if dup:
+            steam_settings = (dup.get("game_type") == h.get("game_type") == "steam"
+                              and dup.get("exe_path") == h.get("exe_path") and h.get("steam_opti_id"))
+            scope = ("Steam launch options and OptiScaler settings" if steam_settings
+                     else "launch arguments and environment variables")
             box = NAGOMessageBox(
                 "question", "Already in Library",
                 f"<b>{html.escape(dup.get('name') or name)}</b> is already in your library. "
-                f"Replace its launch arguments and environment variables with the ones "
+                f"Replace its {scope} with the ones "
                 f"saved in History?<br><br>Either way it keeps the higher playtime.",
                 parent=self, buttons=("Cancel", "Keep current", "Replace"),
                 default_button="Replace")
@@ -1393,6 +1397,8 @@ class MainWindow(QMainWindow):
             if h.get("companion_path") and not dup.get("companion_path"):
                 sets.update(companion_path=h["companion_path"], companion_name=h["companion_name"])
             if choice == "Replace":
+                if steam_settings:
+                    sets.update(steam_opts=h["steam_opts"], steam_opti_id=h["steam_opti_id"])
                 sets["launch_args"] = h.get("launch_args") or ""
                 sets["env_vars"] = h.get("env_vars") or ""
             try:
@@ -1455,6 +1461,9 @@ class MainWindow(QMainWindow):
             con.execute("UPDATE games SET launcher_key=?, companion_name=?, companion_path=? WHERE id=?",
                         (h.get("launcher_key") or "", h.get("companion_name") or "",
                          h.get("companion_path") or "", new_id))
+            if gt == "steam":
+                con.execute("UPDATE games SET steam_opts=?, steam_opti_id=? WHERE id=?",
+                            (h.get("steam_opts") or "", h.get("steam_opti_id") or 0, new_id))
             if gt in ("proton", "gog"):
                 # Installed inside a prefix (kept when it moved to History):
                 # run it from that prefix again, not a new empty one.

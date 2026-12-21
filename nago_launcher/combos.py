@@ -1220,7 +1220,6 @@ class ProtonComboBox(QWidget):
 
         elif self._stacked:
             layout.setSpacing(12)
-            self.combo.setFixedHeight(42)
             layout.addWidget(self.combo)
             if self._extra_buttons:
                 _btn_row = QHBoxLayout()

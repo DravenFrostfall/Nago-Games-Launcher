@@ -239,7 +239,7 @@ class CoverPickerDialog(_NAGODialog):
         source_row.addWidget(source_lbl)
         source_row.setSpacing(6)
 
-        seg_frame = NAGOChoiceBar(("SGDB", "VNDB"), height=24)   # 32 tall, like the box beside it
+        seg_frame = NAGOChoiceBar(("SGDB", "VNDB"))
         seg_frame.setFixedWidth(170)
         self._btn_sgdb, self._btn_vndb = seg_frame.button(0), seg_frame.button(1)
         seg_frame.changed.connect(lambda k: self._set_source(
@@ -1065,7 +1065,7 @@ class ArtPickerDialog(_NAGODialog):
         self.game_combo.currentIndexChanged.connect(self._on_game_selected)
         self.search_input = self.game_combo.lineEdit()
         self.game_combo.search_requested.connect(lambda: self._do_search(self.search_input.text()))
-        seg = NAGOChoiceBar(("SGDB", "VNDB"), height=24)   # 32 tall, like the box beside it
+        seg = NAGOChoiceBar(("SGDB", "VNDB"))
         seg.setFixedWidth(170)
         self._src_bar = seg
         self._btn_sgdb, self._btn_vndb = seg.button(0), seg.button(1)

@@ -72,7 +72,6 @@ class _MatchPopup(_NAGOComboPopup):
         self._search.setObjectName("dlgInput")
         self._search.setPlaceholderText("Search Ludusavi's game list")
         self._search.setClearButtonEnabled(True)
-        self._search.setFixedHeight(34)
         self._search.installEventFilter(self)
         tl.addWidget(self._search)
         self._status = QLabel("", top)
@@ -204,7 +203,6 @@ class MatchBox(NAGOComboBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(34)
         self.setMinimumWidth(0)
         self.setMinimumContentsLength(0)
         self._base = ("", [], "", "")

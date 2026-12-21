@@ -44,6 +44,75 @@ def _tokens(text):
     return re.findall(r"""(?:[^\s"']+|"[^"]*"|'[^']*')+""", text)
 
 
+def proton_enabled(text):
+    values = [t.partition("=")[2].strip("'\"") for t in _tokens(text)
+              if t.startswith("PROTON_USE_OPTISCALER=")]
+    return bool(values and values[-1].strip().lower() not in ("", "0", "false", "no", "off"))
+
+
+def loader_name(setting):
+    """Preview Auto's first choice. The wrapper resolves collisions at launch."""
+    method = setting.partition("+")[0].removeprefix("asi:")
+    if method == "auto":
+        return "dinput8"
+    return method[:-4].lower() if re.fullmatch(r"[a-zA-Z0-9_]+\.dll", method) else ""
+
+
+def with_loader(raw, name):
+    """Keep explicit user modes, even a disabled DLL. Return the added name."""
+    groups = raw.split(";") if raw else []
+    for group in groups:
+        names = group.partition("=")[0].split(",")
+        if any(n.strip().lower().removesuffix(".dll") == name for n in names):
+            return raw, ""
+    for i, group in enumerate(groups):
+        if group.replace(" ", "").lower().endswith("=n,b"):
+            groups[i] = name + "," + group
+            break
+    else:
+        groups.append(name + "=n,b")
+    return ";".join(groups), name
+
+
+def without_loader(raw, name):
+    # Only undo the generated first entry, never another user-defined mode.
+    groups = raw.split(";")
+    for i, group in enumerate(groups):
+        if group == name + "=n,b":
+            groups.pop(i)
+            break
+        if group.startswith(name + ",") and group.replace(" ", "").lower().endswith("=n,b"):
+            groups[i] = group[len(name) + 1:]
+            break
+    return ";".join(groups)
+
+
+def _line_overrides(text, name, *, undo=False):
+    tokens = _tokens(text)
+    index = next((i for i in reversed(range(len(tokens)))
+                  if tokens[i].startswith("WINEDLLOVERRIDES=")), len(tokens))
+    raw = tokens[index].partition("=")[2] if index < len(tokens) else ""
+    quote = raw[:1] if raw.startswith(("'", '"')) else '"'
+    if raw.startswith(quote) and raw.endswith(quote):
+        raw = raw[1:-1]
+    if undo:
+        value, added = without_loader(raw, name), ""
+    else:
+        value, added = with_loader(raw, name)
+    if value != raw:
+        if index == len(tokens):
+            index = next((i for i, t in enumerate(tokens)
+                          if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", t)), index)
+            tokens.insert(index, "")
+        tokens[index:index+1] = [f"WINEDLLOVERRIDES={quote}{value}{quote}"] if value else []
+    return " ".join(tokens), added
+
+
+_WRAPPER = re.compile(
+    r"""(?:^|\s)(?:'[^']+'|"[^"]+"|\S+) -E (?:'[^']*/steam_opti.py'|"[^"]*/steam_opti.py"|\S*/steam_opti.py)"""
+    r" \d+ \d+(?: --nago-dll=([a-z0-9_]+))?(?=\s|$)")
+
+
 def _split_prefix(text):
     """Move stray game arguments, preserving flags belonging to wrappers."""
     prefix, args = [], []
@@ -65,8 +134,14 @@ def split_paste(env: str, args: str, *, in_env: bool):
         return None
     # A pasted NAGO launch line must not nest a second wrapper or keep an
     # old game ID when the current selection changes.
-    before = re.sub(r"""(?:^|\s)(?:'[^']+'|"[^"]+"|\S+) -E (?:'[^']*/steam_opti.py'|"[^"]*/steam_opti.py"|\S*/steam_opti.py) \d+ \d+(?=\s|$)""",
-                    " ", pieces[0])
+    before = pieces[0]
+    wrapper = _WRAPPER.search(before)
+    if wrapper:
+        # Everything after our wrapper up to the placeholder is generated
+        # from the Gamescope and MangoHud controls.
+        before = before[:wrapper.start()]
+        if wrapper[1]:
+            before, _ = _line_overrides(before, wrapper[1], undo=True)
     prefix, moved = _split_prefix(before)
     moved.extend(_tokens(re.sub(r"(?i)%command%", " ", pieces[1])))
     if in_env:
@@ -94,7 +169,7 @@ def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
     _user_mh_cfg = ""
     if _extra and "MANGOHUD_CONFIG=" in _extra.upper():
         _kept = []
-        for _tok in _extra.split():
+        for _tok in _tokens(_extra):
             if _tok.upper().startswith("MANGOHUD_CONFIG="):
                 _user_mh_cfg = _tok.split("=", 1)[1].strip("\"'")
             else:
@@ -203,15 +278,28 @@ def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
     # the same slip.
     if _extra:
         _extra = re.sub(r"(?i)\s*%command%\s*", " ", _extra).strip()
+    managed = opts.get("opti_nago") and str(game_id).isdigit() and str(appid).isdigit()
+    added = ""
+    if managed:
+        name = loader_name(opts["opti_nago"])
+        if name:
+            _extra, added = _line_overrides(_extra, name)
+    if _gs_on:
+        # A pasted Proton line has no NAGO wrapper to mark its suffix.
+        # Only peel the generated Gamescope flags when rebuilding them.
+        _extra = re.sub(r"(?:^|\s)gamescope(?: -[WHr] \d+)* -f(?: --hdr-enabled)? --(?: mangohud)?$",
+                        "", _extra)
     if _extra:
         env.append(_extra)
 
     parts = list(env)
-    if opts.get("opti_nago") and str(game_id).isdigit() and str(appid).isdigit():
+    if managed:
         # Stay outside Gamescope, MangoHud and the Steam Linux Runtime. The
         # wrapper receives the expanded command as argv and never re-parses it.
         script = Path(__file__).resolve().with_name("steam_opti.py")
         parts.append(shlex.join([sys.executable, "-E", str(script), str(game_id), str(appid)]))
+        if added:
+            parts.append("--nago-dll=" + added)
 
     if _gs_on:
         _gs = ["gamescope"]

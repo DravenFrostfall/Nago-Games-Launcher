@@ -475,6 +475,10 @@ def _apply_palette(app: "QApplication", cfg: dict):
     app.setPalette(pal)
 
 
+# Outer height in logical pixels, shared by single-line fields and choice bars.
+FIELD_HEIGHT = 34
+
+
 def _apply_stylesheet(app: "QApplication", cfg: dict):
     """Load QSS, substitute theme tokens then accent tokens, apply to app.
     Also updates the QPalette via _apply_palette."""
@@ -499,6 +503,7 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
              .replace("__ACCENT_DARK__",  _darken_hex(accent, 20))
              .replace("__ACCENT_BG__",    _hex_to_rgba(accent, 0.18))
              .replace("__ACCENT_BG2__",   _hex_to_rgba(accent, 0.3))
+             .replace("__FIELD_CONTENT__", f"{FIELD_HEIGHT - 2 * (1 + 4)}px")
              .replace("__CARD_RADIUS__",  f"{CARD_RADIUS}px"))
     _apply_palette(app, cfg)
     # Fixed-height buttons marked by _tight_btn: their height is set, so the

@@ -30,7 +30,7 @@ from .prefix import (
     prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix, slugify,
 )
 from .prefix_recovery import tool_prefix
-from .optiscaler import optiscaler_forget_game
+from .optiscaler import optiscaler_forget_game, reconcile_steam
 from .tools import SteamPlaytimeWorker
 from . import backup_engine as _engine
 from .backup_ui import run_job
@@ -553,7 +553,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
         if not fresh:
             NAGOMessageBox.warning(self, "Edit Game", "Could not read the library entry. Please retry.")
             return
-        for key in ("companion_name", "companion_path", "dx_seen", "dx_key", "dx_last", "cover_path", "hero_path",
+        for key in ("steam_opti_id", "steam_opts", "companion_name", "companion_path", "dx_seen", "dx_key", "dx_last", "cover_path", "hero_path",
                     "banner_zoom", "banner_pos", "banner_pos_x", "prefix_owned", "prefix_path"):
             game[key] = fresh[key]
         for k in ("backup_key", "ludusavi_title", "ludusavi_confirmed", "use_ludusavi",
@@ -591,6 +591,8 @@ class LibraryPage(QWidget, LibraryThumbnails):
                 _NAGOLog.session(f"[error] edit game {game['id']} failed: {exc}")
                 NAGOMessageBox.warning(self, "Edit Game", "Could not save game settings. Please retry.")
                 return
+            if game.get("game_type") == "steam" and "steam_opts" in d:
+                reconcile_steam(game.get("steam_opti_id") or game["id"])
             if "prefix_path" in d and d["prefix_path"] != game.get("prefix_path"):
                 self.prefixes_changed.emit()
             # Update the card in-place — no full rebuild, no flash.
@@ -656,13 +658,15 @@ class LibraryPage(QWidget, LibraryThumbnails):
             return True
         return False
 
-    def _drop_entry(self, game: dict) -> None:
+    def _drop_entry(self, game: dict, *, to_history=False) -> None:
         """Forget an entry: its NAGO data (_wipe_entry_data) and everything
         this page tracked for it, card included. On-disk leftovers are the
         caller's business."""
         gid = game["id"]
         _wipe_entry_data(game)
-        optiscaler_forget_game(gid)
+        steam = game.get("game_type") == "steam"
+        if not (steam and to_history):
+            optiscaler_forget_game((game.get("steam_opti_id") or gid) if steam else gid)
         self.lifecycle.forget(gid)
         self._all_games = [g for g in self._all_games if g["id"] != gid]
         self._game_cats.pop(gid, None)
@@ -824,7 +828,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
             NAGOMessageBox.critical(self, "Move to History",
                                     f"Couldn't save {name} to History, so nothing was changed.\n\n{e}")
             return
-        self._drop_entry(dict(game, icon_path=""))
+        self._drop_entry(dict(game, icon_path=""), to_history=True)
         self.status_message.emit(f"Moved {name} to History — backing up saves…")
         self.history_changed.emit()
         _NAGOLog.session(f"[history] moved {name} (id {gid}) → history row {hid}")

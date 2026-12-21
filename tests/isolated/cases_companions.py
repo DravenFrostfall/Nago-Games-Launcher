@@ -77,14 +77,16 @@ class CompanionTests(DialogCase):
             field.showPopup()
             with patch.object(companion.QFileDialog, "getExistingDirectory", return_value=str(self.source)), \
                  patch.object(companion.QFileDialog, "getOpenFileName", return_value=(str(self.entry), "")):
-                field._on_item_selected(0)
+                field._on_item_selected(field.findData("import"))
             self.assertEqual(field.name.text(), "Red Dead Manager")
             field.name.setText("Mod Manager")
 
-        with patch.object(companion.NAGOMessageBox, "exec"), patch.object(
-                companion.NAGOMessageBox, "result_label", side_effect=["Import", "Reuse"]):
+        with patch.object(companion.NAGOMessageBox, "exec") as prompt, patch.object(
+                companion.NAGOMessageBox, "result_label", return_value="Reuse"):
             first = self.edit(choose)
+            prompt.assert_not_called()
             second = self.edit(choose)
+            prompt.assert_called_once()
         self.assertEqual(first["companion_name"], "Mod Manager")
         self.assertEqual(first["companion_path"], second["companion_path"])
         self.assertEqual(len(list(companions.storage().iterdir())), 1)
@@ -95,7 +97,7 @@ class CompanionTests(DialogCase):
                 field.showPopup()
                 with patch.object(companion.QFileDialog, "getExistingDirectory", return_value=str(managed.parent)), \
                      patch.object(companion.QFileDialog, "getOpenFileName", return_value=(str(managed), "")):
-                    field._on_item_selected(0)
+                    field._on_item_selected(field.findData("import"))
                 self.assertIsNone(field.folder)
             self.edit(select_copy)
         self.edit(lambda d: d.companion.remove.click())
@@ -106,7 +108,7 @@ class CompanionTests(DialogCase):
             field = dialog.companion
             field.showPopup()
             with patch.object(companion.QFileDialog, "getOpenFileName", return_value=(str(self.entry), "")):
-                field._on_item_selected(1)
+                field._on_item_selected(field.findData("link"))
             self.assertIsNone(field.folder)
         self.edit(link)
         self.entry.rename(self.source / "offline.sh")
@@ -124,6 +126,9 @@ class CompanionTests(DialogCase):
         def pick(dialog):
             field = dialog.companion
             field.showPopup()
+            self.assertEqual([field.itemData(i) for i in range(2)], ["link", "import"])
+            self.assertIn("mod managers", field._popup._rows[0].toolTip())
+            self.assertIn("hardlinks", field._popup._rows[1].toolTip())
             self.assertEqual(field.itemText(3), "Original")
             QTest.mouseClick(field._popup._rows[3], Qt.MouseButton.LeftButton)
             self.assertEqual(field.name.text(), "Original")
@@ -131,7 +136,7 @@ class CompanionTests(DialogCase):
             field.name.setText("Custom")
             field.showPopup()
             with patch.object(companion.QFileDialog, "getOpenFileName", return_value=("", "")):
-                field._on_item_selected(1)
+                field._on_item_selected(field.findData("link"))
             self.assertEqual(field.path, path)
             self.assertEqual(field.name.text(), "Custom")
 

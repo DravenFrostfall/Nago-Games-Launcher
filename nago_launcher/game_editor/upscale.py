@@ -51,7 +51,6 @@ class UpscaleDialog(_NAGODialog):
         for key, text in MODELS.items():
             self.model.addItem(text, key)
         self.model.setAccessibleName("Upscaling model")
-        self.model.setMinimumHeight(36)
         layout.addWidget(QLabel("Upscaling model"))
         layout.addWidget(self.model)
         layout.addSpacing(5)
@@ -66,7 +65,6 @@ class UpscaleDialog(_NAGODialog):
             field.setObjectName("dlgInput")
             field.setAlignment(Qt.AlignmentFlag.AlignCenter)
             field.setValidator(QIntValidator(0, 9999, field))
-            field.setMinimumHeight(36)
             field.setToolTip(tips.upscale_crop(side))
             field.setAccessibleName(side.title())
             label = QLabel(side.title())

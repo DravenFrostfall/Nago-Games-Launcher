@@ -129,7 +129,7 @@ def _runtime_family(game_type: str) -> str:
 # created for that one entry, and every delete re-checks its target first.
 
 _HISTORY_COLS = ("launcher_key", "auto_backup", "name", "game_type", "exe_path", "install_dir", "store_key",
-                 "companion_name", "companion_path",
+                 "companion_name", "companion_path", "steam_opts", "steam_opti_id",
                  "umu_store", "gog_id", "store_url", "launch_args", "env_vars",
                  "playtime_minutes", "last_session_minutes", "last_played",
                  "rating", "categories", "backup_key", "ludusavi_title",
@@ -885,6 +885,8 @@ def _history_shell(game: dict) -> dict:
     return {
         "name": (game.get("name") or "").strip(),
         "game_type": gt,
+        "steam_opts": (game.get("steam_opts") or "") if gt == "steam" else "",
+        "steam_opti_id": (game.get("steam_opti_id") or game.get("id") or 0) if gt == "steam" else 0,
         "exe_path": (game.get("exe_path") or "").strip(),
         "install_dir": (game.get("install_dir") or "").strip(),
         "launcher_key": game.get("launcher_key") or "",
@@ -1195,6 +1197,8 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
         _runtime_family(sh["game_type"]) == _runtime_family(h.get("game_type") or "")
     playtime.restore_minutes(con, new_id, h)
     sets = {}
+    if game_type == h.get("game_type") == "steam" and exe_path == h.get("exe_path") and h.get("steam_opti_id"):
+        sets.update(steam_opts=h["steam_opts"], steam_opti_id=h["steam_opti_id"])
     if h.get("companion_path") and not d.get("companion_path"):
         sets.update(companion_path=h["companion_path"], companion_name=h["companion_name"])
     if same:

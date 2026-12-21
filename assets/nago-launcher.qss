@@ -118,7 +118,7 @@ QLineEdit#search {
     background: __T_SURFACE2__;
     border: 1px solid __T_BORDER2__;
     border-radius: 8px;
-    padding: 7px 14px;
+    padding: 4px 14px;
     color: __T_TEXT__;
     font-size: 14px;
     selection-background-color: __ACCENT__;
@@ -617,6 +617,16 @@ QLabel#dlgReadOnly {
     padding: 6px 12px;
     color: __T_TEXT2__;
     font-size: 14px;
+}
+
+/* Qt sizes the content box. Include 4px padding and a 1px border per side.
+   The companion's inline name editor sits inside a full-height combo. */
+QLineEdit#search, QLineEdit#dlgInput, QLineEdit#dlgInputMono,
+QComboBox#dlgCombo, QLabel#dlgReadOnly {
+    min-height: __FIELD_CONTENT__;
+    max-height: __FIELD_CONTENT__;
+    padding-top: 4px;
+    padding-bottom: 4px;
 }
 
 /* ── Hint labels ── */

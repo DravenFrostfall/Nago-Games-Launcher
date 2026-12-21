@@ -33,7 +33,7 @@ from .. import game_settings
 from ..combos import NAGOComboBox, OptiPanesCombo
 from ..widgets import _tight_btn, NAGOChoiceBar
 from ..game_settings import FpsLimiter
-from .. import tooltips as tips
+from .. import steam_options, tooltips as tips
 
 
 class GameGraphics:
@@ -713,7 +713,7 @@ class GameGraphics:
         msg = ""
         route, why = optiscaler_route(self._opti_setting_from_ui(), system_wine=wine)
         if steam and on:
-            if not proton and "PROTON_USE_OPTISCALER=" in self._st_env_input.text():
+            if not proton and steam_options.proton_enabled(self._st_env_input.text()):
                 msg = "Remove PROTON_USE_OPTISCALER from Launch → Environment variables to use NAGO mode."
             elif proton:
                 msg = "Requires a compatible Proton build selected in Steam."
@@ -762,8 +762,14 @@ class GameGraphics:
                        "OptiPatcher. It's skipped until then.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
+
+    def _opti_game_id(self):
+        if self.game.get("game_type") == "steam" and self.game.get("steam_opti_id"):
+            return self.game["steam_opti_id"]
+        return self.game.get("id")
+
     def _on_opti_ini_edit(self) -> None:
-        gid = (self.game or {}).get("id")
+        gid = self._opti_game_id()
         if not gid:
             return
         ini = optiscaler_game_ini(gid)
@@ -777,7 +783,7 @@ class GameGraphics:
             NAGOMessageBox.warning(self, "OptiScaler", f"Couldn't open {ini}:\n{e}")
 
     def _on_opti_ini_reset(self) -> None:
-        gid = (self.game or {}).get("id")
+        gid = self._opti_game_id()
         if not gid:
             return
         if NAGOMessageBox.question(

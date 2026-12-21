@@ -7,12 +7,21 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
-**Steam OptiScaler** — Shared Display controls, Steam settings in steam_opts.
-Legacy opti_dll stays Proton. opti_nago uses steam_opti.py in the copied Steam
-launch line. Keep the Steam handoff unchanged. The wrapper validates App ID,
-manifest and Proton target and shares the deployment journal with the GUI.
-See cases_steam_opti.py. Still verify real Steam Proton, pressure-vessel file
-visibility, Insert, plugin loading, INI save and cleanup on exit and Steam Stop.
+**Field height** — Use theme.FIELD_HEIGHT (34 logical px) for single-line
+fields, searches, dropdowns and choice bars. The app stylesheet accounts
+for padding and borders. Keep multiline editors and navigation independent.
+See cases_dialog.py for the rendered height check.
+
+**Steam OptiScaler** — Legacy opti_dll stays Proton. For opti_nago, re-copy
+the full generated line to Steam. WINEDLLOVERRIDES previews the loader and
+--nago-dll marks only NAGO's addition so the wrapper can adjust ASI Auto or
+skip deployment. History keeps steam_opts and steam_opti_id for the same
+App ID so old Steam lines and per-game INIs still work. Keep the Steam handoff
+unchanged. Deployment journals exact links before creation and retains offline
+records. The cleanup watcher waits for a quiet prefix or persistent helpers.
+See logs/steam-optiscaler-<appid>.log and cases_steam_opti.py. Still verify
+real Steam Proton, pressure-vessel visibility, Insert, plugin loading, INI save,
+handoff, normal exit and Steam Stop.
 
 **Steam Edit Game** — Keep the title and App ID in one read-only field,
 including uninstalled games. Use Open → Game Folder from the card. Keep
@@ -20,8 +29,9 @@ including uninstalled games. Use Open → Game Folder from the card. Keep
 Open → Store Page uses the App ID. Leave room for the companion dropdown
 and optional graphics API footer. See cases_dialog.py.
 
-**Companion apps** — Edit Game → Game has one editable dropdown for Import,
-Link and reuse. The companions table keeps managed paths and original names
+**Companion apps** — Edit Game → Game lists Link first for mod managers.
+Import warns about hardlinks in its tooltip. Save imports directly. Ask only for a folder name conflict.
+The companions table keeps managed paths and original names
 independent of games. Seed once from games and History. Never guess an entry
 script. Renaming or clearing edits only that game’s shortcut. Keep
 NAGO_HOME/companions independent and permanent (AGENTS.md).

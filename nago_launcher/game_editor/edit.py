@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QFont, QFontMetrics, QIcon
+from PyQt6.QtGui import QFont, QIcon
 from PyQt6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
@@ -17,7 +17,7 @@ from .. import editor_data
 from ..game_settings import FpsLimiter
 from ..db import db_get_categories, db_get_game_categories
 from ..gog import SYSTEM_WINE_SENTINEL
-from ..theme import _t
+from ..theme import FIELD_HEIGHT, _t
 from ..widgets_base import NAGOCheckBox, fit_whole_lines
 from ..prefix import game_bin_folders
 from ..tools import _per_game_shader_cache_on
@@ -249,7 +249,6 @@ class EditGameLayout:
         h.setSpacing(12)
         h.addWidget(cb, 1)
         combo.setFixedWidth(self._V2_COMBO_W)
-        combo.setFixedHeight(34)
         h.addWidget(combo, 0, Qt.AlignmentFlag.AlignVCenter)
         return w
 
@@ -259,7 +258,7 @@ class EditGameLayout:
         34 clipped the bottom of "Swaps FSR 3.1 for FSR 4". Left free, it is
         exactly as tall as a _v2_row (that row is also as tall as its switch)."""
         w = QWidget()
-        w.setMinimumHeight(34)      # same rhythm as a _v2_row now switches are one line
+        w.setMinimumHeight(FIELD_HEIGHT)      # same rhythm as a _v2_row now switches are one line
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
@@ -383,7 +382,7 @@ class EditGameLayout:
         self.name_input.setFont(_nf)
         self.name_input.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         self.name_input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.name_input.setFixedHeight(QFontMetrics(_nf).lineSpacing() + 6)
+        self.name_input.setFixedHeight(FIELD_HEIGHT)
         self._apply_name_align()
         self._banner.info_v.addWidget(self.name_input)
 
@@ -600,7 +599,6 @@ class EditGameLayout:
                 _gsh.setContentsMargins(0, 0, 0, 0)
                 _gsh.setSpacing(8)
                 for _e, _sep in ((self._st_gs_w, "×"), (self._st_gs_h, "@"), (self._st_gs_r, None)):
-                    _e.setFixedHeight(32)
                     _e.setMinimumWidth(56)
                     _e.setAlignment(Qt.AlignmentFlag.AlignCenter)
                     _gsh.addWidget(_e, 1)
@@ -666,7 +664,6 @@ class EditGameLayout:
                                              self._fps_limiter), 1, _top)
                 # Same height as the selector, so captions and bottoms line up.
                 self._fps_limit_combo.setFixedWidth(self._V2_COMBO_W)
-                self._fps_limit_combo.setFixedHeight(self._fps_limiter.sizeHint().height())
                 _fh.addWidget(self._v2_field("Limit", self._fps_limit_combo), 0, _top)
                 v.addWidget(_fps_row)
             if is_pg or is_steam:
@@ -685,7 +682,6 @@ class EditGameLayout:
                 _omid = Qt.AlignmentFlag.AlignVCenter
                 _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
                 self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
-                self._opti_dll_combo.setFixedHeight(self._opti_mode.sizeHint().height())
                 _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
                 v.addWidget(_orow)
                 # Reserve two lines so warnings never displace the switches below.

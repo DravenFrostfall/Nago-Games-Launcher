@@ -67,6 +67,39 @@ class DialogCase(DesktopCase):
 
 
 class DialogTests(DialogCase):
+    def test_single_line_field_heights(self):
+        from PyQt6.QtWidgets import QComboBox, QLineEdit, QWidget
+        from nago_launcher import icons, theme
+        from nago_launcher.widgets import NAGOChoiceBar
+
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(theme.restyle_app, self.app, self.app.styleSheet())
+        icons._load_inter_font()
+        theme._apply_stylesheet(self.app, self.config)
+        search = QLineEdit()
+        search.setObjectName("search")
+        search.ensurePolished()
+        self.assertEqual(search.sizeHint().height(), theme.FIELD_HEIGHT)
+
+        def check(d):
+            d._target_screen = lambda: None
+            d._lock_height()
+            d.show()
+            for page in d._v2_pages:
+                d._v2_go(page)
+                self.app.processEvents()
+                self.assertEqual(d.name_input.height(), theme.FIELD_HEIGHT)
+                for field in d.findChildren(QWidget):
+                    if not field.isVisible():
+                        continue
+                    if isinstance(field, NAGOChoiceBar):
+                        field = field.bar
+                    elif not (isinstance(field, (QComboBox, QLineEdit)) and field.objectName()):
+                        continue  # Ignore the borderless editor inside the companion selector.
+                    self.assertEqual(field.height(), theme.FIELD_HEIGHT, (page, field))
+                    self.assertGreaterEqual(field.height(), field.fontMetrics().height())
+        self.edit(check)
+
     def test_empty_save_locations_follow_backup_availability(self):
         def check(d):
             empty = "No save files found yet."

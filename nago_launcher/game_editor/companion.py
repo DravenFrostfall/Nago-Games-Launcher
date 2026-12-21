@@ -93,8 +93,8 @@ class CompanionField(NAGOComboBox):
 
     def _populate(self):
         self.clear()
-        self.addItem(ph_icon("folder-plus"), "Import application folder…", "import")
         self.addItem(ph_icon("folder-open"), "Link existing application…", "link")
+        self.addItem(ph_icon("folder-plus"), "Import application folder…", "import")
         with closing(db_con()) as con:
             apps = con.execute("SELECT path, name FROM companions ORDER BY name COLLATE NOCASE, path").fetchall()
         for path, name in apps:
@@ -116,8 +116,16 @@ class CompanionField(NAGOComboBox):
             return
         super().showPopup()
         for i, label in enumerate(self._popup._rows):
-            if label is not None and i > 2:
-                label.setToolTip(html.escape(self.itemData(i)))
+            if label is None:
+                continue
+            action = self.itemData(i)
+            if action == "link":
+                label.setToolTip("Run the app in its current folder. Recommended for mod managers.")
+            elif action == "import":
+                label.setToolTip("Copy the folder into NAGO. If this puts mods on a different filesystem "
+                                 "from the game, the manager may have to copy files instead of using hardlinks.")
+            elif action:
+                label.setToolTip(html.escape(action))
 
     def wheelEvent(self, event):
         event.ignore()
@@ -195,28 +203,24 @@ class CompanionField(NAGOComboBox):
         companions.command(entry)
         source, relative = companions.import_paths(self.folder, entry)
         target = companions.storage() / source.name
-        existing = target / relative
-        choices = ["Cancel"]
-        message = f"Copy the entire folder into NAGO?<br><br>{html.escape(str(source))}"
         if target.exists():
+            existing = target / relative
+            choices = ["Cancel", "Copy separately"]
             message = f"NAGO already has a folder named <b>{html.escape(target.name)}</b>."
-            choices.append("Copy separately")
             if existing.is_file() and companions.managed(existing):
                 choices.append("Reuse")
                 message += f"<br><br>Reuse {html.escape(str(existing))} or keep a separate copy?"
             else:
                 message += "<br><br>Import into a separate folder?"
-        else:
-            choices.append("Import")
-        box = NAGOMessageBox("question", "Import Companion", message, self,
-                             buttons=tuple(choices), default_button=choices[-1])
-        box.exec()
-        choice = box.result_label()
-        if choice == "Reuse":
-            companions.command(existing)
-            return str(existing)
-        if choice not in ("Import", "Copy separately"):
-            return
+            box = NAGOMessageBox("question", "Import Companion", message, self,
+                                 buttons=tuple(choices), default_button=choices[-1])
+            box.exec()
+            choice = box.result_label()
+            if choice == "Reuse":
+                companions.command(existing)
+                return str(existing)
+            if choice != "Copy separately":
+                return
         progress = _CopyDialog(self)
         worker = _Import(source, entry)
         worker.completed.connect(progress.finish)

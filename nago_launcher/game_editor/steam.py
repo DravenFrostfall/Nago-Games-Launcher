@@ -368,7 +368,7 @@ class SteamControls:
 
     def _rebuild_steam_opts(self, *_):
         line = steam_options.build_line(self._steam_opts_state(), lambda: mangohud_fps_cycle()[0],
-                                        game_id=self.game.get("id"), appid=self.game.get("exe_path"))
+                                        game_id=self._opti_game_id(), appid=self.game.get("exe_path"))
         self._st_output.setPlainText(line)
 
     def _on_steam_opts_copy(self):
