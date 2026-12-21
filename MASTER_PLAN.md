@@ -39,6 +39,7 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 19 Dec 2026 | Launcher import: Add Game imports games from store launchers installed as Utilities (GOG Galaxy, Ubisoft Connect, Rockstar, EA app, Battle.net) by reading the prefix registry. Imported games borrow the launcher's prefix. The import sources became one dropdown. Added eight tests. Fixed a restyle segfault from garbage collection. All tests passed at both scales. Real launcher prefixes are not yet tested. |
 | 19 Dec 2026 | Launcher reliability. Added shared Windows process identification, handoff and exit tracking, targeted Force Terminate, pre-launch snapshots and an early comet reuse check. Real store client tests remain open. Launcher persistence deferred. |
 | 21 Dec 2026 | [Thumbnail loading and scrolling](docs/performance-grid.md#step-4--thumbnail-loading-and-scrolling). Prefetch nearby rows in the background. Check fast jumps with detailed art before considering the pooled renderer. |
+| 21 Dec 2026 | Manual companion shortcuts. Import a portable folder or link a native app, share it across games and preserve its shortcut through History. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 
@@ -104,6 +105,7 @@ LibraryPage
 
 ### Phase 5 — New features
 
+- [x] Launch a native companion manually from a game card. Keep its files independent of the game.
 - [ ] Add [companion utilities](TODO.md). Support utilities that finish before a game starts and utilities that run alongside it and close on exit.
 - [ ] Expand features incrementally once the affected components have reliable tests. Keep advanced options discoverable and the basic launch flow straightforward.
 

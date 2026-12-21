@@ -29,6 +29,10 @@ All rules live in this file. `CLAUDE.md` only points here.
   identify the running version.
 - Develop on `develop` and push there. Merge into `main` only when the owner
   explicitly asks. Users download the stable version from `main`.
+- Games own only shortcuts to companion apps. Never automatically delete,
+  move, overwrite or prune apps in NAGO_HOME/companions. Unlinking, removal,
+  prefix cleanup and History deletion must leave those files intact. Only
+  the user removes them manually. Preserve shortcuts through History.
 - Keep artwork sharp. Prepare covers for their exact display area at the
   window's pixel ratio. Avoid a second resize when painting cached images.
 - No tiny text. The owner has asked for this many times. Nothing anywhere

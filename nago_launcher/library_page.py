@@ -553,7 +553,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
         if not fresh:
             NAGOMessageBox.warning(self, "Edit Game", "Could not read the library entry. Please retry.")
             return
-        for key in ("dx_seen", "dx_key", "dx_last", "cover_path", "hero_path",
+        for key in ("companion_name", "companion_path", "dx_seen", "dx_key", "dx_last", "cover_path", "hero_path",
                     "banner_zoom", "banner_pos", "banner_pos_x", "prefix_owned", "prefix_path"):
             game[key] = fresh[key]
         for k in ("backup_key", "ludusavi_title", "ludusavi_confirmed", "use_ludusavi",

@@ -464,6 +464,7 @@ class EditGameLayout:
         pg, v = section_page()
         self._install_dir_input.setCursorPosition(0)
         if is_steam:
+            v.setSpacing(10)  # Keep the companion row above the Steam command.
             self.steam_hint.setVisible(False)
             _ro_bg, _ro_fg = _t("#26262b", "#e6e6ea"), _t("#a1a1aa", "#52525b")
             self._install_dir_input.setStyleSheet(
@@ -490,6 +491,10 @@ class EditGameLayout:
         v.addWidget(section_divider())
         self.store_url_input.setPlaceholderText("Shown in the card's right-click menu")
         v.addWidget(self._v2_field("Store page", self.store_url_input))
+        if not is_tool:
+            from .companion import CompanionField
+            self.companion = CompanionField(self)
+            v.addWidget(self._v2_field("Companion app", self.companion, self.companion.mode))
         # Graphics API hint, pinned to the card's bottom-left corner the way
         # "Game supports:" is on the Display tab. Stretch and label share one
         # container so the page's row spacing isn't added above the label.

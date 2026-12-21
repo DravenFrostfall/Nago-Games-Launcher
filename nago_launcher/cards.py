@@ -1486,6 +1486,12 @@ class GameCard(QFrame):
 
         launch_act, launch_row = _make_menu_row(menu, "play-circle",   "Launch",        disabled=_running)
         menu.addAction(launch_act)
+        companion_act = companion_folder_act = None
+        companion = self.game.get("companion_path") if not self.game.get("is_tool") else None
+        if companion:
+            label = self.game.get("companion_name") or "Companion app"
+            companion_act, _ = _make_menu_row(menu, "wrench", label)
+            menu.addAction(companion_act)
         force_term_act = None
         if _running:
             action_text = "Cancel launch" if launching else "Force Terminate"
@@ -1504,8 +1510,6 @@ class GameCard(QFrame):
         if not self.game.get("is_tool"):
             cat_act, cat_row = _make_menu_row(menu, "tag", "Assign Categories")
             menu.addAction(cat_act)
-        log_act,    log_row    = _make_menu_row(menu, "scroll",         "Show Log")
-        menu.addAction(log_act)
         # Hide + Remove are appended at the END of the menu, after the Open /
         # Prefix submenus — destructive actions last.
         _is_hidden = bool(self.game.get("hidden", 0))
@@ -1560,7 +1564,7 @@ class GameCard(QFrame):
             except PrefixLookupError:
                 _pfx = None
 
-        # ── "Open" submenu — game folder / saves backup / store page ─────
+        # ── "Open" submenu — folders, store page and game log ─────
         # Styled child QMenu; title row via _make_submenu_row (native
         # addMenu() items are collapsed to 0px by _menu_stylesheet).
         def _mk_sub() -> QMenu:
@@ -1586,25 +1590,29 @@ class GameCard(QFrame):
             _store_url = (f"https://store.steampowered.com/app/{_appid}/"
                           if _appid.isdigit() else "")
         open_store_act = None
-        _has_open_group = bool(_bk_folder) or bool(_game_folder) or bool(_store_url)
-        if _has_open_group or _gt in ("proton", "gog"):
-            menu.addSeparator()
-        if _has_open_group:
-            open_sub = _mk_sub()
-            if _game_folder:
-                open_folder_act, _ = _make_menu_row(
-                    open_sub, "folder-open",
-                    f"{UTIL_NOUN} Folder" if self.game.get("is_tool") else "Game Folder",
-                    hover_sync=False)
-                open_sub.addAction(open_folder_act)
-            if _bk_folder:
-                open_bk_act, _ = _make_menu_row(open_sub, "floppy-disk", "Saves Backup", hover_sync=False)
-                open_sub.addAction(open_bk_act)
-            if _store_url:
-                open_store_act, _ = _make_menu_row(open_sub, "globe", "Store Page", hover_sync=False)
-                open_sub.addAction(open_store_act)
-            open_title_act, _ = _make_submenu_row(menu, "folder-open", "Open", open_sub)
-            menu.addAction(open_title_act)
+        # The log stays accessible even when there are no folders or store URL.
+        menu.addSeparator()
+        open_sub = _mk_sub()
+        if _game_folder:
+            open_folder_act, _ = _make_menu_row(
+                open_sub, "folder-open",
+                f"{UTIL_NOUN} Folder" if self.game.get("is_tool") else "Game Folder",
+                hover_sync=False)
+            open_sub.addAction(open_folder_act)
+        if companion:
+            companion_folder_act, _ = _make_menu_row(
+                open_sub, "folder-open", "Companion Folder", hover_sync=False)
+            open_sub.addAction(companion_folder_act)
+        if _bk_folder:
+            open_bk_act, _ = _make_menu_row(open_sub, "floppy-disk", "Saves Backup", hover_sync=False)
+            open_sub.addAction(open_bk_act)
+        if _store_url:
+            open_store_act, _ = _make_menu_row(open_sub, "globe", "Store Page", hover_sync=False)
+            open_sub.addAction(open_store_act)
+        log_act, _ = _make_menu_row(open_sub, "scroll", "Game Log", hover_sync=False)
+        open_sub.addAction(log_act)
+        open_title_act, _ = _make_submenu_row(menu, "folder-open", "Open", open_sub)
+        menu.addAction(open_title_act)
 
         # Prefix-tools sub-group: Run File in Prefix is shown for any
         # proton/gog game regardless of whether the prefix exists yet —
@@ -1696,6 +1704,20 @@ class GameCard(QFrame):
 
         if action == launch_act and not _running:
             self.launch_requested.emit(self.game)
+        elif companion and action in (companion_act, companion_folder_act):
+            import html
+            from . import companions
+            from .widgets_base import NAGOMessageBox
+            try:
+                if action == companion_act:
+                    companions.launch(companion)
+                else:
+                    folder = companions.app_folder(companion)
+                    if not folder.is_dir():
+                        raise OSError(f"Companion folder unavailable.\n{folder}")
+                    subprocess.Popen(["xdg-open", str(folder)])
+            except (OSError, RuntimeError, ValueError) as exc:
+                NAGOMessageBox.warning(self, "Companion App", html.escape(str(exc)))
         elif force_term_act and action == force_term_act and launching == self.is_launching:
             self.force_terminate_requested.emit(self.game)
         elif kill_pfx_act and action == kill_pfx_act:

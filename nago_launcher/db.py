@@ -138,6 +138,8 @@ def init_db():
         ("fps_overlay",      "INTEGER"),
         ("rating",           "REAL DEFAULT 0"),
         ("store_url",        "TEXT DEFAULT ''"),
+        ("companion_path",   "TEXT DEFAULT ''"),
+        ("companion_name",   "TEXT DEFAULT ''"),
         ("is_tool",          "INTEGER DEFAULT 0"),
         ("use_comet",        "INTEGER DEFAULT 0"),
         # steam_opts: JSON blob of the Steam Launch Options generator's control
@@ -407,7 +409,8 @@ def init_db():
         )
     """)
     _hcols = {r[1] for r in con.execute("PRAGMA table_info(history)")}
-    for _c, _d in (("launcher_key", "TEXT DEFAULT ''"), ("auto_backup", "INTEGER DEFAULT 0"),
+    for _c, _d in (("companion_name", "TEXT DEFAULT ''"), ("companion_path", "TEXT DEFAULT ''"),
+                   ("launcher_key", "TEXT DEFAULT ''"), ("auto_backup", "INTEGER DEFAULT 0"),
                    ("icon_path", "TEXT DEFAULT ''"), ("rating", "REAL DEFAULT 0"),
                    ("categories", "TEXT DEFAULT ''"), ("backup_key", "TEXT DEFAULT ''"),
                    ("ludusavi_title", "TEXT DEFAULT ''"),
@@ -597,6 +600,7 @@ _GAME_DEFAULTS = {
     "hdr_monitor": "", "gog_id": "", "launcher_key": "", "fsr4_upgrade": "", "optiscaler_dll": "",
     "fsr4_indicator": 0, "mangohud_enabled": 0, "fps_limit": 0, "proton_fps": 0,
     "dxvk_hud_auto": None, "fps_limiter": 1, "fps_overlay": 0, "rating": 0,
+    "companion_name": "", "companion_path": "",
     "store_url": "", "install_dir": "", "is_tool": 0, "tool_dpi": 0,
     "use_comet": 0, "steam_opts": "", "use_nwjs": 0,
 }

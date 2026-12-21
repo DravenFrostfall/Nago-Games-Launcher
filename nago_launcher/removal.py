@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 from pathlib import Path
@@ -128,6 +129,7 @@ def _runtime_family(game_type: str) -> str:
 # created for that one entry, and every delete re-checks its target first.
 
 _HISTORY_COLS = ("launcher_key", "auto_backup", "name", "game_type", "exe_path", "install_dir", "store_key",
+                 "companion_name", "companion_path",
                  "umu_store", "gog_id", "store_url", "launch_args", "env_vars",
                  "playtime_minutes", "last_session_minutes", "last_played",
                  "rating", "categories", "backup_key", "ludusavi_title",
@@ -178,6 +180,33 @@ def _protected_dirs() -> set:
     return out
 
 
+def _managed_overlap(target):
+    managed = _real(NAGO_HOME / "companions")
+    return _is_within(target, managed) or _is_within(managed, target)
+
+
+def _contains_shortcut(target, path):
+    # Protect both a symlink shortcut and the startup file it points to.
+    return _is_within(_real(path), target) or _is_within(_real(Path(path).parent), target)
+
+
+def _companion_conflict(path, game=None):
+    target = _real(path)
+    if _managed_overlap(target):
+        return True
+    # The current row may already be gone during the background wipe.
+    linked = (game or {}).get("companion_path")
+    if linked and _contains_shortcut(target, linked):
+        return True
+    try:
+        with closing(db_con()) as con:
+            return any(_contains_shortcut(target, row[0]) for row in con.execute(
+                "SELECT companion_path FROM games WHERE companion_path != '' "
+                "UNION ALL SELECT companion_path FROM history WHERE companion_path != ''"))
+    except sqlite3.Error:
+        return True
+
+
 def _unsafe_delete_target(rp: str, *, prefix_trash=False) -> str:
     """'' when the real path rp may be deleted as far as general safety goes,
     otherwise why not. Callers add their own ownership checks on top."""
@@ -190,6 +219,8 @@ def _unsafe_delete_target(rp: str, *, prefix_trash=False) -> str:
             return "it's a drive (mount point)"
     except OSError:
         return "can't be checked"
+    if _managed_overlap(rp):
+        return "protected companion application"
     if _is_within(rp, _real(NAGO_HOME / "recovery")):
         return "inside NAGO recovery storage"
     for prot in _protected_dirs():
@@ -221,10 +252,10 @@ def _db_rows(exclude_id=None, *, include_history=True, prefix_only=False) -> lis
     try:
         with closing(db_con()) as con:
             if prefix_only:
-                columns = "name, game_type, exe_path, install_dir, prefix_path, prefix_owned"
+                columns = "name, game_type, exe_path, install_dir, prefix_path, prefix_owned, companion_path"
                 cur = con.execute(f"SELECT id, {columns}, NULL AS move_source FROM games WHERE id IS NOT ? "
                                   f"UNION ALL SELECT 'history-' || id, {columns}, NULL FROM history "
-                                  "UNION ALL SELECT 'move-' || game_id, '', '', '', '', target, 0, source "
+                                  "UNION ALL SELECT 'move-' || game_id, '', '', '', '', target, 0, '', source "
                                   "FROM prefix_moves", (exclude_id,))
                 fields = [d[0] for d in cur.description]
                 return [dict(zip(fields, r)) for r in cur]
@@ -269,7 +300,7 @@ def _prefix_refusal(path, exclude_id=None, sharers: "dict | None" = None, *, row
     if not has_wine_layout(p, require_local=True):
         return "The folder doesn't look like a Wine prefix."
     if rows is None:
-        rows = _db_rows(exclude_id, prefix_only=True)
+        rows = _db_rows(prefix_only=True)
     if rows is None:
         return "The library couldn't be read to check who else uses it."
 
@@ -280,6 +311,11 @@ def _prefix_refusal(path, exclude_id=None, sharers: "dict | None" = None, *, row
     normalized = _norm_prefix_path(rp)
     index = index or PrefixIndex()
     for row in rows:
+        # Even the entry being removed cannot authorize deleting its companion.
+        if row.get("companion_path") and _contains_shortcut(rp, row["companion_path"]):
+            return f"This prefix contains a companion app for {who(row)}."
+        if row["id"] == exclude_id:
+            continue
         if row.get("move_source"):
             for path in (row["move_source"], row["prefix_path"]):
                 real = _real(path)
@@ -351,12 +387,13 @@ def prefix_delete_plan(game: dict) -> dict:
     except Exception as e:
         out["why"] = f"The prefix couldn't be found ({e})."
         return out
-    rows = _db_rows(game.get("id"), prefix_only=True)
+    rows = _db_rows(prefix_only=True)
     if rows is None:
         out["why"] = "The library couldn't be read to check who else uses it."
         return out
     if game.get("prefix_owned") not in (1, "1"):
-        out["owner"] = _prefix_owner(rows, pfx, index)
+        others = (row for row in rows if row["id"] != game.get("id"))
+        out["owner"] = _prefix_owner(others, pfx, index)
         if out["owner"] is None:
             out["why"] = "The prefix owner couldn't be verified. Please try again."
             return out
@@ -519,6 +556,8 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
     if not os.path.isdir(p):
         return None, "Game folder doesn't exist"
     rp = _real(p)
+    if _companion_conflict(rp, game):
+        return None, "This folder contains a companion app or its shortcuts could not be checked."
     why = _unsafe_delete_target(rp)
     if why:
         return None, f"Refused: {why}"
@@ -596,6 +635,8 @@ def _can_trash(path) -> bool:
 
 def _move_to_trash(path) -> bool:
     """Trash `path`; True on success. Never falls back to deleting."""
+    if _companion_conflict(path):
+        return False
     p = str(path)
     gio = shutil.which("gio")
     if gio:
@@ -649,7 +690,7 @@ def _rmtree_checked(path, also_ok=None) -> bool:
     if not os.path.lexists(rp):
         return True
     why = _unsafe_delete_target(rp)
-    if why or (also_ok is not None and not also_ok(rp)):
+    if why or _companion_conflict(rp) or (also_ok is not None and not also_ok(rp)):
         _NAGOLog.session(f"[wipe] refused {rp}: {why or 'failed ownership check'}")
         return False
     def _unlock(func, p, exc):
@@ -795,7 +836,7 @@ def _wipe_paths(paths, game=None, identities=None, *, permanent=False, no_trash=
     from .prefix import prefix_in_use_reason
 
     def remove_one(p, expected):
-        if not expected or _identity(p) != expected:
+        if not expected or _identity(p) != expected or _companion_conflict(p, game):
             return False
         rows = _db_rows()
         if rows is None or any(r["id"] == game.get("id") for r in rows):
@@ -851,6 +892,8 @@ def _history_shell(game: dict) -> dict:
         "store_key": _archive_store_key(gt, game.get("exe_path") or "", game.get("gog_id") or ""),
         "umu_store": (game.get("umu_store") or "").strip(),
         "gog_id": (game.get("gog_id") or "").strip(),
+        "companion_name": game.get("companion_name") or "",
+        "companion_path": game.get("companion_path") or "",
         "store_url": (game.get("store_url") or "").strip(),
         "launch_args": game.get("launch_args") or "",
         "env_vars": game.get("env_vars") or "",
@@ -1013,6 +1056,8 @@ def history_add(game: dict, *, remove=False) -> int:
         for prior in old:
             oid, opt, olp, oic, orat, ocats = (prior[k] for k in (
                 "id", "playtime_minutes", "last_played", "icon_path", "rating", "categories"))
+            if not sh["companion_path"] and prior.get("companion_path"):
+                sh.update(companion_path=prior["companion_path"], companion_name=prior["companion_name"])
             if not sh["rating"] and orat:
                 sh["rating"] = float(orat)
             for pr in _history_cat_pairs({"categories": ocats}):
@@ -1150,6 +1195,8 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
         _runtime_family(sh["game_type"]) == _runtime_family(h.get("game_type") or "")
     playtime.restore_minutes(con, new_id, h)
     sets = {}
+    if h.get("companion_path") and not d.get("companion_path"):
+        sets.update(companion_path=h["companion_path"], companion_name=h["companion_name"])
     if same:
         for field in ("launch_args", "env_vars"):
             if not (d.get(field) or "").strip() and h.get(field):

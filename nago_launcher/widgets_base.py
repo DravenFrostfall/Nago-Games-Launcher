@@ -642,7 +642,7 @@ class NAGOSmoothScroller(QObject):
 
     Event filter on the scroll area's viewport. Intercepts wheel events
     that carry only angleDelta (physical mouse wheels) and glides the
-    vertical scrollbar to the target with a short OutSine animation
+    vertical scrollbar to the target with a short OutQuad animation
     (_DURATION_MS).
 
     Deliberately NOT smoothed:
@@ -657,16 +657,15 @@ class NAGOSmoothScroller(QObject):
     smoothness, never scroll speed. A float accumulator keeps hi-res
     wheels (angleDelta < 120 per event) from losing sub-step remainders.
 
-    Consecutive ticks retarget the running animation from the current
-    position (endValue-based accumulation), so fast flicks merge into
-    one longer glide instead of queueing.
+    Accumulate ticks in the same direction. On reversal, discard untraveled
+    distance and start from the visible position.
 
     `on_glide_changed(bool)` fires True when a glide starts and False
     when it finishes or is cancelled — the grid uses it to suppress
     card hover churn while content sweeps under the cursor.
     """
 
-    _DURATION_MS = 130   # glide settle time; 150→110→85→95→130, tuned on hardware (08-11 via NAGO_GLIDE_MS)
+    _DURATION_MS = 110
 
     def __init__(self, scroll_area, blocked=None, on_glide_changed=None):
         super().__init__(scroll_area)
@@ -675,11 +674,7 @@ class NAGOSmoothScroller(QObject):
         self._on_glide = on_glide_changed or (lambda on: None)
         self._acc = 0.0          # sub-step remainder for hi-res wheels
         self._gliding = False
-        # Settings → Advanced → Behavior → "Smooth scrolling". Checked at
-        # every wheel event so the Save-Settings apply path can flip it
-        # without rebuilding anything. When False, wheels take Qt's native
-        # instant path.
-        self.enabled = True
+        self._enabled = True
         # NAGO_GLIDE_MS overrides the glide time (30–600 ms) for tuning the
         # feel on real hardware. Unset or invalid → _DURATION_MS.
         dur = self._DURATION_MS
@@ -696,9 +691,20 @@ class NAGOSmoothScroller(QObject):
         bar = scroll_area.verticalScrollBar()
         self._anim = QPropertyAnimation(bar, b"value", self)
         self._anim.setDuration(dur)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutSine)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutQuad)
         self._anim.finished.connect(self._on_finished)
+        bar.sliderPressed.connect(self.cancel)
         scroll_area.viewport().installEventFilter(self)
+
+    @property
+    def enabled(self):
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value):
+        self._enabled = value
+        if not value:
+            self.cancel()
 
     def eventFilter(self, obj, ev):
         if ev.type() != QEvent.Type.Wheel:
@@ -706,26 +712,34 @@ class NAGOSmoothScroller(QObject):
         if not self.enabled:
             return False          # feature off — native instant scroll
         if not ev.pixelDelta().isNull():
+            self.cancel()
             return False          # touchpad — native pixel-smooth path
         dy = ev.angleDelta().y()
         if dy == 0:
             return False          # horizontal wheel — not ours
-        if self._blocked():
-            self.cancel()
-            return False          # drag active — native instant scroll
         bar = self._sa.verticalScrollBar()
+        if self._blocked() or bar.isSliderDown():
+            self.cancel()
+            return False
         step = QApplication.wheelScrollLines() * max(1, bar.singleStep())
-        self._acc += -dy * step / 120.0
+        delta = -dy * step / 120.0
+        current = bar.value()
+        remaining = self._anim.endValue() - current if self._gliding else 0
+        if remaining * delta < 0:
+            remaining = 0
+            self._acc = 0.0
+        self._acc += delta
         move = int(self._acc)
         self._acc -= move
-        base = (self._anim.endValue()
-                if self._anim.state() == QPropertyAnimation.State.Running
-                else bar.value())
-        target = max(bar.minimum(), min(bar.maximum(), base + move))
-        if target == bar.value():
+        target = max(bar.minimum(), min(bar.maximum(), current + remaining + move))
+        if target == current:
+            self._anim.stop()
+            self._on_finished()
             return True
+        if self._gliding and target == current + remaining:
+            return True  # A fractional tick or a clamped target needs no restart.
         self._anim.stop()
-        self._anim.setStartValue(bar.value())
+        self._anim.setStartValue(current)
         self._anim.setEndValue(target)
         if not self._gliding:
             self._gliding = True

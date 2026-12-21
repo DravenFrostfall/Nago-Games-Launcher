@@ -7,6 +7,13 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
+**Companion apps** — Edit Game → Game imports an explicit app folder or
+links a native entry in place. Only companion_name/path travel with games
+and History. Keep NAGO_HOME/companions independent and permanent (AGENTS.md).
+The card launches the app detached below Launch. No playtime or game hooks.
+See cases_companions.py. Still check a real multi-file manager on Fedora,
+including any config stored outside the imported folder.
+
 **Profile recovery** — recovery.py keeps ten verified local copies under
 NAGO_HOME/recovery. Run only on removal, move to History, explicit prefix
 deletion, full settings replacement, OptiScaler INI reset and actual DB
@@ -56,6 +63,8 @@ between ID matches. PrefixStats and exit backups use the session path.
 Next, test on real Wine and umu with disposable data. Install, cancel and
 save, reopen a renamed tool, restore a shared game from History and check
 an offline drive. Verify counts and sizes with Steam and external prefixes.
+
+Card menu → Open → Game Log stays available even without a folder or store URL.
 
 General → System tray → Show icons in tray menu defaults on. Saving updates
 recent games, Show NAGO and Quit together. Text-only entries omit the icon
@@ -125,6 +134,8 @@ Disabling upscaling preserves both settings.
   Test moving between monitors with different scale factors. Check fast
   jumps and reversals with detailed covers at 200%. Drag still assumes every
   card exists. The pooled renderer stays in benchmarks.
+  Smooth Scroll reverses from the visible position. Pixel input and scrollbar
+  grabs cancel wheel glides. Test the 110 ms OutQuad default on hardware.
 
 ## Preserve these behaviors
 

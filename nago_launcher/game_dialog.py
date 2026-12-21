@@ -379,6 +379,12 @@ class GameDialog(
         self.result_data = saving.collect(self, entry)
         if not saving.confirm_prefix(self, entry.exe_value):
             return
+        if hasattr(self, "companion"):
+            if not self.companion.collect(self.result_data):
+                return
+        elif self.game:
+            for field in ("companion_name", "companion_path"):
+                self.result_data[field] = self.game.get(field) or ""
         self._v2_commit_banner()
         self._commit_cover()
         self.accept()

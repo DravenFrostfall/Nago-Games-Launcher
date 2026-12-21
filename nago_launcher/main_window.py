@@ -1390,6 +1390,8 @@ class MainWindow(QMainWindow):
             if (h.get("last_played") or "") > (dup.get("last_played") or ""):
                 sets["last_session_minutes"] = int(h.get("last_session_minutes") or 0)
                 sets["last_played"] = h.get("last_played") or ""
+            if h.get("companion_path") and not dup.get("companion_path"):
+                sets.update(companion_path=h["companion_path"], companion_name=h["companion_name"])
             if choice == "Replace":
                 sets["launch_args"] = h.get("launch_args") or ""
                 sets["env_vars"] = h.get("env_vars") or ""
@@ -1450,7 +1452,9 @@ class MainWindow(QMainWindow):
                   h.get("store_url") or "", int(h.get("playtime_minutes") or 0),
                   int(h.get("last_session_minutes") or 0), h.get("last_played") or ""))
             new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
-            con.execute("UPDATE games SET launcher_key=? WHERE id=?", (h.get("launcher_key") or "", new_id))
+            con.execute("UPDATE games SET launcher_key=?, companion_name=?, companion_path=? WHERE id=?",
+                        (h.get("launcher_key") or "", h.get("companion_name") or "",
+                         h.get("companion_path") or "", new_id))
             if gt in ("proton", "gog"):
                 # Installed inside a prefix (kept when it moved to History):
                 # run it from that prefix again, not a new empty one.
