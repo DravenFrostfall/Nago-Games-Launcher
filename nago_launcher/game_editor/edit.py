@@ -494,7 +494,7 @@ class EditGameLayout:
         if not is_tool:
             from .companion import CompanionField
             self.companion = CompanionField(self)
-            v.addWidget(self._v2_field("Companion app", self.companion, self.companion.mode))
+            v.addWidget(self._v2_field("Companion app", self.companion))
         # Graphics API hint, pinned to the card's bottom-left corner the way
         # "Game supports:" is on the Display tab. Stretch and label share one
         # container so the page's row spacing isn't added above the label.

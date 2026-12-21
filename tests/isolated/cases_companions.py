@@ -3,7 +3,8 @@ from pathlib import Path
 import time
 from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import QPoint
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QLabel, QMenu, QWidgetAction
 
 from cases_dialog import DialogCase
@@ -73,10 +74,12 @@ class CompanionTests(DialogCase):
     def test_save_reuse_clear_and_offline_edit(self):
         def choose(dialog):
             field = dialog.companion
-            field.mode.setCurrent(0)
-            field.folder = self.source
+            field.showPopup()
+            with patch.object(companion.QFileDialog, "getExistingDirectory", return_value=str(self.source)), \
+                 patch.object(companion.QFileDialog, "getOpenFileName", return_value=(str(self.entry), "")):
+                field._on_item_selected(0)
+            self.assertEqual(field.name.text(), "Red Dead Manager")
             field.name.setText("Mod Manager")
-            field.path.setText(str(self.entry))
 
         with patch.object(companion.NAGOMessageBox, "exec"), patch.object(
                 companion.NAGOMessageBox, "result_label", side_effect=["Import", "Reuse"]):
@@ -89,22 +92,77 @@ class CompanionTests(DialogCase):
         with patch.object(companions, "import_app", side_effect=AssertionError):
             def select_copy(dialog):
                 field = dialog.companion
-                field.mode.setCurrent(0)
+                field.showPopup()
                 with patch.object(companion.QFileDialog, "getExistingDirectory", return_value=str(managed.parent)), \
                      patch.object(companion.QFileDialog, "getOpenFileName", return_value=(str(managed), "")):
-                    field._browse()
-                self.assertEqual(field.mode.current(), 1)
+                    field._on_item_selected(0)
+                self.assertIsNone(field.folder)
             self.edit(select_copy)
-        self.edit(lambda d: d.companion.path.clear())
+        self.edit(lambda d: d.companion.remove.click())
         self.assertEqual(self.row()["companion_path"], "")
         self.assertTrue(managed.exists())
 
         def link(dialog):
-            dialog.companion.mode.setCurrent(1)
-            dialog.companion.path.setText(str(self.entry))
+            field = dialog.companion
+            field.showPopup()
+            with patch.object(companion.QFileDialog, "getOpenFileName", return_value=(str(self.entry), "")):
+                field._on_item_selected(1)
+            self.assertIsNone(field.folder)
         self.edit(link)
         self.entry.rename(self.source / "offline.sh")
         self.assertEqual(self.edit(lambda d: None)["companion_path"], str(self.entry))
+
+    def test_catalog_outlives_game_and_keeps_per_game_names(self):
+        path = companions.import_app(self.source, self.entry)
+        self.edit(lambda d: d.companion._select(path, "Original"))
+        removal.remove_row(self.row())
+        self.con.execute("INSERT INTO games(name,game_type,exe_path) VALUES ('Other','proton',?)",
+                         (str(self.exe),))
+        self.con.commit()
+        self.game_id = 2
+
+        def pick(dialog):
+            field = dialog.companion
+            field.showPopup()
+            self.assertEqual(field.itemText(3), "Original")
+            QTest.mouseClick(field._popup._rows[3], Qt.MouseButton.LeftButton)
+            self.assertEqual(field.name.text(), "Original")
+            self.assertIn(path, field.toolTip())
+            field.name.setText("Custom")
+            field.showPopup()
+            with patch.object(companion.QFileDialog, "getOpenFileName", return_value=("", "")):
+                field._on_item_selected(1)
+            self.assertEqual(field.path, path)
+            self.assertEqual(field.name.text(), "Custom")
+
+        with patch.object(companions, "import_app", side_effect=AssertionError):
+            result = self.edit(pick)
+        self.assertEqual(result["companion_name"], "Custom")
+        self.assertEqual(result["companion_path"], path)
+        self.assertEqual(self.con.execute("SELECT name FROM companions").fetchall(), [("Original",)])
+        self.edit(lambda d: d.companion.remove.click())
+        self.assertTrue(Path(path).exists())
+        Path(path).rename(Path(path).with_name("offline.sh"))
+
+        def check_missing(dialog):
+            field = dialog.companion
+            field.showPopup()
+            self.assertEqual(field.count(), 2)
+            field.hidePopup()
+
+        self.edit(check_missing)
+
+    def test_catalog_migration_from_history_excludes_external_links(self):
+        path = companions.import_app(self.source, self.entry)
+        self.con.execute("UPDATE games SET companion_name='Manager', companion_path=?", (path,))
+        self.con.commit()
+        removal.history_add(self.row(), remove=True)
+        self.con.execute("INSERT INTO games(name,game_type,exe_path,companion_path) VALUES ('Other','proton',?,?)",
+                         (str(self.exe), str(self.entry)))
+        self.con.execute("DROP TABLE companions")
+        self.con.commit()
+        db.init_db()
+        self.assertEqual(self.con.execute("SELECT path FROM companions").fetchall(), [(path,)])
 
     def test_history_and_permanent_removal_preserve_application(self):
         path = companions.import_app(self.source, self.entry)

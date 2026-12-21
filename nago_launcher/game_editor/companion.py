@@ -1,13 +1,18 @@
 """One optional, independent Linux application shortcut per game."""
+from contextlib import closing
 import html
+import sqlite3
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QToolButton
 
 from .. import companions
 from ..threads import _NAGOThread
-from ..widgets import NAGOChoiceBar
+from ..combos import NAGOComboBox
+from ..db import db_con
+from ..icons import ph_icon
 from ..widgets_base import NAGOMessageBox
 
 
@@ -41,63 +46,107 @@ class _CopyDialog(QDialog):
         self.accept()
 
 
-class CompanionField(QWidget):
+class CompanionField(NAGOComboBox):
+    """The displayed name is editable. Only a deliberate selection changes the path."""
     def __init__(self, editor):
         super().__init__()
-        game = editor.game
-        self.original = game.get("companion_path") or ""
-        self.folder = None
-        self.mode = NAGOChoiceBar(("Import", "Link"), current=int(bool(self.original)), height=24)
-        self.mode.setFixedWidth(200)
-        self.mode.button(0).setToolTip("Copy a whole app folder into NAGO when you save.")
-        self.mode.button(1).setToolTip("Run the original app where it is. No files are copied.")
-        self.mode.changed.connect(self._mode_changed)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        self.name = QLineEdit(game.get("companion_name") or "")
-        self.name.setPlaceholderText("App name")
+        self.original = editor.game.get("companion_path") or ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName("Companion app")
+        # A separate editor avoids QComboBox completion changing the executable
+        # while someone is typing a per-game shortcut name.
+        self.name = QLineEdit(self)
         self.name.setMaxLength(48)
-        self.name.setToolTip("Name shown below Launch in the right-click menu.")
-        self.path = QLineEdit(self.original)
-        self.path.setClearButtonEnabled(True)
-        self.path.setCursorPosition(0)
-        self.path.setPlaceholderText("Script or Linux executable")
-        self.path.setToolTip("Launch independently of the game. Clear this field to remove only the shortcut.")
-        self.path.textEdited.connect(self._typed)
-        self.path.editingFinished.connect(lambda: self._mode_changed(self.mode.current(), reset=False))
-        for field in (self.name, self.path):
-            field.setObjectName("dlgInput")
-        row.addWidget(self.name, 1)
-        row.addWidget(self.path, 2)
-        browse = QPushButton("Browse…")
-        browse.setObjectName("secondary")
-        browse.setAutoDefault(False)
-        browse.clicked.connect(self._browse)
-        row.addWidget(browse)
+        self.name.setAccessibleName("Companion shortcut name")
+        self.name.setStyleSheet("background: transparent; border: none; padding: 0;")
+        self.remove = QToolButton(self)
+        self.remove.setIcon(ph_icon("x", 14))
+        self.remove.setAutoRaise(True)
+        self.remove.setAccessibleName("Remove companion shortcut")
+        self.remove.setToolTip("Remove shortcut only. Keep the application files.")
+        self.remove.clicked.connect(lambda: self._select(""))
+        self._select(self.original, editor.game.get("companion_name"))
 
-    def _mode_changed(self, mode, reset=True):
-        if reset:
-            self.folder = None
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.name.setGeometry(12, 2, max(0, self.width() - 76), self.height() - 4)
+        self.remove.setGeometry(self.width() - 60, (self.height() - 24) // 2, 24, 24)
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        option.currentText = ""
+        option.currentIcon = QIcon()
+
+    def _select(self, path, name="", folder=None):
+        self.path, self.folder = path, folder
+        self.name.setText((name or self._suggest(Path(path))) if path else "")
+        self.name.setCursorPosition(0)
+        self.name.setPlaceholderText("Shortcut name" if path else "Select companion app…")
+        self.name.setReadOnly(not path)
+        self.name.setFocusPolicy(Qt.FocusPolicy.StrongFocus if path else Qt.FocusPolicy.NoFocus)
+        self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not path)
+        self.remove.setVisible(bool(path))
+        tip = html.escape(path) + "<br>Edit the shortcut name here." if path else ""
+        self.setToolTip(tip)
+        self.name.setToolTip(tip)
+        self.setCurrentIndex(self.findData(path) if path else -1)
+
+    def _populate(self):
+        self.clear()
+        self.addItem(ph_icon("folder-plus"), "Import application folder…", "import")
+        self.addItem(ph_icon("folder-open"), "Link existing application…", "link")
+        with closing(db_con()) as con:
+            apps = con.execute("SELECT path, name FROM companions ORDER BY name COLLATE NOCASE, path").fetchall()
+        for path, name in apps:
+            try:
+                if not companions.managed(path) or not Path(path).is_file():
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            if self.count() == 2:
+                self.insertSeparator(2)
+            self.addItem(name or self._suggest(Path(path)), path)
+        self.setCurrentIndex(self.findData(self.path) if self.path else -1)
+
+    def showPopup(self):
         try:
-            if not mode and self.path.text() and companions.managed(Path(self.path.text()).expanduser()):
-                self.mode.setCurrent(1)
-        except (OSError, RuntimeError):
-            pass  # Report inaccessible paths when saving.
+            self._populate()
+        except sqlite3.Error as exc:
+            NAGOMessageBox.warning(self, "Companion App", html.escape(str(exc)))
+            return
+        super().showPopup()
+        for i, label in enumerate(self._popup._rows):
+            if label is not None and i > 2:
+                label.setToolTip(html.escape(self.itemData(i)))
 
-    def _typed(self, text):
-        self.folder = None
+    def wheelEvent(self, event):
+        event.ignore()
 
-    def _browse(self):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Down, Qt.Key.Key_Up,
+                            Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_F4):
+            self.showPopup()
+        else:
+            event.ignore()
+
+    def _on_item_selected(self, row):
+        choice = self.itemData(row)
+        if choice in ("import", "link"):
+            self.hidePopup()
+            self._browse(choice == "import")
+        elif choice and choice != self.path:
+            self._select(choice, self.itemText(row))
+
+    def _browse(self, importing):
         try:
-            self._pick()
+            self._pick(importing)
         except (ValueError, RuntimeError, OSError) as exc:
             NAGOMessageBox.warning(self, "Companion App", html.escape(str(exc)))
 
-    def _pick(self):
-        start = Path(self.path.text()).expanduser().parent if self.path.text() else Path.home()
+    def _pick(self, importing):
+        start = Path(self.path).parent if self.path else Path.home()
         folder = None
-        if self.mode.current() == 0:
+        if importing:
             chosen = QFileDialog.getExistingDirectory(self, "Choose the companion app folder", str(start))
             if not chosen:
                 return
@@ -108,12 +157,12 @@ class CompanionField(QWidget):
             return
         if companions.managed(path):
             folder = None
-            self.mode.setCurrent(1)
-        self.folder = folder
-        self.path.setText(path)
-        self.path.setCursorPosition(0)
-        if not self.name.text().strip():
-            self.name.setText(self._suggest(Path(path)))
+        if folder:
+            companions.import_paths(folder, path)
+        else:
+            companions.command(path)
+        if path != self.path or folder != self.folder:
+            self._select(path, folder=folder)
 
     @staticmethod
     def _suggest(path):
@@ -121,18 +170,17 @@ class CompanionField(QWidget):
         return stem.replace("_", " ")[:48] or "Companion app"
 
     def collect(self, data):
-        raw = self.path.text().strip()
+        raw = self.path
         if not raw:
             data.update(companion_path="", companion_name="")
             return True
         try:
             entry = Path(raw).expanduser()
-            if self.mode.current() == 0 and not companions.managed(entry):
+            if self.folder:
                 path = self._import(entry)
                 if not path:
                     return False
-                self.path.setText(path)
-                self.mode.setCurrent(1)
+                self._select(path, self.name.text().strip() or self._suggest(entry))
             else:
                 path = str(entry)
                 if path != self.original:
@@ -145,11 +193,7 @@ class CompanionField(QWidget):
 
     def _import(self, entry):
         companions.command(entry)
-        folder = self.folder or QFileDialog.getExistingDirectory(
-            self, "Choose the entire app folder to copy", str(entry.parent))
-        if not folder:
-            return
-        source, relative = companions.import_paths(folder, entry)
+        source, relative = companions.import_paths(self.folder, entry)
         target = companions.storage() / source.name
         existing = target / relative
         choices = ["Cancel"]

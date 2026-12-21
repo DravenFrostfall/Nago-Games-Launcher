@@ -421,6 +421,13 @@ def init_db():
                    ("prefix_owned", "INTEGER DEFAULT 0")):
         if _c not in _hcols:
             con.execute(f"ALTER TABLE history ADD COLUMN {_c} {_d}")
+    # Seed once from pre-dropdown shortcuts, including games already in History.
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companions'").fetchone():
+        con.execute("CREATE TABLE companions(path TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        for path, name in con.execute(
+                "SELECT companion_path, companion_name FROM games WHERE companion_path != '' "
+                "UNION ALL SELECT companion_path, companion_name FROM history WHERE companion_path != ''"):
+            _remember_companion(con, path, name)
     from .playtime import init_archive
     init_archive(con)
     # Preserve pre-History data without reactivating automatic archive matching.
@@ -622,6 +629,13 @@ def db_insert_game(con, data: dict, prefix_override: str) -> int:
     return cur.lastrowid
 
 
+def _remember_companion(con, path, name):
+    from .companions import storage
+    # Keep the first name as the default. Rename shortcuts per game only.
+    if path and Path(path).is_relative_to(storage()):
+        con.execute("INSERT OR IGNORE INTO companions(path, name) VALUES (?, ?)", (path, name or ""))
+
+
 def db_update_game(con, game_id: int, data: dict):
     """Update shared settings in the caller's edit transaction."""
     assignments = ", ".join(f"{key}=?" for key in _GAME_FIELDS)
@@ -629,6 +643,7 @@ def db_update_game(con, game_id: int, data: dict):
                       (*_game_values(data), game_id))
     if cur.rowcount != 1:
         raise sqlite3.DatabaseError("Entry no longer exists")
+    _remember_companion(con, data.get("companion_path"), data.get("companion_name"))
 
 
 # ── Steam playtime helpers ─────────────────────────────────────────────────────

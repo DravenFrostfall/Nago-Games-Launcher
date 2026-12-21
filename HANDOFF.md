@@ -7,9 +7,11 @@ Keep unresolved checks from both tools until verified.
 
 ## Current state
 
-**Companion apps** — Edit Game → Game imports an explicit app folder or
-links a native entry in place. Only companion_name/path travel with games
-and History. Keep NAGO_HOME/companions independent and permanent (AGENTS.md).
+**Companion apps** — Edit Game → Game has one editable dropdown for Import,
+Link and reuse. The companions table keeps managed paths and original names
+independent of games. Seed once from games and History. Never guess an entry
+script. Renaming or clearing edits only that game’s shortcut. Keep
+NAGO_HOME/companions independent and permanent (AGENTS.md).
 The card launches the app detached below Launch. No playtime or game hooks.
 See cases_companions.py. Still check a real multi-file manager on Fedora,
 including any config stored outside the imported folder.

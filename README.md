@@ -180,21 +180,28 @@ Edit the `Exec=` and `Icon=` lines in the `.desktop` file to point to your insta
 
 ## Companion apps
 
-In **Edit Game → Game**, choose a companion name and browse for a native Linux
-tool such as a mod manager or server launcher.
+In **Edit Game → Game**, open **Companion app** to choose a native Linux tool
+such as a mod manager or server launcher. Select an imported app from the list
+to reuse it immediately, or choose one of the two actions at the top.
 
-- **Import** copies the entire folder you select into
+- **Import application folder…** copies the entire folder you select into
   `~/.local/share/nago-launcher/companions/`. Pick the folder containing the
   app's modules and data, then select its startup file (for example, `run.sh`).
   The copy is independent. Changes to the original won't sync. Settings outside
   the folder and system dependencies stay where they are.
-- **Link** runs the original file in place. Use this for apps with absolute
+- **Link existing application…** runs the original file in place. Use this for apps with absolute
   symlinks or links outside their folder. Several games can share one copy.
   Selecting a file already in `companions/` links it automatically.
 
+Click the selected name to edit it for this game. Hover to see the startup
+path. Click **×** and save to remove only this game's shortcut. Imported apps
+remain in the dropdown even after removing their last game. If an older import
+has no remaining shortcut in the Library or History, use **Link existing
+application…** to select its startup file in `companions/` once.
+
 After saving, right-click the game and choose the app below **Launch**.
 NAGO starts it independently without tracking playtime. **Open → Companion
-Folder** opens its files. Clearing the startup path removes the shortcut.
+Folder** opens its files.
 History preserves the shortcut. Removing a game or prefix leaves imported apps
 alone. Back up `companions/` separately before deleting NAGO's data directory.
 
