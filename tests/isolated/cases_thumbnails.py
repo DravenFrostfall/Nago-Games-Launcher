@@ -2,6 +2,7 @@
 import threading
 import time
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage
 from PyQt6.QtTest import QTest
 
@@ -59,6 +60,128 @@ class ThumbnailTests(DesktopCase):
         self.drain()
         self.assertTrue(page._cards[28]._has_cover)
         self.assertEqual(page._thumb_wanted, {28: self.paths[27]})
+
+    def test_jump_skips_obsolete_batch_and_return_retries(self):
+        page = self.page
+        entered, resume = threading.Event(), threading.Event()
+        original = art_workers._thumb_cache_path
+        calls = []
+
+        def block_first(path, *args):
+            calls.append(path)
+            entered.set()
+            resume.wait(3)
+            return original(path, *args)
+
+        self.replace(art_workers, "_thumb_cache_path", side_effect=block_first)
+        page.reload()
+        page._pump_thumbnails()
+        bar = page.scroll.verticalScrollBar()
+        try:
+            self.assertTrue(entered.wait(2))
+            bar.setValue(bar.maximum())
+            self.assertTrue(page._tw.isInterruptionRequested())
+            bar.setValue(0)
+        finally:
+            resume.set()
+        self.drain()
+        self.assertEqual(calls[:2], [self.paths[0]] * 2)
+        self.assertFalse(page._thumb_failed)
+        self.assertTrue(page._cards[1]._has_cover)
+
+    def test_reversal_prefetches_nearest_row_above_first(self):
+        page = self.page
+        page.reload()
+        bar = page.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        bar.setValue(bar.maximum() // 2)
+        first, stop, cols = page._thumb_window
+        expected = page._games[first:stop] + page._games[first-cols:first]
+        self.assertEqual(list(page._thumb_wanted)[:len(expected)], [g["id"] for g in expected])
+
+    def test_first_hover_uses_latest_card_state_and_reuses_controls(self):
+        page = self.page
+        page.reload()
+        card = page._cards[60]
+        card.update_accent("#abcdef")
+        card.update_game_data({"rating": 3, "playtime_minutes": 120})
+        card.update_show_rating(False)
+        card.set_running(False, launching=True)
+        self.assertFalse(hasattr(card, "_hover_overlay"))
+        card._apply_hover()
+        overlay = card._hover_overlay
+        self.assertTrue(overlay._is_running)
+        self.assertEqual(overlay._accent_color, "#abcdef")
+        self.assertEqual(overlay.geometry(), card.rect())
+        self.assertEqual(card._star_row.value(), 3)
+        self.assertFalse(card._name_raised)
+        card.set_running(False)
+        card.update_show_rating(True)
+        card._apply_hover()
+        self.assertIs(card._hover_overlay, overlay)
+        self.assertFalse(overlay._is_running)
+        self.assertTrue(card._name_raised)
+
+    def test_prefix_badge_pauses_while_hidden_and_resumes_only_if_running(self):
+        page = self.page
+        page.reload()
+        card = page._cards[1]
+        page.hide()
+        card.set_prefix_running(True)
+        timer = card._prefix_pill._timer
+        self.assertFalse(timer.isActive())
+        page.show()
+        self.assertTrue(timer.isActive())
+        QTest.qWait(30)
+        page.showMinimized()
+        QTest.qWait(20)
+        self.assertFalse(timer.isActive())
+        page.showNormal()
+        QTest.qWait(20)
+        self.assertTrue(timer.isActive())
+        card.hide()
+        self.assertFalse(timer.isActive())
+        self.assertTrue(card.is_prefix_running)
+        card.set_prefix_running(False)
+        card.show()
+        self.assertFalse(timer.isActive())
+
+    def test_card_hover_drag_and_launch_target_after_scroll(self):
+        page = self.page
+        page.reload()
+        self.drain()
+        grid = page.container
+        grid._set_gliding(True)
+        bar = page.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        bar.setValue(0)
+        self.drain()
+        a, b = grid._ordered[:2]
+        start, end = a.geometry().center(), b.geometry().center()
+        QTest.mouseMove(grid, end)
+        QTest.mouseMove(grid, start)
+        self.assertFalse(a._hovered)
+        grid._set_gliding(False)
+        QTest.qWait(350)
+        self.assertTrue(a._hovered)
+        self.assertTrue(a._hover_overlay.isVisible())
+        left = Qt.MouseButton.LeftButton
+        QTest.mousePress(grid, left, pos=start)
+        QTest.mouseMove(grid, end)
+        self.assertIs(grid._drag_src_card, a)
+        QTest.mouseRelease(grid, left, pos=end)
+        self.drain()
+        self.assertEqual(grid._ordered[:2], [b, a])
+        self.assertIsNone(grid._ghost)
+        self.assertIsNone(grid._drag_src_card)
+        selected = []
+        b.launch_requested.disconnect()
+        b.launch_requested.connect(lambda game: selected.append(game["id"]))
+        QTest.mouseDClick(b, left)
+        QTest.mouseMove(grid, grid.rect().topLeft())
+        self.assertEqual(selected, [2])
+        self.assertEqual(self.connect().execute(
+            "SELECT id FROM games ORDER BY sort_pos LIMIT 2").fetchall()[0][0], 2)
 
     def test_warm_hits_run_off_ui_thread_and_broken_cache_is_repaired(self):
         page = self.page

@@ -1,6 +1,6 @@
 # NAGO master plan
 
-**Phase 4 Step 4 implemented. Check thumbnail loading on real displays and keep the pooled renderer experimental. Phase 1 real hardware verification remains open.**
+**Phase 4 Step 6 implemented. Verify scrolling on real displays and keep the pooled renderer experimental. Phase 1 real hardware verification remains open.**
 
 Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop integration, visual identity and existing features. Improve reliability first, then make the code easier to change and measure performance before optimizing it.
 
@@ -41,6 +41,8 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 21 Dec 2026 | [Thumbnail loading and scrolling](docs/performance-grid.md#step-4--thumbnail-loading-and-scrolling). Prefetch nearby rows in the background. Check fast jumps with detailed art before considering the pooled renderer. |
 | 21 Dec 2026 | Manual companion shortcuts. Import a portable folder or link a native app, share it across games and preserve its shortcut through History. |
 | 21 Dec 2026 | Steam OptiScaler source selector and per-game deployment wrapper. Simulated Steam launches tested. Hardware verification pending. |
+| 21 Dec 2026 | [Continuous scrolling and fast jumps](docs/performance-grid.md#step-5--continuous-scrolling-and-fast-jumps). At 200% scale the production grid's offscreen 95th percentile input turn fell from 29.15 to 7.96 ms. Keep the pool experimental. |
+| 21 Dec 2026 | [Idle CPU and memory](docs/performance-phase4.md#step-6--idle-cpu-and-memory). Deferring hover controls saved 31.65 MiB with 1,000 plain games. Hidden prefix indicators stop animating. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 
@@ -102,12 +104,12 @@ LibraryPage
 - [x] Prototype a virtualized card grid only if measurements justify it. Compare 1,000 individual widgets with a reusable pool for visible rows and a buffer. The original estimate of 20–40 visible cards depends on the viewport.
 - [x] Measure filtering, resizing, theme changes and scrolling in the prototype.
 - [x] Move cached thumbnail decoding off the UI thread, bound retained artwork and narrow shadow painting to affected rows.
-- [ ] Before rollout, address cached-cover scroll stalls and verify hover effects, animations, drag-and-drop ordering and selection.
+- [x] Measure continuous scrolling and jumps, reduce production grid repainting and test hover, drag ordering and launch targeting offscreen.
+- [x] Measure idle CPU, hidden prefix animation and repeated dialog use. Defer per-card hover controls.
+- [ ] Verify real display pacing, hover animations and mixed-scale transitions. Before any pool rollout, resolve its scrolling cost and implement and test live dragging and selection.
 
 ### Phase 5 — New features
 
-- [x] Launch a native companion manually from a game card. Keep its files independent of the game.
-- [ ] Add [companion utilities](TODO.md). Support utilities that finish before a game starts and utilities that run alongside it and close on exit.
 - [ ] Expand features incrementally once the affected components have reliable tests. Keep advanced options discoverable and the basic launch flow straightforward.
 
 ## Compatibility checklist

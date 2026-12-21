@@ -71,3 +71,38 @@ jump fell from 20.88 to 12.54 ms plus 21.63 ms for buffered artwork. Both
 renderers produced matching settled captures with cached covers. Keep the pool
 experimental. Test continuous scrolling, scrollbar jumps, high DPI and detailed
 artwork on a real display.
+
+## Step 5 — Continuous scrolling and fast jumps
+
+The grid now fills its own background from the theme palette. This lets Qt
+reuse existing pixels when scrolling and paint only the exposed area. A jump
+cancels the remaining batch if none of its outstanding covers are still
+wanted. After visible cards, the loader prioritizes the nearest rows in the
+direction of travel. Both grids keep the same native-resolution artwork.
+
+Run `python3 benchmarks/grid.py --scale 2 --runs 3 --sizes 50 --covers 250 --output /tmp/grid.json`.
+The new burst sends 79 steps of 96 logical pixels down and back at up to
+60 inputs per second. Events continue between steps without waiting for
+artwork. Two jumps follow in consecutive turns. The existing settled checks
+still compare both renderers.
+
+Medians of three paired offscreen runs per revision with 250 cached
+solid-color covers at 200% scale, alternating renderer order.
+
+| Measurement | Shipping before | Shipping after | Pool before | Pool after |
+| --- | ---: | ---: | ---: | ---: |
+| 95th percentile burst input turn | 29.15 ms | 7.96 ms | 26.60 ms | 24.65 ms |
+| Steps missing visible covers | 0 | 0 | 0 | 0 |
+| Second jump until visible cards have artwork | 70.25 ms | 58.28 ms | 67.30 ms | 53.82 ms |
+
+Input turns include two Qt event passes. Jump times end when the visible
+cards have received their images. Both exclude compositor presentation.
+Jump results overlap across runs. Allow for a brief delay after a jump.
+The production grid remains faster during sustained scrolling. The pool
+also lacks live drag support, so keep it experimental.
+
+Separate offscreen checks with detailed synthetic art compared scrolled
+pixels with a full repaint at seven offsets in both themes at 100%, 150%
+and 200%. All 42 captures matched. Automated tests cover hover recovery,
+drag order, double-click targeting, interrupted batches and reversal order.
+Check real display pacing and mixed-scale monitor transitions on hardware.

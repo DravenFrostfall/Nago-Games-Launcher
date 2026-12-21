@@ -93,3 +93,33 @@ With 50 games, ten cycles of opening and cancelling Add, Edit and Settings left 
 5. **Leave idle polling and runner rules alone for now.** Test physical displays, mounted prefixes, real game startup and a longer session before changing these paths.
 
 [Reproduction guide](../benchmarks/README.md) · [Matched samples](../benchmarks/phase4.json) · [Large library samples](../benchmarks/phase4-large.json) · [Interaction samples](../benchmarks/phase4-interactions.json)
+
+### Step 6 — Idle CPU and memory
+
+Run `python3 benchmarks/audit.py --sizes 1000 50 --output /tmp/idle.json`.
+One offscreen run per revision used empty profiles with synthetic games,
+no cover art and no real game process. Measurements compare the Step 5
+grid with and without deferred hover controls and badge visibility handling.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| 1,000 games, idle RSS | 146.04 MiB | 114.39 MiB |
+| 1,000 games, application widgets | 4,308 | 2,308 |
+| 1,000 games, library QTimers including inactive ones | 2,004 | 4 |
+| 50 games, idle RSS | 76.28 MiB | 74.71 MiB |
+| 1,000 games, CPU time in five idle seconds | 3.48 ms | 7.73 ms |
+| 1,000 games, hidden prefix badge ticks in five seconds | 314 | 0 |
+| 1,000 games, CPU time with that hidden badge | 55.51 ms | 12.03 ms |
+
+Ordinary idle CPU stayed below 0.2% of one core in these short samples.
+There were no repeating window timers active at rest. The hidden-window
+test starts the Run File in Prefix indicator without launching a process.
+It checks that the indicator resumes when shown. Session polling, controller
+monitoring and backup timing are unchanged.
+
+Each card now creates its overlay, rating row, animation and two timers on
+first interaction and reuses them. Memory savings depend on how many cards
+have been touched since the grid was built. After ten Add, Edit and Settings
+cycles in the 50-game case, the widget count held at 409 with zero retained
+dialogs. RSS went from 88.82 MiB to 90.53 MiB by cycle five and was unchanged
+at cycle ten. Check longer gaming sessions and tray behavior on hardware.

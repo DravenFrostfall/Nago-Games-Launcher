@@ -215,13 +215,13 @@ def child():
         measure(count, artwork, phase, start)
 
 
-def pair(count, artwork, *, audit=False, played=False, grid_order=None):
+def pair(count, artwork, *, audit=False, played=False, grid_order=None, scale=1):
     with tempfile.TemporaryDirectory() as home:
         root = Path(home)
         (root / ".nago-benchmark").touch()
         env = dict(HOME=home, XDG_DATA_HOME=home+"/data", XDG_CACHE_HOME=home+"/cache",
                    XDG_CONFIG_HOME=home+"/config", QT_QPA_PLATFORM="offscreen",
-                   QT_SCALE_FACTOR="1", PATH=home+"/bin", LANG="C.UTF-8", PYTHONHASHSEED="0")
+                   QT_SCALE_FACTOR=str(scale), PATH=home+"/bin", LANG="C.UTF-8", PYTHONHASHSEED="0")
         if played:
             env["NAGO_PLAYED"] = "1"
         phases = ("seed", "audit") if audit else ("seed", "cold", "warm")

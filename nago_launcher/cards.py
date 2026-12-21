@@ -356,11 +356,19 @@ class _PrefixRunPill(QWidget):
         self._t = 0
         self.show()
         self.raise_()
-        self._timer.start()
 
     def stop(self):
-        self._timer.stop()
         self.hide()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # A run can start while its page or the entire launcher is hidden.
+        if not self.window().isMinimized():
+            self._timer.start()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
 
     def _tick(self):
         self._t += 16
@@ -851,36 +859,14 @@ class GameCard(QFrame):
         # Shadow is painted by _LibraryGrid.paintEvent using a cached
         # Pillow-generated Gaussian pixmap — no per-card graphics effect.
 
-        # Transparent overlay raised above all children — draws the hover outline
-        # and play button on top of the cover image without affecting layout.
-        self._hover_overlay = _CardHoverOverlay(self._accent_color, self)
-        self._hover_overlay.setGeometry(0, 0, theme.CARD_W, theme.CARD_H)
-        self._hover_overlay.hide()
-        self._hover_overlay.raise_()
-        # Hover delay timer — shows play button after 300ms
-        self._hover_timer = QTimer(self)
-        self._hover_timer.setSingleShot(True)
-        self._hover_timer.timeout.connect(
-            lambda: self._hover_overlay.set_play_visible(self._play_button_enabled)
-        )
-        self._hover_overlay.play_clicked.connect(
-            lambda: self.launch_requested.emit(self.game)
-        )
+        self._name_raised = False   # target state: True = raised (hovering)
+
         # Respect the "show play button" setting — read from config at card creation.
         # Updated live via update_play_button() when settings change.
         self._play_button_enabled = bool(get_setting("show_play_button"))
         # Respect the "show rating" setting — hover star row + name slide.
         # Updated live via update_show_rating() when settings change.
         self._show_rating = bool(get_setting("show_rating"))
-        # Star row must sit ABOVE the hover overlay so it receives mouse events
-        # (the overlay covers the whole card and would swallow clicks otherwise).
-        self._star_row.raise_()
-        self._star_row.setArmed(False)   # locked until _STAR_ARM_DELAY of hover dwell
-        self._star_arm_timer = QTimer(self)
-        self._star_arm_timer.setSingleShot(True)
-        self._star_arm_timer.setInterval(self._STAR_ARM_DELAY)
-        self._star_arm_timer.timeout.connect(lambda: self._star_row.setArmed(True))
-
         # True while the right-click context menu is open — used by the hover
         # overlay to hold the accent outline + tint even though leaveEvent fires
         # when the menu takes focus.
@@ -892,6 +878,47 @@ class GameCard(QFrame):
         self._hovered = False
         self._details_ready = True
         self._sync_details()
+
+    def _ensure_hover_controls(self):
+        # Most cards never receive pointer input. Create their two widgets,
+        # animation and dwell timers together on first hover or context menu.
+        if hasattr(self, "_hover_overlay"):
+            return
+        # Transparent overlay raised above all children — draws the hover outline
+        # and play button on top of the cover image without affecting layout.
+        self._hover_overlay = _CardHoverOverlay(self._accent_color, self)
+        self._hover_overlay.setGeometry(self.rect())
+        self._hover_overlay.set_running(self.is_running or self.is_launching)
+        self._hover_overlay.hide()
+        self._hover_overlay.raise_()
+        # Hover delay timer — shows play button after 300ms
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.timeout.connect(
+            lambda: self._hover_overlay.set_play_visible(self._play_button_enabled)
+        )
+        self._hover_overlay.play_clicked.connect(
+            lambda: self.launch_requested.emit(self.game)
+        )
+        _sr_px = max(16, round(theme.CARD_W * 22 / 185))   # scales with card size
+        self._star_row = StarRating(self.game.get("rating") or 0, star_px=_sr_px, parent=self)
+        self._star_row.hide()
+        self._star_row.rating_changed.connect(self._on_rating_edited)
+        self._star_lift = self._star_row.height() + 2
+        # Name slide animation — retargeted from the current pos on rapid
+        # enter/leave so fast sweeps across the grid never queue or snap.
+        self._name_anim = QPropertyAnimation(self._name_label, b"pos", self)
+        self._name_anim.setDuration(150)
+        self._name_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._name_anim.finished.connect(self._on_name_anim_done)
+        # Star row must sit ABOVE the hover overlay so it receives mouse events
+        # (the overlay covers the whole card and would swallow clicks otherwise).
+        self._star_row.raise_()
+        self._star_row.setArmed(False)   # locked until _STAR_ARM_DELAY of hover dwell
+        self._star_arm_timer = QTimer(self)
+        self._star_arm_timer.setSingleShot(True)
+        self._star_arm_timer.setInterval(self._STAR_ARM_DELAY)
+        self._star_arm_timer.timeout.connect(lambda: self._star_row.setArmed(True))
 
     def _sync_details(self):
         """Name and playtime: always shown, or (Hover details) only on the
@@ -962,7 +989,8 @@ class GameCard(QFrame):
 
     def update_accent(self, accent_color: str):
         self._accent_color = accent_color
-        self._hover_overlay.set_accent(accent_color)
+        if hasattr(self, "_hover_overlay"):
+            self._hover_overlay.set_accent(accent_color)
         if not self._has_cover:
             self._set_placeholder()
 
@@ -983,6 +1011,7 @@ class GameCard(QFrame):
     def _apply_hover(self):
         """Full hover-enter reaction. Called from enterEvent and from the
         grid's glide-end resync."""
+        self._ensure_hover_controls()
         self._hover_overlay.set_play_visible(False)
         self._hover_overlay.fade_in()
         self._hover_timer.start(300)
@@ -992,6 +1021,8 @@ class GameCard(QFrame):
         self._set_hover_rating(True)
 
     def leaveEvent(self, event):
+        if not hasattr(self, "_hover_overlay"):
+            return super().leaveEvent(event)
         self._hover_timer.stop()
         self._hover_overlay.set_play_visible(False)
         # Do not hide the overlay while the context menu is open — the menu
@@ -1043,27 +1074,6 @@ class GameCard(QFrame):
         self._backup_pill = None
         self._playtime_label = None
 
-        # ── Hover rating — editable star row at the bottom of the cover ───
-        # Hidden while idle. On hover the name label slides up by _star_lift
-        # and the star row appears beneath it (shown once the slide finishes
-        # so the title never passes through the stars mid-animation).
-        # Left-click sets (half-steps), clicking the current value or
-        # right-clicking clears — all inherited from StarRating. Raised above
-        # the hover overlay in __init__ so it receives mouse events; this makes
-        # the star strip a no-launch / no-context-menu zone while visible.
-        _sr_px = max(16, round(theme.CARD_W * 22 / 185))   # scales with card size
-        self._star_row = StarRating(self.game.get("rating") or 0, star_px=_sr_px, parent=self)
-        self._star_row.hide()
-        self._star_row.rating_changed.connect(self._on_rating_edited)
-        self._star_lift = self._star_row.height() + 2
-        # Name slide animation — retargeted from the current pos on rapid
-        # enter/leave so fast sweeps across the grid never queue or snap.
-        self._name_anim = QPropertyAnimation(self._name_label, b"pos", self)
-        self._name_anim.setDuration(150)
-        self._name_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._name_anim.finished.connect(self._on_name_anim_done)
-        self._name_raised = False   # target state: True = raised (hovering)
-
     def _create_playtime_label(self):
         self._playtime_label = QLabel(self)
         self._playtime_label.setTextFormat(Qt.TextFormat.RichText)
@@ -1074,7 +1084,8 @@ class GameCard(QFrame):
             f" font-size: {_ptp}px; font-weight: 600;"
             f" padding: {_ppv}px {_pph}px; border-radius: {_pr}px;"
         )
-        self._playtime_label.stackUnder(self._hover_overlay)
+        if hasattr(self, "_hover_overlay"):
+            self._playtime_label.stackUnder(self._hover_overlay)
 
     def _set_playtime_text(self, text: str):
         """Set playtime label with a small clock icon prefix using Phosphor font."""
@@ -1396,6 +1407,8 @@ class GameCard(QFrame):
     def update_show_rating(self, visible: bool):
         """Live-apply the Settings 'Show rating' checkbox to this card."""
         self._show_rating = bool(visible)
+        if not hasattr(self, "_star_row"):
+            return
         if not self._show_rating:
             self._name_anim.stop()
             self._name_raised = False
@@ -1430,7 +1443,8 @@ class GameCard(QFrame):
         # from the current dict (tools, zero and Card details respected).
         self._sync_details()
         # Play button should not appear while the game is already running
-        self._hover_overlay.set_running(running or launching)
+        if hasattr(self, "_hover_overlay"):
+            self._hover_overlay.set_running(running or launching)
 
     def set_prefix_running(self, running: bool):
         """Flip the flag the context menu reads to swap 'Run File in Prefix'
@@ -1676,6 +1690,7 @@ class GameCard(QFrame):
         del_act,    del_row    = _make_menu_row(menu, "trash",          "Remove",         disabled=_running)
         menu.addAction(del_act)
 
+        self._ensure_hover_controls()
         # Show accent outline + tint while the menu is open.
         # Two entry paths:
         # 1) Overlay was visible (hover) — overlay.mousePressEvent already set

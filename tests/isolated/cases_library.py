@@ -138,6 +138,8 @@ class GridPrototypeTests(DesktopCase):
         for card in original.values():
             card._apply_hover()
             card.set_running(True)
+        # Suppress fresh pointer enters during recycling, as during a wheel glide.
+        page.container._set_gliding(True)
         bar = page.scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
         self.app.processEvents()

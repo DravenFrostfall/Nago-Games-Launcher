@@ -19,6 +19,7 @@ class LibraryThumbnails:
         self._thumb_cache = OrderedDict()
         self._thumb_failed = set()
         self._thumb_window = None
+        self._thumb_up = False
         self._thumb_wanted = {}
         self._thumb_spec = None
 
@@ -28,6 +29,7 @@ class LibraryThumbnails:
         self._thumb_cache.clear()
         self._thumb_failed.clear()
         self._thumb_window = None
+        self._thumb_up = False
         self._thumb_wanted.clear()
         rect = theme.cover_rect(theme.CARD_W, theme.COVER_H)
         self._thumb_spec = (rect.width(), rect.height(), theme.COVER_RADIUS,
@@ -63,12 +65,24 @@ class LibraryThumbnails:
         window = (start, stop, cols)
         if not force and window == self._thumb_window:
             return
+        if self._thumb_window and self._thumb_window[2] == cols:
+            old_start, old_stop, _ = self._thumb_window
+            if (start, stop) != (old_start, old_stop):
+                self._thumb_up = (start, stop) < (old_start, old_stop)
         self._thumb_window = window
-        # Visible first, then two rows in either direction. A jump replaces the
-        # queue instead of making the player wait for skipped rows to decode.
-        games = (self._games[start:stop] + self._games[stop:stop + 2 * cols]
-                 + self._games[max(0, start - 2 * cols):start])
+        # Visible first. Prefetch the next rows in the scroll direction,
+        # nearest first even when moving up. Keep both sides for reversals.
+        near = max(0, start - cols)
+        above = self._games[near:start] + self._games[max(0, near - cols):near]
+        below = self._games[stop:stop + 2 * cols]
+        games = self._games[start:stop] + (above + below if self._thumb_up else below + above)
         self._thumb_wanted = {g["id"]: g["cover_path"] for g in games if g.get("cover_path")}
+        if (self._tw and self._tw._generation == self._thumb_gen
+                and self._outstanding and self._outstanding.isdisjoint(self._thumb_wanted)):
+            # Skip the rest of an obsolete batch after a jump. Invalidate
+            # skipped results so a quick return never marks them as failed.
+            self._thumb_gen += 1
+            self._tw.requestInterruption()
         # Retry an unavailable drive when the row returns, never in a tight loop.
         self._thumb_failed.intersection_update(self._thumb_wanted)
         for gid in self._thumb_wanted:

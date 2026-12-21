@@ -2,16 +2,6 @@
 
 [Master plan and current phase](MASTER_PLAN.md)
 
-## Companions: Utilities linked to a game
-Pick existing Utilities in Edit Game, each set to run either:
-- **with the game**: starts alongside it, closed when the game exits
-  (Conan Server Launcher, a VN translation tool, a trainer), or
-- **before the game**: must finish first, then the game starts
-  (Witcher 3 mod manager scripts).
-
-Replaces typing commands into the pre-launch / post-exit fields for these.
-Mockup first.
-
 ## No-compositor fallback (X11)
 On X11 without a compositor (i3, Openbox without picom, Xfce with
 compositing off), see-through windows get black boxes: tooltips, menus,

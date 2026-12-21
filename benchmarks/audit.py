@@ -106,6 +106,23 @@ class Audit:
             card.geometry().intersects(viewport)
             for card in page._cards.values())
 
+        # Exercise only the visual indicator. No runner or game is started.
+        card = next(iter(page._cards.values()))
+        card.set_prefix_running(True)
+        win.hide()
+        drain()
+        ticks = []
+        card._prefix_pill._timer.timeout.connect(lambda: ticks.append(None))
+        cpu = process_time()
+        wait(5000)
+        metrics["hidden_badge_cpu_ms"] = round((process_time() - cpu) * 1000, 3)
+        metrics["hidden_badge_ticks"] = len(ticks)
+        win.show()
+        drain()
+        if not card._prefix_pill._timer.isActive():
+            raise RuntimeError("Visible prefix badge did not resume")
+        card.set_prefix_running(False)
+
         category = db.db_add_category("Benchmark")
         con = db.db_con()
         ids = list(page._cards)[::2]

@@ -45,6 +45,8 @@ class _LibraryGrid(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # An opaque grid lets Qt scroll existing pixels and repaint exposed strips.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self._accent_color: str = "#6366f1"
 
         # Flow state
@@ -255,9 +257,13 @@ class _LibraryGrid(QWidget):
 
     def _make_ghost(self, src_card) -> "QLabel":
         """Grab the source card into a translucent floating QLabel ghost."""
-        src_card._hover_overlay.hide()
+        overlay = getattr(src_card, "_hover_overlay", None)
+        restore = overlay is not None and overlay.isVisible()
+        if restore:
+            overlay.hide()
         snap = src_card.grab()
-        src_card._hover_overlay.show()
+        if restore:
+            overlay.show()
 
         px = QPixmap(snap.size())
         px.setDevicePixelRatio(snap.devicePixelRatioF())
@@ -500,6 +506,7 @@ class _LibraryGrid(QWidget):
         m      = _SHADOW_M
         dirty  = event.rect()
         p      = QPainter(self)
+        p.fillRect(dirty, self.palette().window())
         cards = self._ordered
         if self._drag_gap_idx is None:
             # During a drag, cards can move independently of their list index.

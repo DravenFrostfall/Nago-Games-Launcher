@@ -1,7 +1,7 @@
 """Benchmark-only renderer for disposable, pre-cached libraries. No live drag or launches."""
 
 from statistics import median
-from time import perf_counter
+from time import perf_counter, sleep
 
 from PyQt6.QtCore import QRect
 from PyQt6.QtGui import QImage
@@ -72,12 +72,13 @@ class PooledPage(LibraryPage):
     def _bind(self, game):
         if self.spares:
             card = self.spares.pop()
-            card._hover_timer.stop()
-            card._hover_overlay.hide()
-            card._unhover()
-            card._set_hover_rating(False)
-            card._name_anim.stop()
-            card._name_label.move(4, card._name_rest_y())
+            if hasattr(card, "_hover_overlay"):
+                card._hover_timer.stop()
+                card._hover_overlay.hide()
+                card._unhover()
+                card._set_hover_rating(False)
+                card._name_anim.stop()
+                card._name_label.move(4, card._name_rest_y())
             # update_game_data mutates its current dictionary. Swap first.
             card.game = game
             card.update_game_data(game)
@@ -161,6 +162,35 @@ def exercise(win, metrics, artwork):
     limit()
     check("initial")
     grid._set_gliding(True)
+    # Feed input at roughly 60 Hz without draining the queue between steps.
+    # Reverse mid-scroll, then jump twice in consecutive event turns.
+    def missing():
+        first, stop, _ = page._thumb_window
+        return artwork and any(not page._cards[g["id"]]._has_cover
+                               for g in page._games[first:stop])
+
+    turns = []
+    incomplete = 0
+    for i in [*range(1, 41), *range(39, 0, -1)]:
+        start = perf_counter()
+        turns.append(timed(lambda: bar.setValue(i * 96)))
+        incomplete += int(missing())
+        while perf_counter() - start < 1 / 60:
+            QApplication.processEvents()
+            sleep(0.001)
+    metrics["burst_p95_ms"] = sorted(turns)[74]
+    metrics["incomplete_steps"] = incomplete
+    timed(lambda: bar.setValue(bar.maximum() // 2))
+    start = perf_counter()
+    timed(lambda: bar.setValue(bar.maximum()))
+    while missing():
+        if perf_counter() - start > 10:
+            raise RuntimeError("Missing artwork after rapid jumps")
+        QApplication.processEvents()
+    metrics["jump_visible_ms"] = ms(start)
+    check("burst")
+    timed(lambda: bar.setValue(0))
+    check()
     steps = []
     for i in range(1, 41):
         steps.append(timed(lambda: bar.setValue(i * 48)))

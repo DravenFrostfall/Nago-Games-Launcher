@@ -36,8 +36,8 @@ independent of games. Seed once from games and History. Never guess an entry
 script. Renaming or clearing edits only that game’s shortcut. Keep
 NAGO_HOME/companions independent and permanent (AGENTS.md).
 The card launches the app detached below Launch. No playtime or game hooks.
-See cases_companions.py. Still check a real multi-file manager on Fedora,
-including any config stored outside the imported folder.
+The owner confirmed companions work. The separate proposal to start and
+stop Utilities with games is off the roadmap. See cases_companions.py.
 
 **Profile recovery** — recovery.py keeps ten verified local copies under
 NAGO_HOME/recovery. Run only on removal, move to History, explicit prefix
@@ -160,9 +160,14 @@ Disabling upscaling preserves both settings.
   Step 4 uses library_thumbnails.py for both grids. Keep cache reads off the
   UI thread, retain offscreen disk keys and reject stale batches. Use
   theme.cover_rect for the inner cover size and paint at native resolution.
-  Test moving between monitors with different scale factors. Check fast
+  Step 5 uses opaque palette painting and interrupts obsolete batches.
+  Production burst p95 was 8 ms at 200% offscreen versus 25 ms pooled.
+  Check real hover animations and mixed-scale monitor moves. Test fast
   jumps and reversals with detailed covers at 200%. Drag still assumes every
   card exists. The pooled renderer stays in benchmarks.
+  Step 6 creates hover widgets and timers on first use. Call
+  _ensure_hover_controls before direct access. Prefix badge animation
+  pauses while hidden. Check tray restore during Run File in Prefix.
   Smooth Scroll reverses from the visible position. Pixel input and scrollbar
   grabs cancel wheel glides. Test the 110 ms OutQuad default on hardware.
 
