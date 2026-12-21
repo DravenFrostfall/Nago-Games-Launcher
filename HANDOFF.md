@@ -124,8 +124,9 @@ copy is missing. Keep the saved choice for switching back. Tools expose
 System Wine but hide Display. DXVK_CONFIG caps now respect d3d9 and dxgi
 overrides independently. The owner deferred backup and installer review items.
 Display uses cards in place of the shared panel. Restore the panel and margins
-on other tabs. Keep OptiPatcher above OptiScaler in one card with two warning
-lines below Load method. Reserve two lines for game support and hide the whole
+on other tabs. Keep OptiPatcher above OptiScaler. A two-line warning replaces
+the divider between them without shifting either row. Share extra space
+between cards. Reserve two lines for game support and hide the whole
 support card when the install folder is missing. Steam groups its extra
 Gamescope fields with the top switches to leave room for Launch Options.
 Configure opens rt-upscaler model and crop settings.

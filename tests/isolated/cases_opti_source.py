@@ -302,6 +302,7 @@ class EditDialogTests(cases_dialog.DialogCase):
 
             original = positions()
             self.assertFalse(d._opti_warn_lbl.isVisible())
+            self.assertTrue(d._opti_divider.isVisible())
             self.assertFalse(configure.isEnabled())
             d._upscale_cb.setChecked(True)
             self.assertEqual(positions(), original)
@@ -318,10 +319,10 @@ class EditDialogTests(cases_dialog.DialogCase):
             patcher = d._opti_patcher_cb
             self.assertTrue(card.isAncestorOf(patcher))
             self.assertTrue(card.isAncestorOf(method))
-            self.assertLess(patcher.mapTo(card, patcher.rect().bottomLeft()).y(),
+            self.assertFalse(d._opti_divider.isVisible())
+            self.assertLess(patcher.mapTo(card, patcher.rect().bottomLeft()).y(), warning.y())
+            self.assertLess(warning.geometry().bottom(),
                             method.mapTo(card, method.rect().topLeft()).y())
-            self.assertLess(method.mapTo(card, method.rect().bottomLeft()).y(), warning.y())
-            self.assertLess(warning.geometry().bottom(), card.height())
             self.assertLessEqual(warning.heightForWidth(warning.width()), warning.height())
             d._on_fsr_scan_done(d._fsr_scan_token, [
                 ("FSR 3.1 · FSR 4 upgrade on DX12", "good"),

@@ -553,13 +553,13 @@ class EditGameLayout:
         # ── Display ─────────────────────────────────────────────────────────
         if not is_tool:
             pg, v = section_page()
-            v.setSpacing(8 if is_steam else 10)
+            v.setSpacing(10 if is_steam else 11)
 
             def card(*rows):
                 frame = QFrame()
                 frame.setObjectName("displayCard")
                 column = QVBoxLayout(frame)
-                pad = 7 if is_steam else 9
+                pad = 8 if is_steam else 10
                 column.setContentsMargins(13, pad, 13, pad)
                 column.setSpacing(7)
                 for row in rows:
@@ -641,6 +641,8 @@ class EditGameLayout:
                 if is_pg:
                     switches.addWidget(card(self._v2_solo(self._fsr4_cb)), 1)
                 v.addLayout(switches)
+                if is_pg:
+                    v.addStretch(1)
                 # Frame limiter picks who caps; the Overlay switch before it
                 # is only the HUD (MangoHud, whichever limiter). MangoHud
                 # limiter with the overlay off still runs MangoHud hidden to
@@ -676,6 +678,9 @@ class EditGameLayout:
                 _fh.addWidget(self._v2_field("Limit", self._fps_limit_combo), 0, _top)
                 v.addWidget(card(_fps_row))
             if is_pg or is_steam:
+                # Share the spare room between cards instead of leaving
+                # all of it above Game support. Native has no footer.
+                v.addStretch(1)
                 # Short on purpose: at the 13px text floor the longer
                 # "OptiScaler plugin: DLSS inputs without spoofing" clipped.
                 self._opti_patcher_cb.setSwitch("DLSS inputs without spoofing",
@@ -697,14 +702,25 @@ class EditGameLayout:
                 _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
                 self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
                 _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
-                # Reserve two lines so warnings never displace the switches below.
+                # The divider and warning share a two-line slot. Switching
+                # between them keeps the controls on both sides stationary.
                 warning = self._opti_warn_lbl
                 warning.ensurePolished()
                 warning.setMinimumHeight(2 * warning.fontMetrics().lineSpacing())
                 policy = warning.sizePolicy()
                 policy.setRetainSizeWhenHidden(True)
                 warning.setSizePolicy(policy)
-                v.addWidget(card(_prow, section_divider(), _orow, warning))
+                self._opti_divider = section_divider()
+                middle = QGridLayout()
+                middle.setContentsMargins(0, 0, 0, 0)
+                middle.addWidget(self._opti_divider, 0, 0, Qt.AlignmentFlag.AlignVCenter)
+                middle.addWidget(warning, 0, 0)
+                opti_card = card(_prow, _orow)
+                opti_card.layout().insertLayout(1, middle)
+                v.addWidget(opti_card)
+                self._opti_divider.setVisible(warning.isHidden())
+                if is_pg:
+                    v.addStretch(1)
             if not is_steam:
                 # Works on Wayland sessions too: the launch path forces the game
                 # onto XWayland (PROTON_ENABLE_WAYLAND=0 / SDL x11) so the

@@ -762,6 +762,8 @@ class GameGraphics:
                        "OptiPatcher. It's skipped until then.")
         lbl.setText(msg)
         lbl.setVisible(bool(msg))
+        if hasattr(self, "_opti_divider"):
+            self._opti_divider.setVisible(not msg)
 
     def _opti_game_id(self):
         if self.game.get("game_type") == "steam" and self.game.get("steam_opti_id"):
