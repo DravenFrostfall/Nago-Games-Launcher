@@ -15,7 +15,7 @@ For a quick functional check use `--runs 1 --sizes 3 --covers 3`. For a longer r
 
 The default run measures five independent pairs per case. Plain libraries contain 50, 250 and 500 games. A separate 50-game case has one generated solid-color 600 × 900 JPEG per game. These are inexpensive to decode compared with detailed art. Each pair starts from a newly seeded SQLite library and temporary home. Fixture creation is outside the timings. Both starts use fresh Python processes.
 
-- **Cold** starts with no NAGO thumbnails. **Warm** reuses the same home and thumbnail cache. The OS page cache is left alone. Plain libraries provide a control for run-to-run variation.
+- **Cold** starts with no NAGO thumbnails. **Warm** reuses the same home. The harness primes the remaining offscreen covers after saving the cold measurements. The OS page cache is left alone. Plain libraries provide a control for run-to-run variation.
 - Qt uses the offscreen platform at scale 1. The harness runs the launcher's Qt entry point, skipping single-instance IPC, terminal capture and Comet cleanup. The child receives isolated HOME and XDG directories, an empty executable search path and a Python socket connection guard.
 - **First** and **repeat** refer to operations within one process, always in order of umu, Wine, Add, Edit and Settings. The Wine case follows umu and can benefit from shared caches. Use each runner's figures to compare revisions.
 
@@ -27,13 +27,13 @@ The default run measures five independent pairs per case. Plain libraries contai
 | rebuild_ms | Synchronous library reload inside that callback, including database reads, card creation and filtering |
 | ready_ms | Cumulative through deferred Settings page construction, including the 50 ms timer |
 | settings_build_ms | Settings page construction alone, from NAGO's integer timing |
-| settled_ms | Cumulative through Settings and thumbnail worker completion plus cache count verification |
+| settled_ms | Cumulative through Settings and completion of the initial buffered rows and artwork verification |
 | rss_mib | Resident memory from Linux procfs at that checkpoint |
 | peak_mib | Process high-water RSS through the dialog and launch exercises |
 | add, edit, settings | Construct and show the dialog synchronously. Settings reuses the startup page and includes revert, restyle and tab selection. Excludes later paints and background scans. |
 | umu, wine | Synchronous preparation worker body and launch plan generation, including command and environment assembly. Synthetic executable and runner paths, no spawn, thread scheduling, HDR, Gamescope, Comet or user hooks. |
 
-Startup milestones overlap. Do not add them. Thumbnail cache hits are synchronous during rebuild, while misses schedule background composition. Compare settled time as well as rebuild time. Memory includes Qt and the benchmark process. These numbers cannot predict time to the first game frame.
+Startup milestones overlap. Do not add them. Both thumbnail reads and composition now run in the background. Older cold settled times included every cover. Compare settled time as well as rebuild time. Memory includes Qt and the benchmark process. These numbers cannot predict time to the first game frame.
 
 The JSON records raw samples, medians, median absolute deviations (MAD), ranges, platform, cgroup limits, Python and Qt versions, and a digest of the launcher Python sources. MAD is the median distance from the median. No performance threshold is enforced.
 
@@ -69,4 +69,4 @@ The [startup follow-up](../docs/performance-startup.md) compares matching cases 
 
 ## Virtualized grid comparison
 
-Run `python3 benchmarks/grid.py --runs 3 --output /tmp/nago-grid.json` from the repository root. The default cases are 50 and 1,000 plain games and 250 with cached artwork. Override with `--sizes 100 500 --covers 1000` or skip covers with `--covers 0`. The two printed columns are current and pooled. Each pair uses a disposable home and separate processes. Artwork cases populate the cache with an extra cold run outside the comparison. See [method, results and limitations](../docs/performance-grid.md).
+Run `python3 benchmarks/grid.py --runs 3 --output /tmp/nago-grid.json` from the repository root. The default cases are 50 and 1,000 plain games and 250 with cached artwork. Override with `--sizes 100 500 --covers 1000` or skip covers with `--covers 0`. The two printed columns are current and pooled. The jump and return timings cover two event passes. The separate art waits measure additional time to finish the buffered rows before checking the image. Each pair uses a disposable home and separate processes. Artwork cases populate the cache with an extra cold run outside the comparison. See [method, results and limitations](../docs/performance-grid.md).

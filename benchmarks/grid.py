@@ -31,7 +31,7 @@ def main():
             order.reverse()
         print(count, "cached" if artwork else "plain", flush=True)
         for key in ("rebuild_ms", "ready_ms", "rss_mib", "max_cards", "step_ms", "step_p95_ms",
-                    "jump_ms", "back_ms", "search_ms", "clear_ms", "resize_ms", "theme_ms", "end_mib"):
+                    "jump_ms", "bottom_art_wait_ms", "back_ms", "return_art_wait_ms", "search_ms", "clear_ms", "resize_ms", "theme_ms", "end_mib"):
             print(key, *(round(median(r[mode][key] for r in results[-args.runs:]), 2)
                          for mode in ("full", "pool")), flush=True)
 

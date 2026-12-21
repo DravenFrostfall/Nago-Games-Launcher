@@ -1131,6 +1131,8 @@ class GameBackups:
         self._manual_restore_worker.start_or_fail(self._on_manual_restore_failed)
 
     def _on_manual_restore_done(self, result: dict):
+        if self.game.get("prefix_path"):
+            self.prefix_modified.emit(self.game["prefix_path"])
         _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
         self._bk_list_key = None
         n = result.get("restored", 0)
@@ -1242,6 +1244,8 @@ class GameBackups:
                 on_failed=self._on_restore_failed)
 
     def _bk_restore_done(self, r: dict):
+        if self.game.get("prefix_path"):
+            self.prefix_modified.emit(self.game["prefix_path"])
         _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
         self._bk_list_key = None
         self._refresh_backup_card()

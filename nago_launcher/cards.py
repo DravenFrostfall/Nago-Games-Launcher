@@ -1014,6 +1014,7 @@ class GameCard(QFrame):
         # Nothing participates in a layout so card size never shifts.
 
         self._cover_pixmap: QPixmap | None = None
+        self._cover_pending = False
         self._has_cover = False
         # True when the cover pixmap already contains the bottom scrim gradient
         # (covers composed off-thread by ThumbnailWorker). paintEvent skips its
@@ -1108,6 +1109,7 @@ class GameCard(QFrame):
 
     def _set_placeholder(self):
         self._cover_pixmap = None
+        self._cover_pending = False
         self._has_cover = False
         self._gradient_baked = False
         self._sync_details()
@@ -1217,11 +1219,13 @@ class GameCard(QFrame):
         baked=False: composed without the name-fade (Hover details) — the
         card paints it itself, only while hovered."""
         self._cover_pixmap   = QPixmap.fromImage(img)
+        self._cover_pending = False
         self._has_cover      = True
         self._gradient_baked = bool(baked)
-        if hasattr(self, "_details_ready"):
+        if self._details_hover and hasattr(self, "_details_ready"):
             self._sync_details()
-        self.update()
+        else:
+            self.update()
 
 
     def paintEvent(self, event):
@@ -1245,7 +1249,9 @@ class GameCard(QFrame):
         p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
 
         # ── Cover image ───────────────────────────────────────────────────
-        if self._cover_pixmap is None:
+        # Keep the name visible while loading. Rendering a throwaway initials
+        # pixmap for every card on a scrollbar jump stalls the input turn.
+        if self._cover_pixmap is None and not self._cover_pending:
             self._cover_pixmap = self._render_placeholder()
         if self._cover_pixmap:
             p.drawPixmap(QRect(1, 1, self._cover_w - 2, self._cover_h - 1), self._cover_pixmap)

@@ -83,7 +83,10 @@ def measure(count, artwork, phase, start):
         page = win.library_page
         if len(page._all_games) != count or (phase != "grid-pool" and len(page._cards) != count):
             raise RuntimeError("Incomplete library")
-        if artwork and len(list(THUMB_CACHE.glob("*.png"))) != count:
+        if artwork and (not page._thumb_wanted or any(
+                not page._cards[gid]._has_cover for gid in page._thumb_wanted if gid in page._cards)):
+            raise RuntimeError("Missing buffered artwork")
+        if artwork and phase in ("warm", "grid-full", "grid-pool") and len(list(THUMB_CACHE.glob("*.png"))) != count:
             raise RuntimeError("Incomplete thumbnail cache")
         metrics["settled_ms"] = elapsed(start)
         metrics["rss_mib"] = int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
@@ -137,6 +140,12 @@ def measure(count, artwork, phase, start):
         metrics["peak_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
         Path("result.json").write_text(json.dumps(dict(metrics=metrics, qt=qVersion(),
                                                        pyqt=PYQT_VERSION_STR, pillow=pillow)))
+        if phase == "cold" and artwork:
+            # Prime offscreen rows only after all cold measurements are saved.
+            from nago_launcher.art_workers import ThumbnailWorker
+            w, h, radius, dpr, scrim = page._thumb_spec
+            tasks = [(g["id"], g["cover_path"]) for g in page._all_games]
+            ThumbnailWorker(tasks, w, h, radius, dpr, 0, scrim).run()
         app.QApplication.quit()
 
     class Window(app.MainWindow):
@@ -155,17 +164,9 @@ def measure(count, artwork, phase, start):
                 if audit:
                     audit.after_reload(page, metrics["rebuild_ms"])
                     QTimer.singleShot(0, audit.on_turn)
-                self.covers_ready = not hasattr(page, "_tw") or page._tw is None
-                if not self.covers_ready:
-                    page._tw.finished.connect(self.covers_done)
-                if self.covers_ready != (not artwork or phase == "warm" or grid):
-                    raise RuntimeError("Unexpected thumbnail cache state")
 
             page.reload = timed_reload
             super()._after_first_frame()
-
-        def covers_done(self):
-            self.covers_ready = True
 
         @property
         def settings_page(self):
@@ -177,7 +178,7 @@ def measure(count, artwork, phase, start):
             return page
 
         def check_ready(self):
-            if self.covers_ready:
+            if not self.library_page.thumbnails_busy():
                 exercises(self)
             else:
                 QTimer.singleShot(5, self.check_ready)

@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import QApplication
 
 from benchmarks.audit import ms, rss
 from nago_launcher import theme
-from nago_launcher.art_workers import _thumb_cache_path
 from nago_launcher.library_page import LibraryPage
 
 
@@ -25,16 +24,7 @@ class PooledPage(LibraryPage):
             card.deleteLater()
         self.spares.clear()
         self.window = None
-        self.dpr = self.screen().devicePixelRatio()
-        self._thumb_scrim = not theme._CARD_HOVER_DETAILS
-        # The startup pruner needs every key, even outside the viewport.
-        self.paths = {}
-        for game in self._all_games:
-            if game["cover_path"]:
-                self.paths[game["id"]] = _thumb_cache_path(
-                    game["cover_path"], theme.CARD_W, theme.COVER_H,
-                    theme.COVER_RADIUS, self.dpr, self._thumb_scrim)
-        self._thumb_keys = {p.name for p in self.paths.values()}
+        self._reset_thumbnails()
 
     def _reflow(self):
         grid = self.container
@@ -74,7 +64,9 @@ class PooledPage(LibraryPage):
             card.move(*grid._card_xy(i, grid._cols))
             card.show()
             ordered.append(card)
+        grid._first_index = first
         grid._ordered = ordered
+        self._update_thumbnails(force=True)
         grid.update()
 
     def _bind(self, game):
@@ -94,12 +86,6 @@ class PooledPage(LibraryPage):
             card = self._make_card(game)
         gid = game["id"]
         card.set_running(gid in self.running_ids(), launching=self.lifecycle.preparing(gid))
-        if gid in self.paths:
-            image = QImage(str(self.paths[gid]))
-            if image.isNull():
-                raise RuntimeError("Expected warm thumbnail")
-            image.setDevicePixelRatio(self.dpr)
-            card.apply_composed_cover(image, self._thumb_scrim)
         return card
 
 
@@ -117,6 +103,14 @@ def exercise(win, metrics, artwork):
 
     def check(label=None):
         nonlocal max_delta
+        # Time the input turn and the wait for artwork separately.
+        start = perf_counter()
+        while page.thumbnails_busy():
+            if perf_counter() - start > 10:
+                raise RuntimeError("Thumbnail queue did not drain")
+            QApplication.processEvents()
+        if label:
+            metrics[label + "_art_wait_ms"] = ms(start)
         rect = viewport.rect().translated(-grid.pos())
         cards = len(page._cards) + len(getattr(page, "spares", []))
         metrics["max_cards"] = max(metrics.get("max_cards", 0), cards)

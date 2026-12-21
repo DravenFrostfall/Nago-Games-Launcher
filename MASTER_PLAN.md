@@ -1,6 +1,6 @@
 # NAGO master plan
 
-**Phase 4 grid prototype evaluated. Keep the current renderer while investigating thumbnail prefetch and drag behavior. Phase 1 real hardware verification remains open.**
+**Phase 4 Step 4 implemented. Check thumbnail loading on real displays and keep the pooled renderer experimental. Phase 1 real hardware verification remains open.**
 
 Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop integration, visual identity and existing features. Improve reliability first, then make the code easier to change and measure performance before optimizing it.
 
@@ -38,6 +38,7 @@ Keep NAGO’s Python, PyQt6 and SQLite foundation. Preserve its Linux desktop in
 | 19 Dec 2026 | Prefix overhaul, Stage 6. Shared Wine layout checks, installer detection and path remapping. Rechecked tool selections and installer destinations before saving. Removed obsolete prefix lookup code and added eight integration tests. Live Wine and umu checks remain open. |
 | 19 Dec 2026 | Launcher import: Add Game imports games from store launchers installed as Utilities (GOG Galaxy, Ubisoft Connect, Rockstar, EA app, Battle.net) by reading the prefix registry. Imported games borrow the launcher's prefix. The import sources became one dropdown. Added eight tests. Fixed a restyle segfault from garbage collection. All tests passed at both scales. Real launcher prefixes are not yet tested. |
 | 19 Dec 2026 | Launcher reliability. Added shared Windows process identification, handoff and exit tracking, targeted Force Terminate, pre-launch snapshots and an early comet reuse check. Real store client tests remain open. Launcher persistence deferred. |
+| 21 Dec 2026 | [Thumbnail loading and scrolling](docs/performance-grid.md#step-4--thumbnail-loading-and-scrolling). Prefetch nearby rows in the background. Check fast jumps with detailed art before considering the pooled renderer. |
 
 Update the checkboxes and add a dated or linked checkpoint when a milestone lands. Keep the original measurements below for comparison. Record individual bugs and hardware checks in [TODO.md](TODO.md). Follow [AGENTS.md](AGENTS.md) for branch and build stamp rules.
 
@@ -98,6 +99,7 @@ LibraryPage
 - [ ] Profile real UMU, Proton and Wine launches. Separate time in NAGO from runner startup, runtime updates, prefix initialization and the game itself.
 - [x] Prototype a virtualized card grid only if measurements justify it. Compare 1,000 individual widgets with a reusable pool for visible rows and a buffer. The original estimate of 20–40 visible cards depends on the viewport.
 - [x] Measure filtering, resizing, theme changes and scrolling in the prototype.
+- [x] Move cached thumbnail decoding off the UI thread, bound retained artwork and narrow shadow painting to affected rows.
 - [ ] Before rollout, address cached-cover scroll stalls and verify hover effects, animations, drag-and-drop ordering and selection.
 
 ### Phase 5 — New features

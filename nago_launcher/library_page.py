@@ -8,13 +8,13 @@ import threading
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, QEvent, Qt, QTimer
-from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from . import library_model, theme
+from .library_thumbnails import LibraryThumbnails
 from .config import browse_dir, clean_sgdb_key, get_setting, remember_browse_dir
 from .common import _pil_image, _util, _utils, ART_PATH
 from .logs import _NAGOLog
@@ -49,7 +49,7 @@ from .removal import (
     _safe_prefix_folder,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
-from .art_workers import _thumb_cache_path, SGDBWorker, ThumbnailWorker
+from .art_workers import SGDBWorker
 from .cards import GameCard
 from .game_dialog import GameDialog
 from .art_dialogs import _art_src_of, _set_art_src, ArtPickerDialog
@@ -58,7 +58,7 @@ from .launch_env import prefix_tool_env
 
 
 # ── Library Page ───────────────────────────────────────────────────────────────
-class LibraryPage(QWidget):
+class LibraryPage(QWidget, LibraryThumbnails):
     status_message = pyqtSignal(str)
     status_warning = pyqtSignal(str)   # same bar, in amber: something to fix
     launch_notes_changed = pyqtSignal()   # the Game log's head gained lines
@@ -66,6 +66,7 @@ class LibraryPage(QWidget):
     game_exited    = pyqtSignal(int)   # a Popen-tracked game/tool process ended (its id)
     running_changed = pyqtSignal()     # the set from running_ids() changed (sidebar dots)
     prefixes_changed = pyqtSignal()
+    prefix_modified = pyqtSignal(str)
     # (name, job): folders the Trash refused after Remove; asks about a
     # permanent delete on the UI thread (_offer_permanent_delete).
     trash_refused = pyqtSignal(str, object)
@@ -94,17 +95,12 @@ class LibraryPage(QWidget):
         self._show_hidden: bool = False        # toggled by the eye button in toolbar
         self._empty_lbl_e = None
         self._empty_lbl_h = None
-        # Thumbnail generation — bumped on every _full_rebuild and echoed back
-        # by ThumbnailWorker.loaded. _on_thumb_loaded drops emissions from a
-        # superseded worker so stale-size covers can't land on rebuilt cards
-        # (e.g. card width changed while covers were still streaming in).
-        self._thumb_gen: int = 0
+        self._init_thumbnails()
         # Maps game_id -> _RunInPrefixWorker for right-click "Run File in Prefix"
         # runs kicked off from the card menu. Separate from _running_games (the
         # actual game launches) — a tool/installer can run in a game's prefix
         # independently of whether the game itself is running.
         self._prefix_run_workers: dict[int, "_RunInPrefixWorker"] = {}
-        self._single_cover_workers: set = set()  # keeps refs alive until threads finish
         self.lifecycle = LaunchController(config, self)
         self.lifecycle.state_changed.connect(self._set_card_running)
         self.lifecycle.playtime_changed.connect(self._update_playtime)
@@ -156,6 +152,7 @@ class LibraryPage(QWidget):
         self._sb_timer.setInterval(1200)
         self._sb_timer.timeout.connect(lambda: self._sb_set_idle(True))
         _bar.valueChanged.connect(lambda _v: self._sb_wake())
+        _bar.valueChanged.connect(lambda _: self._update_thumbnails())
         _bar.installEventFilter(self)
         layout.addWidget(self.scroll)
 
@@ -206,6 +203,7 @@ class LibraryPage(QWidget):
         """Re-position all visible cards using the container's flow layout."""
         ordered = [self._cards[g["id"]] for g in self._games if g["id"] in self._cards]
         self.container.reflow(ordered, self._flow_width())
+        self._update_thumbnails(force=True)
         self._recenter_empty_labels()
 
     def _recenter_empty_labels(self):
@@ -286,7 +284,7 @@ class LibraryPage(QWidget):
             self.container.setUpdatesEnabled(True)
 
     def _full_rebuild(self):
-        """Load all games from DB, create all cards, load all covers.
+        """Load all games from DB, create cards and reset the thumbnail queue.
         Does NOT show/hide — call _apply_filter() after."""
         # Tear down existing cards — hide and reparent to None so Qt destroys them
         for card in list(self._cards.values()):
@@ -336,47 +334,8 @@ class LibraryPage(QWidget):
             elif self.lifecycle.preparing(game["id"]):
                 card.set_running(False, launching=True)
 
-        # Kick off cover loading for all games — the worker composes finished
-        # covers off-thread (scale + corners + scrim). Sizes/DPR are captured
-        # here, AFTER _apply_card_width has updated the globals, so a rebuild
-        # triggered by a card-width change always composes at the new size.
-        self._thumb_gen += 1
-        screen = self.screen() or QApplication.primaryScreen()
-        dpr    = screen.devicePixelRatio() if screen else 1.0
-        # Covers already in THUMB_CACHE go on the cards right here, so they
-        # appear together with the cards (a small PNG each, ~1-2 ms) instead
-        # of streaming in one by one from the worker after a full-size decode.
-        # Only covers that are new or changed go to the worker, which also
-        # stores them for next time.
-        tasks = []
-        self._thumb_keys = set()
         _set_card_style_flags(self.config)
-        # Hover details: compose covers without the name-fade (the card adds
-        # it while hovered). Kept per page for the single-cover refresh too.
-        self._thumb_scrim = not theme._CARD_HOVER_DETAILS
-        for g in self._all_games:
-            _cov = g.get("cover_path")
-            if not _cov:
-                continue
-            _cp = _thumb_cache_path(_cov, theme.CARD_W, theme.COVER_H, theme.COVER_RADIUS, dpr,
-                                    self._thumb_scrim)
-            if _cp is None:          # cover file missing
-                continue
-            self._thumb_keys.add(_cp.name)
-            _img = QImage(str(_cp)) if _cp.exists() else QImage()
-            card = self._cards.get(g["id"])
-            if not _img.isNull() and card is not None:
-                _img.setDevicePixelRatio(dpr)
-                card.apply_composed_cover(_img, self._thumb_scrim)
-            else:
-                tasks.append((g["id"], _cov))
-        if tasks:
-            self._tw = ThumbnailWorker(tasks, theme.CARD_W, theme.COVER_H,
-                                       theme.COVER_RADIUS, dpr, self._thumb_gen,
-                                       scrim=self._thumb_scrim)
-            self._tw.loaded.connect(self._on_thumb_loaded)
-            self._tw.finished.connect(self._tw.deleteLater)
-            self._tw.start()
+        self._reset_thumbnails()
 
     def _apply_filter(self, filter_text: str = "", category_id: int = None,
                       _reflow: bool = True):
@@ -390,6 +349,8 @@ class LibraryPage(QWidget):
         visible, total = library_model.filter_games(
             self._all_games, filter_text, hidden=self._show_hidden, positions=positions)
         self._games = visible
+        if not visible:
+            self._update_thumbnails(force=True)
         self.last_count = -1 if (not visible and not getattr(self, "_initial_done", False)) else total
         self.view_count.emit(self.last_count)
 
@@ -517,15 +478,6 @@ class LibraryPage(QWidget):
             self._apply_filter(self._current_filter_text, self._current_category_id)
             self.status_message.emit(f"Categories updated for {game['name']}")
 
-    def _on_thumb_loaded(self, gid: int, img: QImage, gen: int):
-        # Drop emissions from a superseded worker — its covers were composed
-        # at a stale card size and would render wrong on the rebuilt cards.
-        if gen != self._thumb_gen:
-            return
-        if gid in self._cards:
-            card = self._cards[gid]
-            card.apply_composed_cover(img, getattr(self, "_thumb_scrim", True))
-
     def running_ids(self) -> set:
         return self.lifecycle.running_ids()
 
@@ -597,6 +549,7 @@ class LibraryPage(QWidget):
             if k in fresh:
                 game[k] = fresh[k]
         dlg = GameDialog(self.config, game, self.parent())
+        dlg.prefix_modified.connect(self.prefix_modified)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             d = dlg.result_data
             # Detect a Library<->Tools conversion so we can refresh the grid:
@@ -638,7 +591,7 @@ class LibraryPage(QWidget):
             if new_cover and Path(new_cover).exists():
                 self._refresh_single_cover(game["id"], new_cover)
             elif card and not new_cover:
-                card._set_placeholder()
+                self._refresh_single_cover(game["id"], "")
             # Keep master game list in sync for DnD / sort order
             for g in self._all_games:
                 if g["id"] == game["id"]:
@@ -700,6 +653,8 @@ class LibraryPage(QWidget):
         self.lifecycle.forget(gid)
         self._all_games = [g for g in self._all_games if g["id"] != gid]
         self._game_cats.pop(gid, None)
+        self._thumb_cache.pop(gid, None)
+        self._thumb_failed.discard(gid)
         card = self._cards.pop(gid, None)
         if card:
             card.hide()
@@ -1416,28 +1371,6 @@ class LibraryPage(QWidget):
         self._dw.finished.connect(self._dw.deleteLater)
         self._dw.download_cover(url, game["id"], game.get("name", ""))
 
-    def _refresh_single_cover(self, gid: int, path: str):
-        """Load and display a cover on a single card without a full reload."""
-        if gid not in self._cards:
-            return
-        screen = self.screen() or QApplication.primaryScreen()
-        dpr    = screen.devicePixelRatio() if screen else 1.0
-        # Pass the CURRENT generation without incrementing — bumping it here
-        # would orphan an in-flight full-rebuild worker's remaining covers.
-        # Carrying the current gen means this refresh is correctly dropped in
-        # _on_thumb_loaded if a rebuild supersedes it before delivery.
-        tw = ThumbnailWorker([(gid, path)], theme.CARD_W, theme.COVER_H,
-                             theme.COVER_RADIUS, dpr, self._thumb_gen,
-                             scrim=getattr(self, "_thumb_scrim", True))
-        tw.loaded.connect(self._on_thumb_loaded)
-        # Remove from the live-workers list only after the thread is fully done,
-        # then let deleteLater clean up the Qt object.  Storing in a list (not a
-        # single slot) prevents a second call from GC-ing a still-running thread.
-        tw.finished.connect(lambda: self._single_cover_workers.discard(tw))
-        tw.finished.connect(tw.deleteLater)
-        self._single_cover_workers.add(tw)
-        tw.start()
-
     def _on_cover_downloaded(self, gid: int, path: str):
         con = db_con()
         # Delete old cover file if different from the new one
@@ -1517,7 +1450,7 @@ class LibraryPage(QWidget):
                 g["cover_path"] = ""
                 break
         if gid in self._cards:
-            self._cards[gid]._set_placeholder()
+            self._refresh_single_cover(gid, "")
 
 
 # ── Category Assign Dialog (shown when editing/adding a game) ─────────────────

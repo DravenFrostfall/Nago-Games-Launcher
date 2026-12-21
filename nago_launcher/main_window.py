@@ -329,6 +329,9 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+        for page in (self.library_page, self.tools_page):
+            page._thumb_timer.stop()
+
         # ── 2. Disconnect + stop all background QThreads ──────────────────────
         # This prevents signals firing into widgets that are being deleted,
         # which is a primary cause of SIP use-after-free crashes on shutdown.
@@ -716,8 +719,6 @@ class MainWindow(QMainWindow):
         self.tools_page.game_launched.connect(self._on_game_launched)
         for _pg in (self.library_page, self.tools_page):
             _pg.game_exited.connect(self._on_game_exited)
-            _pg.prefixes_changed.connect(lambda: self._prefix_stats.refresh_list())
-            _pg.lifecycle.prefix_exited.connect(lambda path: self._prefix_stats.remeasure(path))
         # Library<->Tools conversion: the edited page rebuilds itself; the
         # sibling page must rebuild too so the entry appears on / vanishes from
         # the other grid. Cross-wire each page's converted signal to the other.
@@ -790,6 +791,11 @@ class MainWindow(QMainWindow):
         # actually touches the disk (startup once, then only what changed).
         self._prefix_stats = PrefixStats(self)
         self._prefix_stats.updated.connect(self._on_prefix_stats)
+        for page in (self.library_page, self.tools_page, self.history_page):
+            page.prefixes_changed.connect(self._prefix_stats.refresh_list)
+        for page in (self.library_page, self.tools_page):
+            page.lifecycle.prefix_exited.connect(self._prefix_stats.remeasure)
+            page.prefix_modified.connect(self._prefix_stats.remeasure)
         # The count is a cheap folder listing, so it shows as soon as the
         # window is up ("… · calculating…"); the size walk waits a few seconds
         # so it doesn't compete with NAGO's own startup I/O.
@@ -1420,6 +1426,7 @@ class MainWindow(QMainWindow):
             card = lp._cards.get(dup["id"])
             if card is not None and "playtime_minutes" in sets:
                 card.update_playtime(sets["playtime_minutes"])
+            self._prefix_stats.refresh_list()
             self._history_changed()
             self._set_status(f"{name}: History merged into the Library entry")
             return
@@ -1473,6 +1480,7 @@ class MainWindow(QMainWindow):
         lp._cards[new_id] = card
         lp._apply_filter(lp._current_filter_text, lp._current_category_id)
         _NAGOLog.session(f"[history] restored {name} → game {new_id}")
+        self._prefix_stats.refresh_list()
         self._history_changed()
         self._set_status(f"Restored {name} to your library")
 
@@ -1507,9 +1515,10 @@ class MainWindow(QMainWindow):
         for _pg in _pages:
             _pg._initial_reload()
         _cards_ms = int((time.perf_counter() - _t) * 1000)
-        _keep = set(getattr(self.library_page, "_thumb_keys", set())) \
-            | set(getattr(self.tools_page, "_thumb_keys", set()))
-        threading.Thread(target=_prune_thumb_cache, args=(_keep,),
+        # Include offscreen games. Stat their originals on the pruning thread.
+        snapshots = [([g["cover_path"] for g in page._all_games if g.get("cover_path")],
+                      page._thumb_spec) for page in _pages if page._thumb_spec]
+        threading.Thread(target=_prune_thumb_cache, args=(snapshots,),
                          daemon=True).start()
 
         def _settings():
@@ -1871,6 +1880,7 @@ class MainWindow(QMainWindow):
         # tool; anywhere else adds a game.
         _as_tool = self.stack.currentWidget() is self.tools_page
         dlg = GameDialog(self.config, parent=self, as_tool=_as_tool)
+        dlg.prefix_modified.connect(self._prefix_stats.remeasure)
         _accepted = dlg.exec() == QDialog.DialogCode.Accepted
         # The modal grabbed input; if the mouse left while it was up, the
         # button never received Leave and :hover sticks. Clear it either way.
@@ -1959,7 +1969,7 @@ class MainWindow(QMainWindow):
                     _slug = slugify(d["name"])
                     _nid  = new_id
                     def _bg_cover_done(_gid_ignored: int, path: str,
-                                       slug=_slug, nid=_nid, wref=cover_worker):
+                                       slug=_slug, nid=_nid):
                         try:
                             ART_PATH.mkdir(parents=True, exist_ok=True)
                             ext   = Path(path).suffix or ".png"
@@ -1971,19 +1981,17 @@ class MainWindow(QMainWindow):
                                          (str(final), nid))
                             _con.commit()
                             _con.close()
-                            for g in self._all_games:
+                            page = self.tools_page if nid in self.tools_page._cards else self.library_page
+                            for g in page._all_games:
                                 if g["id"] == nid:
                                     g["cover_path"] = str(final)
                                     break
-                            self._refresh_single_cover(nid, str(final))
-                            self.status_message.emit("Cover saved!")
+                            page._refresh_single_cover(nid, str(final))
+                            self._set_status("Cover saved!")
                         except Exception as e:
                             _NAGOLog.session(f"[warn] _add_game bg cover: {e}")
-                        finally:
-                            self._single_cover_workers.discard(wref)
                     cover_worker.cover_downloaded.connect(_bg_cover_done)
                     cover_worker.finished.connect(cover_worker.deleteLater)
-                    self._single_cover_workers.add(cover_worker)
 
                 # Import Steam playtime immediately for Steam-type games
                 if d["game_type"] == "steam" and d.get("exe_path"):

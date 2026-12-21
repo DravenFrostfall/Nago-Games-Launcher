@@ -45,6 +45,15 @@ from .. import tooltips as tips
 
 
 class PrefixTools:
+    def _track_prefix_job(self, worker, path):
+        def finished():
+            try:
+                self.prefix_modified.emit(str(path))
+            except RuntimeError:
+                pass  # Dialog closed while the tool was running.
+
+        worker.finished.connect(finished)
+
     def _build_prefix_tools(self):
         # ── Proton selector + prefix tool buttons ─────────────────────────
         default_proton = configured_proton(self.game, self.config)
@@ -567,6 +576,7 @@ class PrefixTools:
 
         worker.finished_ok.connect(_on_done)
         worker.failed.connect(_on_failed)
+        self._track_prefix_job(worker, env.get("WINEPREFIX", ""))
         worker.finished.connect(worker.deleteLater)
         if not worker.start_or_fail(_on_failed):
             return
@@ -633,6 +643,7 @@ class PrefixTools:
                 pass  # dialog closed while running
 
         worker.done.connect(_on_done)
+        self._track_prefix_job(worker, env.get("WINEPREFIX", ""))
         worker.finished.connect(worker.deleteLater)
         if not worker.start_or_fail(_on_done):
             return
@@ -963,6 +974,7 @@ class PrefixTools:
         worker.finished_ok.connect(_on_done)
         worker.failed.connect(_on_failed)
         worker.cancelled.connect(_on_cancelled)
+        self._track_prefix_job(worker, pfx)
         # Header before start: the worker's own lines (the DPI step) belong
         # under this run's banner, not above it.
         _NAGOLog.launch(f"[run-in-prefix] {exe_name} → prefix={pfx}  proton={proton_arg}  umu={umu_bin}")

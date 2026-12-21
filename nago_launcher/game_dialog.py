@@ -32,6 +32,7 @@ class GameDialog(
 ):
     # Shader cache size measured off the UI thread (bytes, -1 = none).
     _sc_size_ready = pyqtSignal(int)
+    prefix_modified = pyqtSignal(str)
 
     def __init__(self, config: dict, game: dict = None, parent=None,
                  as_tool: bool = False):

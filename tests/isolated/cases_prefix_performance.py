@@ -209,3 +209,60 @@ class PrefixPerformanceTests(DesktopCase):
             stats._run_du(["folder"])
         self.assertIsNone(stats.size_of("folder"))
         self.assertIn("unavailable", stats.summary())
+
+    def test_live_status_follows_creation_growth_and_trash_without_polling(self):
+        stats = launch.PrefixStats()
+        stats._debounce.setInterval(40)
+        updates = []
+        stats.updated.connect(lambda: updates.append(stats.summary()))
+
+        def wait_until(done):
+            deadline = time.monotonic() + 4
+            while not done() and time.monotonic() < deadline:
+                QTest.qWait(10)
+            self.assertTrue(done(), updates)
+
+        with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            stats.refresh_list()
+            wait_until(lambda: updates == ["no prefixes"])
+            pfx = self.folder / "New@4"
+            drive = pfx / "drive_c"
+            drive.mkdir(parents=True)
+            (pfx / "system.reg").touch()
+            wait_until(lambda: stats.size_of(pfx) is not None)
+            old = stats.size_of(pfx)
+            self.assertIn("1 prefix ·", updates[-1])
+            (drive / "new.bin").write_bytes(b"x" * 131072)
+            wait_until(lambda: (stats.size_of(pfx) or 0) > old)
+            pfx.rename(self.root / "Trash")
+            wait_until(lambda: updates[-1] == "no prefixes")
+            self.assertIsNone(stats.size_of(pfx))
+            self.assertFalse(stats._debounce.isActive())
+
+    def test_replaced_prefix_rejects_old_scan_and_only_remeasures_dirty_folder(self):
+        stats = launch.PrefixStats()
+        aliases = {"old": "old", "kept": "kept"}
+        stats._on_listed(aliases)
+        stats._on_measured({"old": 100, "kept": 200})
+        with patch.object(threading, "Thread") as worker:
+            stats.remeasure("old")
+            stats._on_listed({"kept": "kept"})
+            stats._on_listed(aliases)
+            stats._on_measured({"old": 500})
+            self.assertIsNone(stats.size_of("old"))
+            self.assertEqual(stats.size_of("kept"), 200)
+            self.assertEqual(worker.call_args.kwargs["args"], (["old"],))
+            stats._on_measured({"old": 40})
+            self.assertEqual(stats.size_of("old"), 40)
+
+    def test_removal_during_failed_batch_retries_survivors_once(self):
+        stats = launch.PrefixStats()
+        with patch.object(threading, "Thread") as worker:
+            stats._on_listed({"old": "old", "kept": "kept"})
+            stats.start_measuring()
+            stats._on_listed({"kept": "kept"})
+            stats._on_measured({"old": None, "kept": None})
+            self.assertEqual(worker.call_args.kwargs["args"], (["kept"],))
+            stats._on_measured({"kept": None})
+            self.assertEqual(worker.call_count, 2)
+            self.assertIn("unavailable", stats.summary())

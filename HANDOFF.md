@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 20 Dec 2026 by Codex on `develop`._
+_Last updated 21 Dec 2026 by Codex on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -45,6 +45,8 @@ paths until recovery. A reused temporary name must never redirect a launch.
 Remap installer paths through linked roots. Delay Use Selected cleanup until
 the insert commits. Recheck executable and install folder before Use Old.
 Keep independent nested prefixes separate from borrowers during deletion.
+PrefixStats coalesces shallow directory notifications and ignores superseded
+sizes. Keep tool and restore completion signals for deep changes without polling.
 Treat partial du results as unavailable. Preserve History pins and ownership.
 Known display issue: a hard-linked file shared across prefixes counts once
 in a batch but can count again after an individual size refresh.
@@ -117,7 +119,10 @@ Disabling upscaling preserves both settings.
   rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
   for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
   [grid results](docs/performance-grid.md) before changing the live library.
-  Cached covers slow jumps and drag still assumes every card exists.
+  Step 4 uses library_thumbnails.py for both grids. Keep cache reads off the
+  UI thread, retain offscreen disk keys and reject stale batches. Check fast
+  jumps and reversals with detailed covers at 200%. Drag still assumes every
+  card exists. The pooled renderer stays in benchmarks.
 
 ## Preserve these behaviors
 

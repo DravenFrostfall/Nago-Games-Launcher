@@ -35,3 +35,39 @@ The harness alternates which renderer runs first. It verifies visible IDs, title
 2. Make drag hit testing and gap placement use the full ordered IDs. The current drag code assumes every widget exists. Pin the source during auto-scroll and test cancellation, filtered lists and category ordering. The benchmark calls the reorder handler directly.
 3. Exercise live animations, menus, focus, selection, editing, background updates, backup and prefix badges while scrolling. Verify state after leaving and returning to a game. The prototype assumes a static library with no running games.
 4. Only consider rollout after scroll latency and interaction parity are verified. The 50-game case saved about 3 MiB and had slower jumps.
+
+## Step 4 · Thumbnail loading and scrolling
+
+The Library and Tools now request visible covers first, then two rows on each side.
+Each page runs one batch of up to six images at a time. Scroll changes replace the
+remaining queue. The in-memory image cache targets 32 MiB per grid and always
+keeps enough space for the buffered rows at the current display scale. This
+budget excludes widget, placeholder and Qt rendering costs. Cached PNG reads,
+composition and startup cache cleanup run in the background. Shadow painting
+checks the affected rows, with a full pass during drag.
+
+Medians of three offscreen runs per version, 1082 × 708 viewport at 100%.
+All games had playtime. The 250-cover fixture uses simple generated JPEGs and a
+warm disk cache. The production renderer still creates a widget for each game.
+
+| Production grid | Before | Step 4 |
+|---|---:|---:|
+| 250 covers, synchronous rebuild | 509 ms | 321 ms |
+| App ready | 1,016 ms | 813 ms |
+| Resident memory at settling | 143 MiB | 101 MiB |
+| Median scroll step | 4.95 ms | 4.49 ms |
+| 95th percentile step | 6.42 ms | 6.63 ms |
+| Jump to bottom, two event passes | 4.85 ms | 7.55 ms |
+| Additional wait for bottom artwork including buffer | 0 ms | 24.98 ms |
+| Return to top | 5.26 ms | 5.57 ms |
+| 1,000 plain games, median scroll step | 9.57 ms | 8.13 ms |
+| 1,000 plain games, 95th percentile step | 11.85 ms | 12.69 ms |
+
+Startup and memory show the clearest benefits. Slow scroll steps did not
+consistently improve. A jump outside the memory cache can briefly show names
+before covers arrive. The benchmark drains artwork between steps to verify
+card contents, so it cannot measure sustained scrolling. The pooled prototype's
+jump fell from 20.88 to 12.54 ms plus 21.63 ms for buffered artwork. Both
+renderers produced matching settled captures with cached covers. Keep the pool
+experimental. Test continuous scrolling, scrollbar jumps, high DPI and detailed
+artwork on a real display.

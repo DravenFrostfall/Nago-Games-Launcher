@@ -48,6 +48,7 @@ class _LibraryGrid(QWidget):
         self._accent_color: str = "#6366f1"
 
         # Flow state
+        self._first_index = 0
         self._cols: int = 1
         self._ordered: list = []   # list of GameCard, in display order
 
@@ -125,6 +126,7 @@ class _LibraryGrid(QWidget):
         """Position all visible cards. Called by LibraryPage after any
         show/hide change or resize."""
         self._ordered = ordered
+        self._first_index = 0
         cols = self._col_count(viewport_w)
         self._cols = cols
         for i, card in enumerate(ordered):
@@ -498,7 +500,15 @@ class _LibraryGrid(QWidget):
         m      = _SHADOW_M
         dirty  = event.rect()
         p      = QPainter(self)
-        for card in self._ordered:
+        cards = self._ordered
+        if self._drag_gap_idx is None:
+            # During a drag, cards can move independently of their list index.
+            stride = theme.CARD_H + self._GAP_Y
+            first = (dirty.top() - self._PAD_Y - m - _SHADOW_OY) // stride
+            stop = (dirty.bottom() - self._PAD_Y + m) // stride + 1
+            offset = self._first_index
+            cards = cards[max(0, first * self._cols - offset):max(0, stop * self._cols - offset)]
+        for card in cards:
             if card.isVisible():
                 geo = card.geometry()
                 # Only draw shadows intersecting the dirty region — during a

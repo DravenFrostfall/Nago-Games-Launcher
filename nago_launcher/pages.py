@@ -355,6 +355,7 @@ class HistoryPage(QWidget):
     puts one back in the Library; Remove from History forgets it."""
 
     restore_requested = pyqtSignal(int)
+    prefixes_changed = pyqtSignal()
     view_count = pyqtSignal(int)
 
     def __init__(self, parent=None):
@@ -643,6 +644,7 @@ class HistoryPage(QWidget):
             _NAGOLog.session(f"[history] remove {hid}: {e}")
             NAGOMessageBox.critical(self, "Remove from History", str(e))
             return
+        self.prefixes_changed.emit()
         _hi = (row.get("icon_path") or "").strip()
         if _hi and Path(_hi).resolve().is_relative_to(ART_PATH.resolve()):
             try:

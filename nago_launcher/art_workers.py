@@ -311,10 +311,16 @@ def _thumb_cache_path(cover: str, cover_w: int, cover_h: int,
     return THUMB_CACHE / (hashlib.sha1(key.encode()).hexdigest() + ".png")
 
 
-def _prune_thumb_cache(keep: set) -> None:
+def _prune_thumb_cache(snapshots) -> None:
     """Delete cached covers no longer used (cover replaced, card size or
     display scale changed, game removed). Run off the UI thread, at start."""
     try:
+        keep = set()
+        for paths, spec in snapshots:
+            for path in paths:
+                key = _thumb_cache_path(path, *spec)
+                if key:
+                    keep.add(key.name)
         for f in THUMB_CACHE.glob("*.png"):
             if f.name not in keep:
                 try:
@@ -369,6 +375,19 @@ class ThumbnailWorker(_NAGOThread):
 
         for gid, path in self.tasks:
             try:
+                if self.isInterruptionRequested():
+                    return
+                _cp = _thumb_cache_path(path, self._cover_w, self._cover_h,
+                                        self._radius, dpr, self._scrim)
+                if _cp is None:
+                    continue
+                if _cp.is_file():
+                    cached = QImage(str(_cp))
+                    if (cached.width(), cached.height()) == (pw, ph):
+                        cached = cached.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+                        cached.setDevicePixelRatio(dpr)
+                        self.loaded.emit(gid, cached, self._generation)
+                        continue
                 src = QImage(path)
                 if src.isNull():
                     continue
@@ -422,18 +441,17 @@ class ThumbnailWorker(_NAGOThread):
                     cp.drawRect(0, ph - grad_h, pw, grad_h)
                 cp.end()
 
-                # Keep it for the next start (see THUMB_CACHE). Write-then-
-                # rename, so a start reading the cache never sees half a file.
-                _cp = _thumb_cache_path(path, self._cover_w, self._cover_h,
-                                        self._radius, dpr, self._scrim)
-                if _cp is not None:
+                # Use the key from before decoding even if the source changed.
+                try:
+                    _cp.parent.mkdir(parents=True, exist_ok=True)
+                    _tmp = _cp.with_suffix(f".{os.getpid()}.{id(self)}.tmp")
                     try:
-                        _cp.parent.mkdir(parents=True, exist_ok=True)
-                        _tmp = _cp.with_suffix(".tmp")
                         if out.save(str(_tmp), "PNG"):
                             os.replace(_tmp, _cp)
-                    except OSError:
-                        pass
+                    finally:
+                        _tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
                 # Tag DPR on the image — QPixmap.fromImage preserves it, so the
                 # cover displays at logical cover_w × cover_h on screen.

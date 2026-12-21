@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import pyqtSignal, QObject
+from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from .db import db_con
@@ -778,7 +778,7 @@ class PrefixStats(QObject):
     scan, and keep late exits queued even if du is already walking that path.
     """
     updated = pyqtSignal()
-    _listed = pyqtSignal(object)
+    _listed = pyqtSignal(object, object)
     _measured = pyqtSignal(dict)
 
     def __init__(self, parent=None):
@@ -791,6 +791,14 @@ class PrefixStats(QObject):
         self._scanning = False
         self._rescan = False
         self._measure_enabled = False
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._folder_changed)
+        self._watched = {}
+        self._dirty = set()
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(750)
+        self._debounce.timeout.connect(self.refresh_list)
         self._listed.connect(self._on_listed)
         self._measured.connect(self._on_measured)
 
@@ -838,18 +846,37 @@ class PrefixStats(QObject):
         self._scanning = True
         threading.Thread(target=self._discover, name="nago-prefix-list", daemon=True).start()
 
+    def _folder_changed(self, path):
+        # A burst of Wine writes or a move through staging needs one refresh.
+        owner = self._watched.get(path)
+        if owner:
+            self._dirty.add(owner)
+        self._debounce.start()
+
     def _discover(self):
+        watches = {}
         try:
             aliases = self._collect_dirs()
+            root = get_prefixes_root()
+            for folder in (root, root / PENDING):
+                if folder.is_dir():
+                    watches[str(folder)] = None
+            # Shallow watches only. Never subscribe recursively to game trees.
+            for path in set(aliases.values()):
+                watches[path] = path
+                for child in ("drive_c", "pfx/drive_c"):
+                    drive = Path(path) / child
+                    if drive.is_dir() and not drive.is_symlink():
+                        watches[str(drive)] = path
         except (OSError, sqlite3.Error, ValueError) as exc:
             _NAGOLog.session(f"[prefix-stats] discovery failed: {exc}")
             aliases = None
         try:
-            self._listed.emit(aliases)
+            self._listed.emit(aliases, watches)
         except RuntimeError:
             return  # Window closed while the filesystem was busy.
 
-    def _on_listed(self, aliases):
+    def _on_listed(self, aliases, watches=None):
         self._scanning = False
         if self._rescan:
             self._rescan = False
@@ -857,8 +884,23 @@ class PrefixStats(QObject):
             return
         if aliases is None:
             return  # Keep the last complete snapshot on transient errors.
+        if watches is not None:
+            current = set(self._watcher.directories())
+            if removed := current - watches.keys():
+                self._watcher.removePaths(list(removed))
+            if added := watches.keys() - current:
+                self._watcher.addPaths(list(added))
+            self._watched = watches
         self._aliases = aliases
+        previous = self._dirs
         self._dirs = set(aliases.values())
+        # A deleted folder can be recreated at the same path while du is
+        # walking the old one. Queue a fresh pass even if it is still active.
+        changed = (self._dirty | (self._dirs - previous)) & self._dirs
+        self._dirty.clear()
+        for path in changed:
+            self._sizes.pop(path, None)
+        self._pending.update(changed & self._active)
         self._pending.intersection_update(self._dirs)
         for path in self._sizes.keys() - self._dirs:
             del self._sizes[path]
@@ -885,6 +927,7 @@ class PrefixStats(QObject):
             return
         self._pending.add(known)
         self._pump()
+        self.updated.emit()
 
     def summary(self) -> str:
         n = len(self._dirs)
@@ -933,8 +976,12 @@ class PrefixStats(QObject):
             return  # Window closed during the walk.
 
     def _on_measured(self, sizes):
+        # Removing a prefix during du can invalidate the entire batch.
+        if self._active - self._dirs:
+            self._pending.update(p for p, size in sizes.items()
+                                 if size is None and p in self._dirs)
         for path, size in sizes.items():
-            if path in self._dirs:
+            if path in self._dirs and path not in self._pending:
                 self._sizes[path] = size
         self._active.clear()
         self._pump()
