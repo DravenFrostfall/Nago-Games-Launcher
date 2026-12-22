@@ -55,7 +55,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._tool_actions = {}
 
         def tool(name, install):
-            status = _ElideLabel(tooltip=name not in ("patcher", "asi"))
+            status = _ElideLabel(tooltip=name not in ("patcher", "asi", "opti", "wt"))
             status.setFixedHeight(20)
             button = ToolActionButton()
             self._bind_tool(name, button, install)
@@ -200,7 +200,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         Centralizes the setText/setProperty/unpolish/polish/setFixedHeight
         incantation that was duplicated across every status refresher."""
         pill.setText(text)
-        if pill in (self._patcher_ver_pill, self._asi_ver_pill):
+        if pill in (self._patcher_ver_pill, self._asi_ver_pill, self._opti_ver_pill, self._wt_ver_pill):
             pill.setToolTip(text)
         pill.setProperty("pillState", state)
         pill.style().unpolish(pill)

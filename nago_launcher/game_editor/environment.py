@@ -130,16 +130,16 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "") -> QWidget:
                 if st["missing"] else "")
         if problems:
             lbl.setStyleSheet(f"color: {_warn};")
-            lbl.setText(f"WINEDLLOVERRIDES: Wine ignores “{problems[0]}” — "
-                        "a mode is n, b, n,b, b,n or empty")
+            lbl.setText(f"Wine ignores “{problems[0]}”. Use n, b, n,b, b,n or nothing")
             lbl.setToolTip(tips.dll_hint_bad(problems[0]))
         elif clash:
             lbl.setStyleSheet(f"color: {_warn};")
-            lbl.setText(f"{clash}.dll is already in the game folder, so OptiScaler is skipped"
-                        + (" (see Display)" if isinstance(_o, tuple) else "")
-                        + (" · also has " + ", ".join(f"{d}.dll" for d in st["missing"])
-                           if st["missing"] else ""))
-            lbl.setToolTip(lbl._full)
+            text = f"OptiScaler is skipped: the game has its own {clash}.dll"
+            lbl.setText(text)
+            # The line has no room for the rest.
+            lbl.setToolTip(text + (". Pick another name in Display." if isinstance(_o, tuple) else ".")
+                           + ("\n\nAlso in the game folder: "
+                              + ", ".join(f"{d}.dll" for d in st["missing"]) if st["missing"] else ""))
         elif _has:
             lbl.setStyleSheet(f"color: {_hint};")
             lbl.setText(_has)

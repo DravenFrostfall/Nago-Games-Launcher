@@ -336,7 +336,7 @@ class SettingsLayout:
             _tight_btn(_b, 32)
         self._gog_code_input.setFixedWidth(210)
         self._gog_code_input.setPlaceholderText("Paste the redirect URL")
-        self.comet_username_input.setFixedWidth(180)
+        self.comet_username_input.setFixedWidth(168)    # leaves "Downloading 100%" its room
         self.comet_username_input.setPlaceholderText("Player name")
         comet = tile(5, 0, "shooting-star", "GOG comet", "GOG achievements, friends, lobbies",
                      self._comet_ver_pill, self._gog_login_link, self._gog_code_input,

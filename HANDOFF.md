@@ -280,7 +280,9 @@ Install only on explicit click, including after a channel change. NW.js stays lo
 The GOG comet card is one line and shows only the current step (_show_gog_step):
 sign-in link, then paste box, then player name and Sign out. The link opens the
 browser and arms clipboard detection for two minutes. Messages use one elided
-line under it, full text on hover. The Settings window must stay 749 px high at
+line under it, full text on hover. Tool rows show only the new version of an update,
+with both on hover, and short progress words. cases_settings.py checks they fit:
+keep new wording short instead of letting it end in "…". The Settings window must stay 749 px high at
 every step (cases_settings.py): the next full row would make it jump by 80.
 NAGO skips comet when the saved player name is blank.
 Stage 4 skips worker pools for cached Gamescope support and fresh GOG

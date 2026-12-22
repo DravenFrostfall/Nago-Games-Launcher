@@ -89,7 +89,7 @@ def _difference(name, current, latest):
     available = tuple(map(int, new[0].removesuffix("-next").split(".")))
     if available <= installed:
         return ""
-    return f"→ {latest}" if name == "asi" else f"{current} → {latest}"
+    return f"→ {latest}" if name in ("asi", "wt") else f"{current} → {latest}"
 
 
 class ToolUpdates:
@@ -137,6 +137,7 @@ class ToolUpdates:
             text = optiscaler.optiscaler_version_label(version)
         elif name in ("asi", "patcher"):
             text = version[:10]
+        now_label = text
         if not installed:
             action, tip, text, state = "install", tips.install(NAMES[name]), "Not installed", "warn"
         elif diff:
@@ -149,6 +150,8 @@ class ToolUpdates:
         if key in self._tool_checks and action != "update":
             text, state = "Checking…", "pending"
         self._set_pill(pill, text, state)
+        if action == "update" and diff.startswith("→"):
+            pill.setToolTip(f"Installed: {now_label}\nAvailable: {diff[2:]}")
         if name in ("asi", "patcher") and version and state == "ok":
             pill.setToolTip(tips.build(version))
 

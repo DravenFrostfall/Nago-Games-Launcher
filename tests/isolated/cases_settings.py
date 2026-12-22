@@ -577,6 +577,43 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         page._refresh_gog_login_state()
         self.assertTrue(page._gog_note.isHidden())
 
+    def test_tool_status_lines_fit_their_rows(self):
+        # Versions as long as the real ones, and every progress message.
+        from nago_launcher import pages, theme
+        from nago_launcher.settings import updates
+        theme._apply_stylesheet(self.app, profile.load_config())
+        self.addCleanup(self.app.setStyleSheet, "")
+        self.replace(gog, "get_comet_version", return_value="v0.13.1")
+        self.replace(gog, "gog_is_logged_in", return_value=True)    # its fullest row
+        page = settings_page.SettingsPage(profile.load_config())
+        self.replace(page, "_tools_opened")
+        window = pages.SettingsDialog(page, None)
+        self.addCleanup(window.close)
+        window.show()
+        page._v2_go("tools")
+        page._opti_channel_bar.button(1).click()
+        builds = {"umu": ("1.12.0", "1.12.1"), "lud": ("0.30.10", "v0.31.10"),
+                  "comet": ("v0.13.1", "v0.14.2"), "reshade": ("6.9.1", "6.10.0"),
+                  "wt": ("20260125-next", "20261212-next"), "asi": ("v10.1.2", "v10.1.13"),
+                  "patcher": ("2026-12-10-abcdef12", "2026-12-14-123abcde"),
+                  "opti": ("v10.0.0-pre1_20261219_ce7aba6e", "v10.0.0-pre12_20261221_aa7aba6e")}
+        self.assertEqual(set(builds), set(updates.NAMES))
+        page._checks = {}
+        for name, (current, latest) in builds.items():
+            pill = getattr(page, f"_{name}_ver_pill")
+            for new in (latest, current):
+                page._checks[page._tool_key(name)] = dict(current=current, latest=new, attempt=1)
+                page._show_tool(name, current, True)
+                self.app.processEvents()
+                self.assertEqual(pill.text(), pill._full, name)
+                if name in ("opti", "wt") and new == latest:
+                    self.assertIn("Installed: ", pill.toolTip())
+            for text in ("Checking…", "Up to date", "Downloading 100%", "Verifying…", "Unpacking…",
+                         "Extracting…", "Check failed", "Not installed"):
+                pill.setText(text)
+                self.app.processEvents()
+                self.assertEqual(pill.text(), text, name)
+
     def test_settings_window_keeps_its_height_at_every_gog_step(self):
         # The owner's rule: no window grows without their say-so (AGENTS.md).
         from PyQt6.QtWidgets import QScrollArea

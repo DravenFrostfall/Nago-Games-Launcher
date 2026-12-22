@@ -183,11 +183,12 @@ def optipatcher_file() -> "Path | None":
 
 
 def optiscaler_update_text(current: str, latest: str) -> str:
-    """Short text for what an OptiScaler update would change, '' when nothing.
+    """What an OptiScaler update would bring, '' when nothing. The new build
+    only: both together don't fit the row (the old one is in its tooltip).
     (The ASI loader and OptiPatcher are separate projects with their own
     Settings rows and update checks.)"""
     if latest and current.lstrip("v") != latest.lstrip("v"):
-        return f"{optiscaler_version_label(current) or '—'} → {optiscaler_version_label(latest)}"
+        return f"→ {optiscaler_version_label(latest)}"
     return ""
 
 
@@ -509,7 +510,7 @@ class OptiScalerInstallWorker(_NAGOThread):
         tmp = OPTISCALER_HOME / f"download-{self.channel}.7z.tmp"
         work = None
         try:
-            self.progress.emit("Querying releases…")
+            self.progress.emit("Checking…")
             tag, url, digest = _latest_release(self.channel)
             if not url:
                 self.failed.emit(f"No OptiScaler {self.channel} build with a .7z archive "
@@ -519,8 +520,7 @@ class OptiScalerInstallWorker(_NAGOThread):
                 self.finished_ok.emit(tag)
                 return
             OPTISCALER_HOME.mkdir(parents=True, exist_ok=True)
-            shown = optiscaler_version_label(tag)
-            self.progress.emit(f"Downloading ({shown})…")
+            self.progress.emit("Downloading…")
             with _requests().get(url, stream=True, timeout=300) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length", 0))
@@ -532,7 +532,7 @@ class OptiScalerInstallWorker(_NAGOThread):
                         f.write(chunk)
                         done += len(chunk)
                         if total:
-                            self.progress.emit(f"Downloading ({shown})… {(done * 100) // total}%")
+                            self.progress.emit(f"Downloading {(done * 100) // total}%")
             self.progress.emit("Verifying…")
             _verify_digest(tmp, digest)
             self.progress.emit("Unpacking…")

@@ -88,7 +88,7 @@ class UmuInstallWorker(_NAGOThread):
 
     def run(self):
         try:
-            self.progress.emit("Querying releases…")
+            self.progress.emit("Checking…")
             r = _requests().get(
                 _UMU_RELEASES_API,
                 headers={"Accept": "application/vnd.github+json"},
@@ -132,7 +132,7 @@ class UmuInstallWorker(_NAGOThread):
             if UMU_BIN.exists() and tag:
                 current = (read_config("umu_version") or "").strip()
                 if current.lstrip("v") == tag.lstrip("v"):
-                    self.progress.emit("Already up to date.")
+                    self.progress.emit("Up to date")
                     self.finished_ok.emit(tag)
                     return
 
@@ -141,7 +141,7 @@ class UmuInstallWorker(_NAGOThread):
 
             # Download
             asset_name = asset_url.rsplit("/", 1)[-1]
-            self.progress.emit(f"Downloading ({tag})…")
+            self.progress.emit("Downloading…")
             with _requests().get(asset_url, stream=True, timeout=120) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length", 0))
@@ -154,11 +154,11 @@ class UmuInstallWorker(_NAGOThread):
                         done += len(chunk)
                         if total:
                             pct = (done * 100) // total
-                            self.progress.emit(f"Downloading ({tag})… {pct}%")
+                            self.progress.emit(f"Downloading {pct}%")
 
             # Verify checksum if GitHub returned one (e.g. "sha256:138ce4b…")
             if asset_digest and ":" in asset_digest:
-                self.progress.emit("Verifying checksum…")
+                self.progress.emit("Verifying…")
                 algo, expected = asset_digest.split(":", 1)
                 expected = expected.strip().lower()
                 if algo.lower() in ("sha256", "sha512", "sha1"):
@@ -182,7 +182,7 @@ class UmuInstallWorker(_NAGOThread):
                 tmp_path.chmod(0o755)
                 os.replace(tmp_path, UMU_BIN)
             else:
-                self.progress.emit("Extracting umu-run…")
+                self.progress.emit("Extracting…")
                 # Determine open mode from extension
                 if asset_name.endswith(".tar.gz"):
                     mode = "r:gz"
@@ -647,13 +647,13 @@ class WinetricksInstallWorker(_NAGOThread):
 
     def run(self):
         try:
-            self.progress.emit("Checking winetricks…")
+            self.progress.emit("Checking…")
             TOOLS_HOME.mkdir(parents=True, exist_ok=True)
 
             resp = _winetricks_response()
             if resp.status_code == 304:
                 # Server confirms nothing changed — already up to date.
-                self.progress.emit("Already up to date.")
+                self.progress.emit("Up to date")
                 version = get_winetricks_version() or "installed"
                 self.finished_ok.emit(version)
                 return
@@ -831,7 +831,7 @@ class CometInstallWorker(_NAGOThread):
 
     def run(self):
         try:
-            self.progress.emit("Querying releases…")
+            self.progress.emit("Checking…")
             r = _requests().get(
                 _COMET_RELEASES_API,
                 headers={"Accept": "application/vnd.github+json"},
@@ -868,13 +868,13 @@ class CometInstallWorker(_NAGOThread):
             if COMET_BIN.exists() and tag:
                 current = (read_config("comet_version") or "").strip()
                 if current.lstrip("v") == tag.lstrip("v"):
-                    self.progress.emit("Already up to date.")
+                    self.progress.emit("Up to date")
                     self.finished_ok.emit(tag)
                     return
 
             COMET_HOME.mkdir(parents=True, exist_ok=True)
             tmp_path = COMET_HOME / "comet-download.tmp"
-            self.progress.emit(f"Downloading ({tag})…")
+            self.progress.emit("Downloading…")
             with _requests().get(asset_url, stream=True, timeout=180) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length", 0))
@@ -887,7 +887,7 @@ class CometInstallWorker(_NAGOThread):
                         done += len(chunk)
                         if total:
                             self.progress.emit(
-                                f"Downloading ({tag})… {(done * 100) // total}%")
+                                f"Downloading {(done * 100) // total}%")
 
             if asset_digest and ":" in asset_digest:
                 self.progress.emit("Verifying…")
@@ -980,7 +980,7 @@ class LudusaviInstallWorker(_NAGOThread):
 
     def run(self):
         try:
-            self.progress.emit("Querying releases…")
+            self.progress.emit("Checking…")
             r = _requests().get(
                 _LUDUSAVI_RELEASES_API,
                 headers={"Accept": "application/vnd.github+json"},
@@ -1020,14 +1020,14 @@ class LudusaviInstallWorker(_NAGOThread):
             if LUDUSAVI_BIN.exists() and tag:
                 current = (read_config("ludusavi_version") or "").strip()
                 if current.lstrip("v") == tag.lstrip("v"):
-                    self.progress.emit("Already up to date.")
+                    self.progress.emit("Up to date")
                     self.finished_ok.emit(tag)
                     return
 
             LUDUSAVI_HOME.mkdir(parents=True, exist_ok=True)
             tmp_path = LUDUSAVI_HOME / "ludusavi-download.tmp"
             asset_name = asset_url.rsplit("/", 1)[-1]
-            self.progress.emit(f"Downloading ({tag})…")
+            self.progress.emit("Downloading…")
             with _requests().get(asset_url, stream=True, timeout=120) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length", 0))
@@ -1040,7 +1040,7 @@ class LudusaviInstallWorker(_NAGOThread):
                         done += len(chunk)
                         if total:
                             pct = (done * 100) // total
-                            self.progress.emit(f"Downloading ({tag})… {pct}%")
+                            self.progress.emit(f"Downloading {pct}%")
 
             # Verify checksum if GitHub returned one (e.g. "sha256:abc…")
             if asset_digest and ":" in asset_digest:

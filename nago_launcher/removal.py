@@ -444,6 +444,9 @@ def _short_prefix_why(why: str) -> str:
         return "Refused: borrowed from another entry"
     if why.startswith("The prefix couldn't be found"):
         return "Refused: the prefix couldn't be found"
+    location = re.fullmatch(r"NAGO doesn't delete this location \((.+)\)\.", why)
+    if location:
+        return f"Refused: {location[1]}"
     return "Refused: " + why.rstrip(".")
 
 
@@ -558,7 +561,7 @@ def _install_delete_target(game: dict, others: "list | None" = None) -> "tuple":
         return None, "Game folder doesn't exist"
     rp = _real(p)
     if _companion_conflict(rp, game):
-        return None, "This folder contains a companion app or its shortcuts could not be checked."
+        return None, "Refused: a companion app may use this folder"
     why = _unsafe_delete_target(rp)
     if why:
         return None, f"Refused: {why}"
@@ -1340,8 +1343,7 @@ class RemoveEntryDialog(_NAGODialog):
             if key in ("install", "prefix") and not paths:
                 cb.setSwitch(refused, label=label)
                 cb.setEnabled(False)
-                if key == "prefix":
-                    cb.setToolTip(self._prefix_why)
+                cb.setToolTip(self._prefix_why if key == "prefix" else refused)
             else:
                 cb.setSwitch(self._desc(key, None), label=label)
             cb.setChecked(on)

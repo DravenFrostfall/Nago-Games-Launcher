@@ -233,7 +233,7 @@ class ReShadeInstallWorker(_NAGOThread):
 
     def run(self):
         try:
-            self.progress.emit("Querying releases…")
+            self.progress.emit("Checking…")
             _install_compiler(self.progress.emit)
             for name, url in _PACKS:
                 try:
