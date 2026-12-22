@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 
 from .config import browse_dir, remember_browse_dir
 from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
-from .theme import _accent_text, _t
+from .theme import _accent_text, _t, DARK_TOKENS, LIGHT_TOKENS
 from .icons import ph_icon
 from .widgets_base import _HairLine, NAGOSmoothScroller
 from .proton import (
@@ -661,7 +661,7 @@ class _PPRow(QWidget):
         f, fm = (fb, fbm) if (self.current or self.active) else (f0, fm0)
         p.setFont(f)
         if self.disabled:
-            col = QColor(_t("#6b6b75", "#a1a1aa"))
+            col = QColor(_t(DARK_TOKENS["__T_TEXT_DISABLED__"], LIGHT_TOKENS["__T_TEXT_DISABLED__"]))
         elif self.current:
             col = QColor(_t("#f4f4f5", "#18181b"))
         else:
@@ -834,7 +834,7 @@ class _ProtonPanesPopup(QFrame):
         found = getattr(self._combo, "found_text", "")
         if found:
             fl = QLabel(found)
-            fl.setStyleSheet(f"color: {_t('#71717a', '#a1a1aa')}; font-size: 13px;"
+            fl.setStyleSheet(f"color: {_t('#7e7e88', '#71717a')}; font-size: 13px;"
                              " background: transparent; padding: 8px 10px 4px 10px;")
             self._llyt.addWidget(fl)
         self._fam_order = order + ["custom"]

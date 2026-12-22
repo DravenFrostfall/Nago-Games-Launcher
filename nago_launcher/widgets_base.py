@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from .config import merge_save_config, read_config
 from .assets import PH
-from .theme import _current_theme, _light_tint, _t, _tint, DARK_TOKENS, LIGHT_TOKENS
+from .theme import _current_theme, _light_tint, _on_accent, _t, _tint, DARK_TOKENS, LIGHT_TOKENS
 from .icons import _load_phosphor_font, _ph_family, ph_label
 
 
@@ -532,13 +532,13 @@ class NAGOStyle(QProxyStyle):
     Everything else delegates to the base Fusion style unchanged.
     """
 
-    _check_px: "QPixmap | None" = None  # cached at class level
+    _check_px: "dict[str, QPixmap]" = {}  # by colour, cached at class level
 
     @classmethod
-    def _checkmark(cls) -> "QPixmap":
+    def _checkmark(cls, color: str) -> "QPixmap":
         """Return the cached checkmark pixmap, rendering it on first call."""
-        if cls._check_px is not None:
-            return cls._check_px
+        if color in cls._check_px:
+            return cls._check_px[color]
         _load_phosphor_font()
         family = _ph_family()
         if not family:
@@ -554,15 +554,15 @@ class NAGOStyle(QProxyStyle):
         font = QFont(family)
         font.setPixelSize(canvas)
         p.setFont(font)
-        p.setPen(QColor("#ffffff"))
+        p.setPen(QColor(color))
         p.drawText(px.rect(), Qt.AlignmentFlag.AlignCenter, chr(PH["check"]))
         p.end()
-        cls._check_px = px.scaled(
+        cls._check_px[color] = px.scaled(
             size, size,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation
         )
-        return cls._check_px
+        return cls._check_px[color]
 
     def drawPrimitive(self, element, option, painter, widget=None):
         if element == QStyle.PrimitiveElement.PE_IndicatorCheckBox:
@@ -604,7 +604,9 @@ class NAGOStyle(QProxyStyle):
 
             # ── Checkmark glyph ───────────────────────────────────────────
             if checked or indeterminate:
-                px = self._checkmark()
+                app = QApplication.instance()
+                on_accent = (app.property("nagoOnAccent") if app else None) or "#ffffff"
+                px = self._checkmark(on_accent if enabled else "#ffffff")
                 if not px.isNull():
                     cx = rect.x() + (rect.width()  - px.width())  // 2
                     cy = rect.y() + (rect.height() - px.height()) // 2
@@ -959,7 +961,7 @@ class NAGOCheckBox(QWidget):
             c2 = QColor(_light_tint("#71717a") if lt else _tint("#a1a1aa"))
         else:
             # Same as the box checkbox / __T_TEXT_DISABLED__.
-            c1 = QColor(LIGHT_TOKENS["__T_TEXT_DISABLED__"] if lt else _tint("#3d3d44"))
+            c1 = QColor((LIGHT_TOKENS if lt else DARK_TOKENS)["__T_TEXT_DISABLED__"])
             c2 = c1
         p.setFont(f1)
         p.setPen(c1)
@@ -971,7 +973,9 @@ class NAGOCheckBox(QWidget):
             m2 = QFontMetrics(f2)
             p.setFont(f2)
             p.setPen(c2)
-            p.drawText(QRectF(lx, 22, tw, m2.height()),
+            # Ends exactly at _switch_content_h. One pixel lower cut the
+            # bottoms off g, p and y.
+            p.drawText(QRectF(lx, 21, tw, m2.height()),
                        Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
                        m2.elidedText(self._desc, self._desc_elide, int(tw)))
 
@@ -1022,7 +1026,7 @@ class NAGOCheckBox(QWidget):
                 ck_color = (QColor(_light_tint("#b0b0ba")) if _current_theme() == "light"
                             else QColor(_tint("#4a4a52")))
             else:
-                ck_color = QColor("#ffffff")
+                ck_color = QColor(_on_accent(accent))
             pen = QPen(ck_color, 2.0)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -1044,10 +1048,8 @@ class NAGOCheckBox(QWidget):
             lx = self._box + self._spacing
             _theme = _current_theme()
             if not self.isEnabled():
-                # Matches __T_TEXT_DISABLED__ (kept in sync manually — this
-                # painter can't read QSS tokens) so custom checkboxes fade
-                # identically to every stylesheet-disabled control.
-                color = QColor(LIGHT_TOKENS["__T_TEXT_DISABLED__"]) if _theme == "light" else QColor(_tint("#3d3d44"))
+                # Fades identically to every stylesheet-disabled control.
+                color = QColor((LIGHT_TOKENS if _theme == "light" else DARK_TOKENS)["__T_TEXT_DISABLED__"])
             else:
                 color = QColor(_light_tint("#18181b")) if _theme == "light" else QColor(_tint("#e4e4e7"))
             p.setPen(color)

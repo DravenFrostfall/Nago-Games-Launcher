@@ -11,7 +11,7 @@ from .assets import (
     _INTER_MED_TTF, _INTER_REG_TTF, _nago_asset, _PHOSPHOR_FILL_TTF, _PHOSPHOR_TTF,
     PH,
 )
-from .theme import _t
+from .theme import _current_theme, _t, DARK_TOKENS, LIGHT_TOKENS
 
 
 try:
@@ -95,14 +95,29 @@ def _ph_fill_family() -> str:
 _ICON_DEFAULT_DARK  = "#c8c8d0"   # lighter than body-muted text, short of white
 _ICON_DEFAULT_LIGHT = "#52525b"   # dark gray — light theme needs darker, not lighter
 
+# For icons on an accent fill (Save): follows the text colour there, white on
+# most accents and near-black on yellow.
+ON_ACCENT = "on-accent"
+# How much of its colour a greyed-out icon keeps (0-255), to match the text.
+DISABLED_ICON_ALPHA = 120
+
 _IconColor = str | tuple[str, str] | None
 _PH_SPECS: dict[int, tuple[str, int, _IconColor]] = {}
 
 
 def ph_icon(name: str, size: int = 16, color: _IconColor = None) -> QIcon:
-    """Use the default foreground, a fixed colour, or a (dark, light) pair."""
+    """Use the default foreground, a fixed colour, a (dark, light) pair or
+    ON_ACCENT."""
+    dim = ""
     if color is None:
         resolved = _t(_ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT)
+    elif color == ON_ACCENT:
+        app = QApplication.instance()
+        resolved = app.property("nagoOnAccent") or "#ffffff"
+        # Greyed out, the button loses its accent fill. A faded near-black
+        # icon would vanish, so it takes the greyed-out text colour.
+        tokens = LIGHT_TOKENS if _current_theme() == "light" else DARK_TOKENS
+        dim = tokens["__T_TEXT_DISABLED__"]
     elif isinstance(color, tuple):
         resolved = _t(*color)
     else:
@@ -115,8 +130,8 @@ def ph_icon(name: str, size: int = 16, color: _IconColor = None) -> QIcon:
     dpr = round(float(_app.devicePixelRatio()), 2) if _app else 1.0
     # Requests that look identical now may need different colours later.
     # Include the original request in the cache key to keep them distinct.
-    icon = _ph_icon_render(name, size, resolved, max(1.0, dpr), color)
-    if not isinstance(color, str):
+    icon = _ph_icon_render(name, size, resolved, max(1.0, dpr), color, dim)
+    if color == ON_ACCENT or not isinstance(color, str):
         _PH_SPECS[icon.cacheKey()] = (name, size, color)
     return icon
 
@@ -163,7 +178,8 @@ _PH_FALLBACK = {
 
 
 @functools.lru_cache(maxsize=256)
-def _ph_icon_render(name: str, size: int, color: str, dpr: float, request: _IconColor) -> QIcon:
+def _ph_icon_render(name: str, size: int, color: str, dpr: float, request: _IconColor,
+                    dim_request: str = "") -> QIcon:
     """
     Render a Phosphor icon glyph into a QIcon by painting it onto a QPixmap.
     Lazy-loads the font on first call so call order doesn't matter.
@@ -207,8 +223,9 @@ def _ph_icon_render(name: str, size: int, color: str, dpr: float, request: _Icon
     dpainter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     dpainter.setRenderHint(QPainter.RenderHint.Antialiasing)
     dpainter.setFont(font)
-    dim_color = QColor(color)
-    dim_color.setAlpha(70)         # ~27% opacity — clearly reads as "off"
+    dim_color = QColor(dim_request or color)
+    if not dim_request:
+        dim_color.setAlpha(DISABLED_ICON_ALPHA)
     dpainter.setPen(dim_color)
     dpainter.drawText(QRect(0, 0, canvas, canvas),
                       Qt.AlignmentFlag.AlignCenter,

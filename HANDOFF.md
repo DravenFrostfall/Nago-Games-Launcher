@@ -43,7 +43,8 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   Old and new screenshots of Dark, Light and Midnight Grey matched apart from
   the wider theme bar. Paper was checked in the library, History, logs,
   Settings, Add/Edit Game, menus, tooltips and message boxes. Real desktop
-  checks remain open.
+  checks remain open. The 22 Dec readability change was measured and compared
+  in all four themes with the indigo and yellow accents, offscreen only.
 
 See the [test guide](tests/README.md) and
 [open hardware and X11 checks](TODO.md). Expand the relevant notes before editing.
@@ -60,7 +61,7 @@ Theme and accent share a preview timer. Cancel restores both. Refresh live
 icons from _apply_stylesheet on palette changes, including preview and revert.
 Pass a (dark, light) pair to ph_icon for themed colours. Literals stay fixed.
 Keep the original colour request in the icon cache key. Identical pixels in
-Light can mean different colours in Dark. Check Cancel, fixed white Save,
+Light can mean different colours in Dark. Check Cancel, the Save icon,
 actions, labels, Proton picker rows and spinner restoration in cases_settings.py.
 Test switching while maximized and restoring from the tray on KDE Wayland.
 NAGO saves normal geometry and maximized state. KWin controls placement on
@@ -70,12 +71,20 @@ Wayland. Its Remember position rule is a desktop setting, outside NAGO.
 _current_theme() still says "light" (theme.LIGHT_THEMES). _paper_tint maps every
 near-neutral light grey through one ramp (_PAPER_RAMP). Wrap new light literals
 in painters with _light_tint, as _tint does for dark. _t() does it already.
-LIGHT_TOKENS is updated in place like DARK_TOKENS. Accents used as text go
-through _accent_text, which darkens them for Paper only. The tests require
-4.5:1 for all text and accents. The theme bar and accent swatches share a
+LIGHT_TOKENS is updated in place like DARK_TOKENS. The tests require
+4.5:1 for all text and accents in Paper. The theme bar and accent swatches share a
 365 px right edge. More themes need another layout, since four names fill it.
 For before/after screenshots run both versions from the same folder path.
 Offscreen Qt picks Inter Regular or Medium depending on it.
+
+**Readable text** — Dim text has minimum contrasts per theme, tested in
+test_dim_text_stays_readable_in_every_theme. Don't fade it below them. TEXT6 is
+for text only. Borders that used it take BORDER_STRONG. Read greyed-out and hint
+colours from the tokens instead of repeating the hex. Accents used as text go
+through _accent_text: darker on Light and Paper, the lighter variant on the dark
+themes. Text on an accent fill uses _on_accent / __ON_ACCENT__, icons there use
+ph_icon(..., ON_ACCENT). Only yellow gets dark text. White on sky is 2.8:1,
+left as it was until the owner decides.
 
 **Quitting, tray and startup** — closeEvent never waits. comet gets SIGINT
 there and app._run_app waits for its achievement upload (finish_comets) after

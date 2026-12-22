@@ -21,7 +21,7 @@ from .common import (
 from .logs import _NAGOLog
 from .db import db_con, db_get_game
 from .theme import _t
-from .icons import ph_icon
+from .icons import ON_ACCENT, ph_icon
 from .widgets_base import _ResizableDialog, LeftDoubleClickList, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
 from .threads import _NAGOThread
@@ -223,7 +223,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         btn_close.setIcon(ph_icon("x", 22))
         self._restore_btn = QPushButton("  Restore")
         self._restore_btn.setObjectName("primary")
-        self._restore_btn.setIcon(ph_icon("arrows-counter-clockwise", 18, "#ffffff"))
+        self._restore_btn.setIcon(ph_icon("arrows-counter-clockwise", 18, ON_ACCENT))
         btn_close.clicked.connect(self.reject)
         self._restore_btn.clicked.connect(self.accept)
         btn_row.addWidget(self._del_btn)

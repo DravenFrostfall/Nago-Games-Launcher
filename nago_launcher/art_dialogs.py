@@ -21,8 +21,8 @@ from .common import (
 )
 from .logs import _NAGOLog
 from . import editor_data
-from .theme import _accent_text, _current_theme, _t, DARK_TOKENS, LIGHT_TOKENS
-from .icons import ph_icon
+from .theme import _accent_text, _current_theme, _on_accent, _t, DARK_TOKENS, LIGHT_TOKENS
+from .icons import ON_ACCENT, ph_icon
 from .widgets_base import _ElideLabel, _NAGODialog, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet, _MenuHoverSync
 from .threads import _NAGOThread
@@ -308,7 +308,7 @@ class CoverPickerDialog(_NAGODialog):
         cancel_btn.clicked.connect(self.reject)
         footer.addWidget(cancel_btn)
         self.save_btn = QPushButton(f"  Save {self._noun}")
-        self.save_btn.setIcon(ph_icon("floppy-disk", 22, "#ffffff"))
+        self.save_btn.setIcon(ph_icon("floppy-disk", 22, ON_ACCENT))
         self.save_btn.setObjectName("primary")
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._commit_selection)
@@ -1116,7 +1116,7 @@ class ArtPickerDialog(_NAGODialog):
         cancel.setObjectName("secondary")
         cancel.clicked.connect(self.reject)
         self.save_btn = QPushButton("  Save")
-        self.save_btn.setIcon(ph_icon("floppy-disk", 22, "#ffffff"))
+        self.save_btn.setIcon(ph_icon("floppy-disk", 22, ON_ACCENT))
         self.save_btn.setObjectName("primary")
         self.save_btn.clicked.connect(self.accept)
         foot.addWidget(cancel)
@@ -1954,12 +1954,12 @@ class CoverThumb(QLabel):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor(self._accent())))
         p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
-        # white check mark
+        # check mark
         path = QPainterPath()
         path.moveTo(cx - 5.0 * s_, cy + 0.5 * s_)
         path.lineTo(cx - 1.5 * s_, cy + 4.0 * s_)
         path.lineTo(cx + 5.0 * s_, cy - 4.5 * s_)
-        pen = QPen(QColor("#ffffff"), max(1.6, 2.2 * s_))
+        pen = QPen(QColor(_on_accent(self._accent())), max(1.6, 2.2 * s_))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)

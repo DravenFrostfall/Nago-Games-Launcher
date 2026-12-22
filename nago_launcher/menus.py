@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .logs import _NAGOLog
-from .theme import _t
+from .theme import _t, DARK_TOKENS, LIGHT_TOKENS
 from .icons import ph_label
 
 
@@ -37,8 +37,9 @@ def _make_menu_row(menu: "QMenu", icon_name: str, label: str, disabled: bool = F
     row = QWidget()
     row.setObjectName("menuRow")
     _hover_bg  = _t("#3d3d42", "#f0f0f4")
-    _text_col  = _t("#f4f4f5", "#18181b")  if not disabled else _t("#505058", "#a1a1aa")
-    _icon_col  = ("#a1a1aa", "#71717a")  if not disabled else ("#3d3d44", "#c4c4cf")
+    DISABLED   = (DARK_TOKENS["__T_TEXT_DISABLED__"], LIGHT_TOKENS["__T_TEXT_DISABLED__"])
+    _text_col  = _t("#f4f4f5", "#18181b")  if not disabled else _t(*DISABLED)
+    _icon_col  = ("#a1a1aa", "#71717a")  if not disabled else DISABLED
     row.setStyleSheet(f"""
         QWidget#menuRow {{
             background: transparent; border-radius: 4px;
@@ -65,7 +66,7 @@ def _make_menu_row(menu: "QMenu", icon_name: str, label: str, disabled: bool = F
     if detail:
         hl.addSpacing(18)
         det = QLabel(detail)
-        det.setStyleSheet(f"color: {_t('#71717a', '#a1a1aa') if not disabled else _t('#45454c', '#c4c4cf')};"
+        det.setStyleSheet(f"color: {_t('#8b8b94', '#71717a') if not disabled else _t(*DISABLED)};"
                           " background: transparent; font-size: 13px;")
         det.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         hl.addWidget(det)

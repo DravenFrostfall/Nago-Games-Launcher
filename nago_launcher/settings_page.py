@@ -11,7 +11,7 @@ from .config import (
 )
 from .logs import _NAGOLog
 from .theme import _apply_stylesheet
-from .icons import ph_icon
+from .icons import ON_ACCENT, ph_icon
 from .widgets_base import NAGOCheckBox, NAGOMessageBox, _ElideLabel
 from .widgets import (_v2_segbar, _v2_segbar_restyle, add_section, section_pane,
                       NAGOChoiceBar)
@@ -140,7 +140,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self.v2_cancel_btn.setObjectName("secondary")
         foot.addWidget(self.v2_cancel_btn)
         self.v2_save_btn = QPushButton("  Save")
-        self.v2_save_btn.setIcon(ph_icon("floppy-disk", 22, "#ffffff"))
+        self.v2_save_btn.setIcon(ph_icon("floppy-disk", 22, ON_ACCENT))
         self.v2_save_btn.setObjectName("primary")
         self.v2_save_btn.setMinimumWidth(120)
         foot.addWidget(self.v2_save_btn)

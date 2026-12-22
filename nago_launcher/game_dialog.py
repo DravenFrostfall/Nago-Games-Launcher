@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .common import _util, UTIL_NOUN
-from .icons import ph_icon
+from .icons import ON_ACCENT, ph_icon
 from .widgets_base import _NAGODialog, NAGOMessageBox
 from .combos import NAGOComboBox
 from .game_editor import saving
@@ -228,10 +228,10 @@ class GameDialog(
         # also manages ludusavi save backups.
         if self.game:
             save_btn = QPushButton("  Save Changes")
-            save_btn.setIcon(ph_icon("floppy-disk", 22, "#ffffff"))
+            save_btn.setIcon(ph_icon("floppy-disk", 22, ON_ACCENT))
         else:
             save_btn = QPushButton(f"  Add {UTIL_NOUN}" if self._as_tool else "  Add Game")
-            save_btn.setIcon(ph_icon("plus", 22, "#ffffff"))
+            save_btn.setIcon(ph_icon("plus", 22, ON_ACCENT))
         save_btn.setObjectName("primary")
         save_btn.setMinimumWidth(140)  # was fixed — "Save Changes" needs room to grow
         self._save_btn = save_btn

@@ -163,17 +163,26 @@ def _contrast(a: str, b: str) -> float:
 
 
 @functools.lru_cache(maxsize=64)
-def _paper_accent(accent: str) -> str:
-    """The accent, darkened only as far as text on the tan sidebar needs."""
+def _darken_until_readable(accent: str, background: str) -> str:
+    """The accent, darkened only as far as text on this background needs."""
     c = QColor(accent)
-    while _contrast(c.name(), _PAPER_TOKENS["__T_SIDEBAR_BG__"]) < 4.5:
+    while _contrast(c.name(), background) < 4.5:
         c = c.darker(106)
     return c.name()
 
 
 def _accent_text(accent: str) -> str:
-    """An accent used as text: Paper needs it darker, the rest take it as is."""
-    return _paper_accent(accent) if _active_light == "paper" else accent
+    """An accent used as text: darker on Light and Paper, whose darkest
+    surface is the sidebar, and the lighter variant on the dark themes."""
+    if _current_theme() == "light":
+        return _darken_until_readable(accent, LIGHT_TOKENS["__T_SIDEBAR_BG__"])
+    return ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
+
+
+def _on_accent(accent: str) -> str:
+    """Text and icons on top of an accent fill (Save): white, but near-black
+    on yellow. 2.5 leaves white on every other accent."""
+    return "#ffffff" if _contrast("#ffffff", accent) >= 2.5 else "#18181b"
 
 
 def _t(dark: str, light: str) -> str:
@@ -254,6 +263,7 @@ DARK_TOKENS: dict[str, str] = {
     "__T_BORDER2__":         "#333338",
     "__T_BORDER3__":         "#353539",
     "__T_BORDER_H__":        "#444448",
+    "__T_BORDER_STRONG__":   "#505058",
     "__T_COMBO_BORDER__":    "#5a5a66",
     "__T_SEC_CHK_BORDER__":  "__ACCENT__",  # expands in 2nd pass — matches light theme
     # Text
@@ -261,11 +271,12 @@ DARK_TOKENS: dict[str, str] = {
     "__T_TEXT2__":           "#d4d4d8",
     "__T_TEXT3__":           "#a1a1aa",
     "__T_TEXT4__":           "#7e7e88",
-    "__T_TEXT5__":           "#636370",
-    "__T_TEXT6__":           "#505058",
+    "__T_TEXT5__":           "#7e7e88",
+    "__T_TEXT6__":           "#7e7e88",
     "__T_TEXT7__":           "#c4c4cf",
     "__T_TEXT8__":           "#909098",
-    "__T_TEXT_DISABLED__":   "#3d3d44",
+    # Greyed out, but still readable (it used to be 1.5:1, which wasn't).
+    "__T_TEXT_DISABLED__":   "#6a6a74",
     "__T_PILL_FG__":         "#4ade80",
     "__T_PILL_BG__":         "#274438",
     "__T_PILL_WARN_FG__":    "#fbbf24",
@@ -274,9 +285,9 @@ DARK_TOKENS: dict[str, str] = {
     "__T_PILL_ERR_BG__":     "#3b1c1c",
     "__T_PILL_PEND_FG__":    "#7e7e88",
     "__T_PILL_PEND_BG__":    "#2d2d32",
-    "__T_PLACEHOLDER__":     "#38383e",
-    "__T_PLACEHOLDER_HI__":  "#45454d",   # search box — hint must stay readable
-    "__T_EMPTY__":           "#424248",
+    "__T_PLACEHOLDER__":     "#70707a",
+    "__T_PLACEHOLDER_HI__":  "#7e7e88",   # search box: a little stronger
+    "__T_EMPTY__":           "#7e7e88",
     # Interactive
     "__T_HOVER__":           "#424248",
     "__T_HOVER2__":          "#2d2d32",
@@ -309,6 +320,8 @@ _MIDNIGHT_TOKENS.update({
     "__T_BORDER3__": "#3c4450",
     "__T_SEPARATOR__": "#343b45",
     "__T_INPUT_DIS_BG__": _MIDNIGHT_TOKENS["__T_SURFACE2__"],
+    "__T_TEXT_DISABLED__": "#777e88",
+    "__T_PLACEHOLDER__": "#9ba2ab",
 })
 # Several modules import this dictionary directly. Preserve its identity.
 DARK_TOKENS = _STOCK_TOKENS.copy()
@@ -338,6 +351,7 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_BORDER2__":         "#cfcfd7",
     "__T_BORDER3__":         "#d2d2d9",
     "__T_BORDER_H__":        "#b0b0b8",
+    "__T_BORDER_STRONG__":   "#a1a1aa",
     "__T_COMBO_BORDER__":    "#c4c4cf",
     "__T_SEC_CHK_BORDER__":  "__ACCENT__",  # expands in 2nd pass
     # Text
@@ -346,10 +360,10 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_TEXT3__":           "#52525b",
     "__T_TEXT4__":           "#71717a",
     "__T_TEXT5__":           "#71717a",
-    "__T_TEXT6__":           "#a1a1aa",
+    "__T_TEXT6__":           "#71717a",
     "__T_TEXT7__":           "#52525b",
     "__T_TEXT8__":           "#71717a",
-    "__T_TEXT_DISABLED__":   "#c6c6ce",
+    "__T_TEXT_DISABLED__":   "#8a8a94",
     "__T_PILL_FG__":         "#166534",
     "__T_PILL_BG__":         "#dcfce7",
     "__T_PILL_WARN_FG__":    "#92400e",
@@ -358,9 +372,9 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_PILL_ERR_BG__":     "#fee2e2",
     "__T_PILL_PEND_FG__":    "#71717a",
     "__T_PILL_PEND_BG__":    "#e4e4e8",
-    "__T_PLACEHOLDER__":     "#d2d2da",
-    "__T_PLACEHOLDER_HI__":  "#c4c4cf",   # search box — hint must stay readable
-    "__T_EMPTY__":           "#c4c4cf",
+    "__T_PLACEHOLDER__":     "#8a8a94",
+    "__T_PLACEHOLDER_HI__":  "#7c7c86",   # search box: a little stronger
+    "__T_EMPTY__":           "#71717a",
     # Interactive
     "__T_HOVER__":           "#f0f0f4",
     "__T_HOVER2__":          "#e0e0e5",
@@ -391,10 +405,9 @@ _PAPER_TOKENS.update({
     "__T_SELECTED_TEXT__":  "__ACCENT2__",
     # Hints and greyed-out labels are text: the ramp would leave them as
     # pale as a border.
-    "__T_TEXT_DISABLED__":  "#a8987d",
+    "__T_TEXT_DISABLED__":  "#968668",
     "__T_PLACEHOLDER__":    "#8f8068",
     "__T_PLACEHOLDER_HI__": "#7d6e58",
-    "__T_EMPTY__":          "#8f8068",
     "__T_CAT_BADGE_FG__":   "#5a482c",
     "__T_CAT_BADGE_BG__":   "#ebdfc6",
 })
@@ -567,7 +580,7 @@ def _apply_palette(app: "QApplication", cfg: dict):
         pal.setColor(QPalette.ColorRole.BrightText,      _c("#000000"))
         pal.setColor(QPalette.ColorRole.Link,            _c(accent))
         pal.setColor(QPalette.ColorRole.Highlight,       _c(accent))
-        pal.setColor(QPalette.ColorRole.HighlightedText, _c("#ffffff"))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor(_on_accent(accent)))
         # Placeholder text — kept in sync with the __T_PLACEHOLDER__ QSS token
         # (light). See dark-theme branch for why both exist.
         pal.setColor(QPalette.ColorRole.PlaceholderText, _c(LIGHT_TOKENS["__T_PLACEHOLDER__"]))
@@ -590,17 +603,18 @@ def _apply_palette(app: "QApplication", cfg: dict):
             pal.setColor(QPalette.ColorRole.Base, _c("#1b1b1c"))
             pal.setColor(QPalette.ColorRole.Link, QColor(ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)))
             pal.setColor(QPalette.ColorRole.Highlight, QColor(accent))
+            pal.setColor(QPalette.ColorRole.HighlightedText, QColor(_on_accent(accent)))
         else:
             pal.setColor(QPalette.ColorRole.Link, _c("#818cf8"))
             pal.setColor(QPalette.ColorRole.Highlight, _c("#6366f1"))
-        pal.setColor(QPalette.ColorRole.HighlightedText, _c("#ffffff"))
+            pal.setColor(QPalette.ColorRole.HighlightedText, _c("#ffffff"))
         # Placeholder text — kept in sync with the __T_PLACEHOLDER__ QSS token
         # (dark). QSS-styled inputs use placeholder-text-color from the
         # stylesheet; this palette role covers the manually-painted name field.
-        pal.setColor(QPalette.ColorRole.PlaceholderText, _c("#38383e"))
-        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,       _c("#3d3d44"))
-        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, _c("#3d3d44"))
-        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, _c("#3d3d44"))
+        pal.setColor(QPalette.ColorRole.PlaceholderText, _c(DARK_TOKENS["__T_PLACEHOLDER__"]))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,       _c(DARK_TOKENS["__T_TEXT_DISABLED__"]))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, _c(DARK_TOKENS["__T_TEXT_DISABLED__"]))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, _c(DARK_TOKENS["__T_TEXT_DISABLED__"]))
     app.setPalette(pal)
 
 
@@ -614,19 +628,17 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     _apply_card_width(get_setting("card_width", cfg))
     theme   = get_setting("theme", cfg)
     accent  = get_setting("accent_color", cfg)
-    if theme == "paper":
-        # The lighter accent variants wash out on cream. Selected and hovered
-        # items use the accent itself, dark enough to read on the sidebar.
-        accent2 = _paper_accent(accent)
-    else:
-        accent2 = ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
-    app.setProperty("nagoAccent",  accent)
-    app.setProperty("nagoAccent2", accent2)
-    previous = app.property("nagoPalette")
+    previous = (app.property("nagoPalette"), app.property("nagoOnAccent"))
     app.setProperty("nagoPalette", theme)
+    app.setProperty("nagoOnAccent", _on_accent(accent))
     # Existing custom widgets branch on dark versus light.
     app.setProperty("nagoTheme", "light" if theme in LIGHT_THEMES else "dark")
     _apply_palette(app, cfg)
+    # The lighter accent variants wash out on Light and Paper. Selected and
+    # hovered items use the accent itself there, dark enough to read.
+    accent2 = _accent_text(accent)
+    app.setProperty("nagoAccent",  accent)
+    app.setProperty("nagoAccent2", accent2)
 
     tokens = LIGHT_TOKENS if theme in LIGHT_THEMES else DARK_TOKENS
     style  = _load_stylesheet()
@@ -636,6 +648,7 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     # Pass 2: accent tokens
     style = (style
              .replace("__ACCENT__",       accent)
+             .replace("__ON_ACCENT__",    _on_accent(accent))
              .replace("__ACCENT2__",      accent2)
              .replace("__ACCENT_LIGHT__", _lighten_hex(accent, 35))
              .replace("__ACCENT_DARK__",  _darken_hex(accent, 20))
@@ -652,7 +665,7 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     restyle_app(app, style)
     # Preview, Cancel and Save all come through here. Compare with the
     # displayed palette, since the saved setting can lag behind a preview.
-    if previous != theme and (previous is not None or app.topLevelWidgets()):
+    if previous != (theme, _on_accent(accent)) and (previous[0] is not None or app.topLevelWidgets()):
         from .icons import refresh_ph_icons
         refresh_ph_icons()
 

@@ -34,10 +34,10 @@ from .lifecycle.monitor import hand_over_hdr
 from .assets import LOGO_PATH
 from .theme import (
     _apply_stylesheet, _current_theme, _light_tint, _set_card_style_flags, _t,
-    _tint, DEFAULT_ACCENT2, LIGHT_TOKENS,
+    _tint, DARK_TOKENS, DEFAULT_ACCENT2, LIGHT_TOKENS,
 )
 from .icons import (
-    _ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT, ph_icon, store_icon,
+    _ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT, DISABLED_ICON_ALPHA, ph_icon, store_icon,
 )
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
@@ -865,7 +865,7 @@ class MainWindow(QMainWindow):
 
     def _style_page_count(self):
         self._page_count.setStyleSheet(
-            f"color: {_t('#6e6e77', '#a1a1aa')}; background: transparent;"
+            f"color: {_t('#7e7e88', '#71717a')}; background: transparent;"
             " font-size: 16px; font-weight: 500;")
 
     def _on_view_count(self, page, n: int):
@@ -900,7 +900,7 @@ class MainWindow(QMainWindow):
         if normal.isNull():
             return ph_icon("plus-circle", 20)
         dim_c = QColor(col)
-        dim_c.setAlpha(70)                  # same strength as ph_icon's disabled copy
+        dim_c.setAlpha(DISABLED_ICON_ALPHA)  # same strength as ph_icon's disabled copy
         dim = store_icon(name, 20, dim_c.name(QColor.NameFormat.HexArgb))
         icon = QIcon()
         for mode, src in ((QIcon.Mode.Normal, normal), (QIcon.Mode.Disabled, dim)):
@@ -931,7 +931,7 @@ class MainWindow(QMainWindow):
             return
         self._tb_labels = on
         css = ("QPushButton#iconBtn { padding: 0 12px; font-size: 14px; font-weight: 600; }"
-               f"QPushButton#iconBtn:disabled {{ color: {_t('#3d3d44', LIGHT_TOKENS['__T_TEXT_DISABLED__'])}; }}")
+               f"QPushButton#iconBtn:disabled {{ color: {_t(DARK_TOKENS['__T_TEXT_DISABLED__'], LIGHT_TOKENS['__T_TEXT_DISABLED__'])}; }}")
         for b in (self.add_btn, self.btn_settings):
             if on:
                 b.setText(f"  {self._tb_label_text(b)}")
@@ -1022,10 +1022,9 @@ class MainWindow(QMainWindow):
             b.setAutoExclusive(True)
 
     _NAV_ICONS = (("btn_library", "stack"), ("btn_tools", "toolbox"), ("btn_history", "clock"))
-    # Pages and categories you're not on: the theme's 4th text grey on dark,
-    # 6th on light — dimmer than the page you're on, still easy to read.
-    # (Was #55555e / #b4b4bc, which faded them out.)
-    _NAV_DIM = ("#7e7e88", "#a1a1aa")
+    # Pages and categories you're not on: the theme's 4th text grey, dimmer
+    # than the page you're on, still easy to read. (Paler ones faded out.)
+    _NAV_DIM = ("#7e7e88", "#71717a")
 
     def _style_secondary_nav(self):
         """Every page and category you're not on is dimmed (icons too); the

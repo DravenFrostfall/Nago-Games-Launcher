@@ -122,6 +122,7 @@ QLineEdit#search {
     color: __T_TEXT__;
     font-size: 14px;
     selection-background-color: __ACCENT__;
+    selection-color: __ON_ACCENT__;
     /* Stronger than the global faded placeholder — the search hint is
        functional signage, not just a format example. More specific
        selector wins over the global QLineEdit rule. */
@@ -142,15 +143,15 @@ QLineEdit#search[mainSearch="true"]:hover {
 /* ── Buttons ── */
 QPushButton#primary {
     background: __ACCENT__;
-    color: #ffffff;
+    color: __ON_ACCENT__;
     font-weight: 700;
     font-size: 14px;
     border: none;
     border-radius: 8px;
     padding: 8px 20px;
 }
-QWidget QPushButton#primary { color: #ffffff; }
-QWidget QWidget QPushButton#primary { color: #ffffff; }
+QWidget QPushButton#primary { color: __ON_ACCENT__; }
+QWidget QWidget QPushButton#primary { color: __ON_ACCENT__; }
 QPushButton#primary:hover {
     background: __ACCENT_LIGHT__;
 }
@@ -167,7 +168,7 @@ QPushButton#secondary {
 QPushButton#secondary:hover {
     background: __T_HOVER__;
     color: __T_TEXT__;
-    border-color: __T_TEXT6__;
+    border-color: __T_BORDER_STRONG__;
 }
 QPushButton#secondary:checked {
     background: __T_SURFACE_CHK__;
@@ -269,7 +270,7 @@ QListWidget::item {
 }
 QListWidget::item:selected {
     background: __ACCENT__;
-    color: #ffffff;
+    color: __ON_ACCENT__;
 }
 QListWidget::item:hover:!selected {
     background: __T_SURFACE_HOVER__;
@@ -326,6 +327,7 @@ QLineEdit#dlgInput, QComboBox#dlgCombo {
     color: __T_TEXT__;
     font-size: 14px;
     selection-background-color: __ACCENT__;
+    selection-color: __ON_ACCENT__;
 }
 /* QTextEdit is listed alongside QLineEdit because the Steam Launch Options
    generator's read-only result box is a QTextEdit (it needs to wrap across
@@ -342,6 +344,7 @@ QLineEdit#dlgInputMono, QTextEdit#dlgInputMono {
     font-family: 'Fira Code', 'JetBrains Mono', 'Source Code Pro', 'Ubuntu Mono', monospace;
     font-size: 13px;
     selection-background-color: __ACCENT__;
+    selection-color: __ON_ACCENT__;
 }
 QLineEdit#dlgInputMono:focus, QTextEdit#dlgInputMono:focus {
     border-color: __ACCENT__;
@@ -394,7 +397,7 @@ QPushButton#envAddBtn {
 }
 QPushButton#envAddBtn:hover {
     background: __T_HOVER__;
-    border-color: __T_TEXT6__;
+    border-color: __T_BORDER_STRONG__;
 }
 /* Env list: no box, no row lines, no header band — fields sit straight on
    the section card like every other field in Settings. */
@@ -475,7 +478,7 @@ QProgressBar::chunk {
 QCheckBox { spacing: 10px; color: __T_TEXT2__; font-size: 14px; }
 QCheckBox::indicator {
     width: 18px; height: 18px;
-    border: 1.5px solid __T_TEXT6__;
+    border: 1.5px solid __T_BORDER_STRONG__;
     border-radius: 5px;
     background: __T_SURFACE__;
 }
@@ -834,7 +837,7 @@ QPushButton#compatBtn {
 }
 QPushButton#compatBtn:hover {
     background: __T_HOVER__;
-    border-color: __T_TEXT6__;
+    border-color: __T_BORDER_STRONG__;
 }
 
 QPushButton#compatBtn:disabled {

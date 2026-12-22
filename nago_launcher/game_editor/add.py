@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 
 from ..common import _util, UTIL_NOUN
 from .. import editor_data
-from ..theme import FIELD_HEIGHT, _current_theme, _light_tint, _t, _tint
+from ..theme import FIELD_HEIGHT, _current_theme, _light_tint, _t, _tint, DARK_TOKENS, LIGHT_TOKENS
 from ..icons import ph_icon, store_icon
 from ..proton import _COMBO_DETAIL_ROLE
 from ..launcher_import import LAUNCHER_LABELS
@@ -630,7 +630,7 @@ class AddGameLayout:
             if in_lib or unavailable:
                 hint = "In library" if in_lib else "Executable not found"
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
-                item.setForeground(QColor(_t("#5a5a62", "#a1a1aa")))
+                item.setForeground(QColor(_t(DARK_TOKENS["__T_TEXT_DISABLED__"], LIGHT_TOKENS["__T_TEXT_DISABLED__"])))
                 if searching:
                     hint = f"{label} · {hint}"
             elif searching:

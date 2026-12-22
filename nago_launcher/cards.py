@@ -24,7 +24,7 @@ from .common import (
 from .logs import _NAGOLog
 from .db import db_con, format_playtime
 from .assets import PH
-from .theme import _current_theme, _light_tint, _pill_sizes, _t, _tint, DEFAULT_ACCENT
+from .theme import _current_theme, _light_tint, _on_accent, _pill_sizes, _t, _tint, DEFAULT_ACCENT
 from .icons import _load_phosphor_font, _ph_family, _ph_fill_family
 from .menus import _make_menu_row, _make_submenu_row, _menu_stylesheet, _MenuHoverSync
 from .prefix import PrefixLookupError, resolve_prefix
@@ -676,7 +676,7 @@ class _CardHoverOverlay(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QPoint(cx, cy), r, r)
 
-        # Play triangle — white always, slightly larger on hover
+        # Play triangle — white, but dark on a yellow accent. Larger on hover.
         tri_size = max(6, int(r * 0.42 * (1.15 if hovered else 1.0)))
         tx = cx - tri_size // 2
         ty = cy
@@ -686,7 +686,7 @@ class _CardHoverOverlay(QWidget):
         triangle.lineTo(tx,                   ty + tri_size)
         triangle.closeSubpath()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(QColor(255, 255, 255, 255)))
+        p.setBrush(QColor(_on_accent(accent.name()) if hovered else "#ffffff"))
         p.drawPath(triangle)
 
         p.end()

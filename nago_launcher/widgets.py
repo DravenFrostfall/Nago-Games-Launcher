@@ -252,11 +252,8 @@ class _ImportListDelegate(QStyledItemDelegate):
 
 def _section_accent():
     app = QApplication.instance()
-    # Paper's second accent is already the readable one (_apply_stylesheet).
-    plain = _current_theme() == "light" and app and app.property("nagoPalette") != "paper"
-    key, fallback = (("nagoAccent", "#6366f1") if plain
-                     else ("nagoAccent2", "#818cf8"))
-    return (app.property(key) or fallback) if app else fallback
+    # Already dark enough to read on Light and Paper (_apply_stylesheet).
+    return (app.property("nagoAccent2") if app else None) or "#818cf8"
 
 
 class _SegTab(QPushButton):
@@ -280,7 +277,7 @@ class _SegTab(QPushButton):
     def _repaint_icon(self):
         lt = _current_theme() == "light"
         if not self.isEnabled():
-            col = LIGHT_TOKENS["__T_TEXT_DISABLED__"] if lt else _tint("#3d3d44")
+            col = (LIGHT_TOKENS if lt else DARK_TOKENS)["__T_TEXT_DISABLED__"]
         elif self._active:
             col = _section_accent()
         else:
@@ -403,7 +400,7 @@ def _v2_segbar_restyle(bar: "QFrame"):
         f"QFrame#v2SegBar QPushButton#choice:checked {{ background: {tint}; color: {_choice_foreground()}; }}"
         f"QFrame#v2SegBar QPushButton#choice:checked:disabled {{ background: {_t('#303036', '#ececf1')};"
         f" color: {_t('#868690', '#83838d')}; }}"
-        f"QFrame#v2SegBar QPushButton:disabled {{ color: {_t('#3d3d44', LIGHT_TOKENS['__T_TEXT_DISABLED__'])}; }}")
+        f"QFrame#v2SegBar QPushButton:disabled {{ color: {_t(DARK_TOKENS['__T_TEXT_DISABLED__'], LIGHT_TOKENS['__T_TEXT_DISABLED__'])}; }}")
 
 
 def _tight_btn(btn, h: int):

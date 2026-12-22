@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..theme import _t
-from ..icons import ph_icon
+from ..icons import ON_ACCENT, ph_icon
 from ..widgets import (
     _tight_btn, NAGOChoiceBar, section_divider, section_page, section_title,
 )
@@ -30,7 +30,7 @@ def _btn(text, slot=None, icon=None, primary=False):
     b = QPushButton(f"  {text}" if icon else text)
     b.setObjectName("primary" if primary else "secondary")
     if icon:
-        b.setIcon(ph_icon(icon, 18, "#ffffff" if primary else None))
+        b.setIcon(ph_icon(icon, 18, ON_ACCENT if primary else None))
     _tight_btn(b, 32)
     if slot is not None:
         b.clicked.connect(slot)
@@ -59,7 +59,7 @@ class ToolActionButton(QPushButton):
 
     def refresh_icon(self):
         icon = "arrows-clockwise" if self.text().strip() == "Check" else "upload-simple"
-        self.setIcon(ph_icon(icon, 16, "#ffffff" if self.objectName() == "primary" else None))
+        self.setIcon(ph_icon(icon, 16, ON_ACCENT if self.objectName() == "primary" else None))
 
 
 class SettingsLayout:

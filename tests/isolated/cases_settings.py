@@ -192,7 +192,7 @@ class PersistenceTests(DesktopCase):
         spinner = icons._ButtonSpinner(page._env_add_btn)
         spinner.start()
         self.addCleanup(spinner.stop)
-        white = page.v2_save_btn.icon().cacheKey()
+        white = page.v2_save_btn.icon().pixmap(22, 22).toImage()
 
         def check(default, muted):
             expected = icons.ph_icon("x", 22, default).pixmap(22, 22).toImage()
@@ -205,7 +205,7 @@ class PersistenceTests(DesktopCase):
                              icons.ph_icon("x", 22, muted).pixmap(22, 22).toImage())
             self.assertEqual(fixed.icon().pixmap(22, 22).toImage(),
                              icons.ph_icon("x", 22, "#52525b").pixmap(22, 22).toImage())
-            self.assertEqual(page.v2_save_btn.icon().cacheKey(), white)
+            self.assertEqual(page.v2_save_btn.icon().pixmap(22, 22).toImage(), white)
 
         check("#52525b", "#52525b")
         page._theme_dark.click()
@@ -328,10 +328,80 @@ class PersistenceTests(DesktopCase):
         tokens = theme._PAPER_TOKENS
         surfaces = [tokens[f"__T_{k}__"] for k in ("BG", "SIDEBAR_BG", "SECTION_BG", "CARD_BG", "TOPBAR_BG")]
         texts = [tokens[f"__T_TEXT{n}__"] for n in ("", *range(2, 9))]
-        texts += [theme._paper_accent(accent) for accent in theme.ACCENT_COLORS]
+        texts += [theme._darken_until_readable(accent, tokens["__T_SIDEBAR_BG__"]) for accent in theme.ACCENT_COLORS]
         for text in texts:
             for surface in surfaces:
                 self.assertGreaterEqual(theme._contrast(text, surface), 4.5, (text, surface))
+
+    def test_dim_text_stays_readable_in_every_theme(self):
+        from nago_launcher import theme
+
+        palettes = {"dark": theme._STOCK_TOKENS, "midnight": theme._MIDNIGHT_TOKENS,
+                    "light": theme._STOCK_LIGHT_TOKENS, "paper": theme._PAPER_TOKENS}
+        # Greyed-out text only has to be readable; the rest is live text.
+        # Floors, not targets: it used to be 1.5:1, which was unreadable.
+        checks = (
+            (2.4, ("TEXT_DISABLED",), ("SIDEBAR_BG", "SECTION_BG", "CARD_BG", "DISABLED_BG", "SURFACE")),
+            (2.4, ("PLACEHOLDER",), ("INPUT_DIS_BG",)),
+            (3.4, ("PLACEHOLDER", "PLACEHOLDER_HI"), ("SURFACE2",)),
+            (3.4, ("TEXT4", "TEXT5", "TEXT6", "TEXT8", "EMPTY"),
+             ("BG", "SIDEBAR_BG", "SECTION_BG", "TOPBAR_BG", "DIALOG_BG")),
+        )
+        for name, tokens in palettes.items():
+            for floor, texts, surfaces in checks:
+                for text in texts:
+                    for surface in surfaces:
+                        a, b = tokens[f"__T_{text}__"], tokens[f"__T_{surface}__"]
+                        self.assertGreaterEqual(theme._contrast(a, b), floor, (name, text, surface))
+
+    def test_save_is_dark_on_yellow_and_white_on_every_other_accent(self):
+        from nago_launcher import theme
+
+        dark = [a for a in theme.ACCENT_COLORS if theme._on_accent(a) != "#ffffff"]
+        self.assertEqual(dark, ["#eab308"])
+        # Hover and pressed too.
+        for fill in ("#eab308", theme._lighten_hex("#eab308", 35), theme._darken_hex("#eab308", 20)):
+            self.assertGreaterEqual(theme._contrast(theme._on_accent("#eab308"), fill), 4.5)
+
+        cfg = profile.merge_save_config({"theme": "dark", "accent_color": "#4f46e5"})
+        self.addCleanup(theme._apply_stylesheet, self.app, profile.DEFAULTS)
+        theme._apply_stylesheet(self.app, cfg)
+        page = settings_page.SettingsPage(cfg)
+
+        def ink():
+            image = page.v2_save_btn.icon().pixmap(22, 22).toImage()
+            return max((image.pixelColor(x, y) for x in range(image.width())
+                        for y in range(image.height())), key=lambda c: c.alpha()).name()
+
+        self.assertEqual(ink(), "#ffffff")
+        page._pick_accent("#eab308")
+        page._preview_appearance()
+        self.assertEqual(ink(), "#18181b")
+        self.assertIn("color: #18181b", self.app.styleSheet())
+        page.revert()
+        self.assertEqual(ink(), "#ffffff")
+
+    def test_switch_description_keeps_its_descenders(self):
+        from nago_launcher.widgets_base import NAGOCheckBox
+
+        for size in (13, 14):
+            box = NAGOCheckBox("Label")
+            box._desc_px = size
+            box.sw_centred = False
+            box.setSwitch("gypqj gypqj")
+            exact, roomy = box.sizeHint(), box.sizeHint()
+            roomy.setHeight(exact.height() + 10)
+            images = []
+            for hint in (exact, roomy):
+                box.setFixedSize(hint)
+                images.append(box.grab().toImage())
+            short, tall = images
+            for y in range(tall.height()):
+                for x in range(tall.width()):
+                    want = tall.pixel(x, y)
+                    got = short.pixel(x, y) if y < short.height() else tall.pixel(0, y)
+                    if want != got:
+                        self.fail(f"{size}px description is cut at row {y}")
 
     def test_settings_in_fresh_interpreter(self):
         page = settings_page.SettingsPage(profile.load_config())

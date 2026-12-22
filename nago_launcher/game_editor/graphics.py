@@ -440,7 +440,7 @@ class GameGraphics:
         colour.update({"vk":   _t("#f0565b", "#a41e22"),
                        "gl":   _t("#fb923c", "#c2410c"),
                        "glvk": _t("#d4d4d8", "#3f3f46")})
-        _grey = _t("#71717a", "#a1a1aa")
+        _grey = _t("#7e7e88", "#71717a")
         sep = f'<span style="color:{_t("#52525b", "#a1a1aa")};"> | </span>'
         head = f'<span style="color:{_grey};">Game uses:&nbsp;&nbsp;</span>'
         body = sep.join(
