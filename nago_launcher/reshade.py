@@ -352,16 +352,18 @@ def _other_name(game: dict, imports) -> str:
     return names.pop() if len(names) == 1 else ""
 
 
-def _is_reshade(p: Path) -> bool:
-    """Surely ReShade, whoever put it there: its label says so, and it has the
-    export ReShade itself looks for to find another copy (dll_main.cpp)."""
-    if opti.file_product(p) != "ReShade":
-        return False
-    try:
-        with open(p, "rb") as f:
-            return b"ReShadeVersion\0" in f.read(64 << 20)
-    except OSError:
-        return False
+def describe_reshade(p: Path) -> str:
+    """"ReShade 6.9.1 with add-on support" for a file that surely is ReShade,
+    whoever put it there, else ''. Its label says so, and it has the export
+    ReShade itself looks for to find another copy (dll_main.cpp)."""
+    data = opti.read_program(p)
+    if b"ReShadeVersion\0" not in data or opti.version_text(data, "ProductName") != "ReShade":
+        return ""
+    version = re.match(r"\d+(\.\d+)*", opti.version_text(data, "ProductVersion"))
+    # The standard build says in its menu that its add-on support is limited.
+    # Before ReShade 5 there were no add-ons.
+    addon = b"ReShadeRegisterAddon\0" in data and b"only limited add-on functionality" not in data
+    return "ReShade" + (f" {version[0]}" if version else "") + (" with add-on support" if addon else "")
 
 
 def _own_files(folder: Path) -> dict:
@@ -378,8 +380,8 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
     """What a launch would do, without touching the game folder:
     {'target', 'dll' (name it goes in as), 'bits', 'via' (OptiScaler loads
     it), 'blocker' (why it can't go in, or ''. Reads on from "ReShade won't
-    load:"), 'own' (file in the folder that is ReShade
-    itself: NAGO's stays out whatever the name)}. proton_opti: the name Proton's own OptiScaler loads under."""
+    load:"), 'own' (the ReShade already in the
+    folder: NAGO's stays out whatever the name)}. proton_opti: the name Proton's own OptiScaler loads under."""
     edition, name = parse_setting(setting)
     plan = {"target": None, "dll": "", "bits": 64, "via": False, "blocker": "", "own": ""}
     target = opti.optiscaler_target_dir(game) if edition else None
@@ -400,11 +402,12 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
     else:
         plan["dll"] = name
     own = _own_files(target)
-    mine = next((n for n in LOAD_NAMES + _RARE_NAMES if n in own and _is_reshade(own[n])), "")
-    if mine:                    # only one can run: the second to start quits
-        plan["own"] = own[mine].name
-        plan["blocker"] = f"the game already has ReShade ({plan['own']})"
-        return plan
+    for file in (own[n] for n in LOAD_NAMES + _RARE_NAMES if n in own):
+        found = describe_reshade(file)
+        if found:               # only one can run: the second to start quits
+            plan["own"] = f"{found} ({file.name})"
+            plan["blocker"] = f"the game already has {plan['own']}"
+            return plan
     # Auto steps aside for another mod, but not for an OptiScaler NAGO didn't
     # add: the two only work together when OptiScaler loads ReShade.
     taken = own.get(plan["dll"].casefold())

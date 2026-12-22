@@ -711,20 +711,28 @@ def _taken(p: Path) -> bool:
     return _own_file(p) is not None
 
 
-def file_product(p: Path) -> str:
-    """What a Windows file calls itself in its version info ("ReShade", "DXVK",
-    "OptiScaler", "Ultimate-ASI-Loader"), or ''."""
+def read_program(p: Path) -> bytes:
     try:
         with open(p, "rb") as f:
-            data = f.read(64 << 20)
+            return f.read(64 << 20)
     except OSError:
-        return ""
-    key = "ProductName\0".encode("utf-16-le")
+        return b""
+
+
+def version_text(data: bytes, name: str) -> str:
+    """One entry ("ProductName") of a Windows file's version info, or ''."""
+    key = (name + "\0").encode("utf-16-le")
     at = data.rfind(key)
     if at < 0:
         return ""
     raw = data[at + len(key):at + len(key) + 200]
-    text = raw[:len(raw) & ~1].decode("utf-16-le", "ignore").lstrip("\0").split("\0")[0].strip()
+    return raw[:len(raw) & ~1].decode("utf-16-le", "ignore").lstrip("\0").split("\0")[0].strip()
+
+
+def file_product(p: Path) -> str:
+    """What a Windows file calls itself in its version info ("ReShade", "DXVK",
+    "OptiScaler", "Ultimate-ASI-Loader"), or ''."""
+    text = version_text(read_program(p), "ProductName")
     # Longer ones ("Microsoft® Windows® Operating System") say nothing useful
     # and don't fit Edit Game's warning row.
     return text if len(text) <= 20 and text.isprintable() else ""

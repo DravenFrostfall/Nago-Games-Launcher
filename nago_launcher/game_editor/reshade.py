@@ -1,5 +1,8 @@
 """The ReShade row in Edit Game → Game."""
-from PyQt6.QtCore import QEvent, QTimer, pyqtSignal
+import html
+import re
+
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import steam_options, tooltips as tips
@@ -10,7 +13,30 @@ from ..optiscaler import (
 from ..reshade import (
     EDITIONS, LOAD_NAMES, auto_name, get_reshade_version, make_setting, parse_setting, reshade_plan,
 )
+from ..theme import _t
 from ..widgets_base import _ElideLabel
+
+
+class _HintLabel(_ElideLabel):
+    """Normal text, with files, versions and settings picked out (owner)."""
+    _MARK = re.compile(r"[\w.-]+\.dll|ReShade \d[\d.]*\d(?: with add-on support)?"
+                       r"|Settings → Tools|NAGO|anti-cheat can ban you")
+
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setStyleSheet(f"color: {_t('#e4e4e7', '#27272a')};")
+
+    def _elide(self):
+        shown = self.fontMetrics().elidedText(
+            self._full, Qt.TextElideMode.ElideRight, max(0, self.width()))
+        colour, out, at = _t("#fbbf24", "#b45309"), "", 0
+        for m in self._MARK.finditer(shown):
+            out += (html.escape(shown[at:m.start()])
+                    + f'<span style="color:{colour};">{html.escape(m[0])}</span>')
+            at = m.end()
+        QLabel.setText(self, out + html.escape(shown[at:]))
+        self.setToolTip(self._full if shown != self._full else "")
 
 
 class ReShadeField(QWidget):
@@ -39,9 +65,8 @@ class ReShadeField(QWidget):
         self.load_as.setCurrentIndex(max(0, self.load_as.findData(name)))
         self.load_as.setFixedWidth(170)
         self.load_as.setToolTip(tips.RESHADE_LOAD_AS)
-        self.hint = _ElideLabel()
+        self.hint = _HintLabel()
         self.hint.setObjectName("fieldHint")
-        self.hint.setStyleSheet("color: #fbbf24;")
         self.hint.hide()
 
         column = QVBoxLayout(self)
@@ -123,7 +148,7 @@ class ReShadeField(QWidget):
         plan = reshade_plan(game, setting, with_optiscaler=with_opti, proton_opti=proton_opti)
         if plan["own"]:
             self._own = True
-            return f"This game already has ReShade ({plan['own']}). NAGO won't add another."
+            return f"This game already has {plan['own']}."
         blocker = plan["blocker"]
         if blocker:
             return f"ReShade won't load: {blocker}."

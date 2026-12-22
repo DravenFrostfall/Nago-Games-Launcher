@@ -168,7 +168,7 @@ two entries sharing a folder from cleaning up each other's links. ReShade failin
 halfway takes out only its part (_take_back). [NAGO] AddonPath in ReShade.ini is
 what NAGO set, so a folder the user picked is left alone.
 The row checks the folder again when Edit Game gets focus back. With another
-ReShade in the folder (_is_reshade is certain), NAGO's stays out and Load as is
+ReShade in the folder (describe_reshade is certain), NAGO's stays out and Load as is
 greyed out (owner). It may belong to a mod: never tell the user to delete it.
 Play merges ReShade's and OptiScaler's names into WINEDLLOVERRIDES. The
 Environment variables field shows and updates them live (EnvField, owner), but

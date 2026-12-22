@@ -280,6 +280,11 @@ class DeployTests(ReShadeCase):
             own.write_bytes(own.read_bytes() + b"ReShadeVersion\0")
             for setting in ("standard:auto", "standard:d3d11.dll"):
                 self.assertEqual(self.plan(setting)["blocker"], f"the game already has ReShade ({file})")
+            own.write_bytes(own.read_bytes() + "ProductVersion\0006.9.1\0".encode("utf-16-le")
+                            + b"ReShadeRegisterAddon\0")
+            self.assertEqual(self.plan()["own"], f"ReShade 6.9.1 with add-on support ({file})")
+            own.write_bytes(own.read_bytes() + b"has only limited add-on functionality.")
+            self.assertEqual(self.plan()["own"], f"ReShade 6.9.1 ({file})")
             own.unlink()
         # Next to an OptiScaler of the user's, Auto doesn't pick another name.
         self.versioned("dxgi.dll", "OptiScaler")
@@ -585,7 +590,7 @@ class EditRowTests(DialogCase):
         d = GameDialog(self.config, dict(self.row(), reshade="standard:opengl32.dll"))
         self.addCleanup(d.close)
         self.assertEqual(d.reshade.hint._full,
-                         "This game already has ReShade (dxgi.dll). NAGO won't add another.")
+                         "This game already has ReShade (dxgi.dll).")
         self.assertFalse(d.reshade.load_as.isEnabled())
         own.unlink()                                # in a file manager, then back to NAGO
         self.app.sendEvent(d, QEvent(QEvent.Type.WindowActivate))
