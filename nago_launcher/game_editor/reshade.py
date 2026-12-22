@@ -1,6 +1,6 @@
 """The ReShade row in Edit Game → Game."""
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import steam_options, tooltips as tips
 from ..combos import NAGOComboBox
@@ -36,15 +36,17 @@ class ReShadeField(QWidget):
         self.load_as.setCurrentIndex(max(0, self.load_as.findData(name)))
         self.load_as.setFixedWidth(170)
         self.load_as.setToolTip(tips.RESHADE_LOAD_AS)
-        # Shown in the last card, beside "Game uses:".
         self.hint = _ElideLabel()
         self.hint.setObjectName("fieldHint")
         self.hint.setStyleSheet("color: #fbbf24;")
         self.hint.hide()
-        self._hint_card = None
 
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(7)
+        row = QHBoxLayout()
+        column.addLayout(row)
+        column.addWidget(self.hint)
         row.setSpacing(12)
         for label, combo, stretch in (("ReShade", self.edition, 1), ("Load as", self.load_as, 0)):
             text = QLabel(label)
@@ -84,13 +86,6 @@ class ReShadeField(QWidget):
         problem = self._problem()
         self.hint.setText(problem)
         self.hint.setVisible(bool(problem))
-        if self._hint_card is not None:
-            self._hint_card.setVisible(bool(problem))
-
-    def set_hint_card(self, card):
-        """The card holds nothing but the hint, so it comes and goes with it."""
-        self._hint_card = card
-        card.setVisible(bool(self.hint.text()))
 
     def _problem(self) -> str:
         setting = self.value()

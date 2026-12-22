@@ -155,8 +155,7 @@ tags. The files exist only on reshade.me, without published checksums.
 d3dcompiler_47 is pinned to a mozilla/fxc2 commit and hash. Steam keeps the
 choice in steam_opts ("reshade"). Other types use the games.reshade column.
 The Steam line has no ReShade preview because the wrapper picks the name at launch.
-The row's warning sits beside "Game uses:" in the last card. That card hides
-when it has neither. See cases_reshade.py.
+The warning sits under the row, in ReShade's own card (owner). See cases_reshade.py.
 
 **Game tab** — Cards like Display's: files, links, ReShade, footer. The program
 and the install folder are editable dropdowns (path_fields.py). The line's
@@ -166,7 +165,7 @@ background and never walks a home folder or a whole drive. The folder list only
 offers folders inside the install folder: one above it would be the whole
 library. No "Open folder" there, the card's right-click menu has it (owner).
 Steam's fields stay plain and read-only. The tab scrolls on screens under
-about 860 px high (Steam) or 835 px (others). See cases_path_fields.py.
+about 885 px high (Steam, warning showing) or 845 px (others). See cases_path_fields.py.
 
 **Steam Edit Game** — Keep the title and App ID in one read-only field,
 including uninstalled games. Use Open → Game Folder from the card. Keep

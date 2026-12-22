@@ -141,6 +141,9 @@ class PathFieldCases(DialogCase):
                 if kind == "proton":
                     d._use_nwjs_cb.setVisible(True)     # the fullest this tab gets
                 self.app.processEvents()
+                if getattr(d, "reshade", None) is not None:
+                    self.assertTrue(d.reshade.hint.isVisible())
+                    self.assertTrue(d.reshade.isAncestorOf(d.reshade.hint))
                 page = d._v2_pages["game"]
                 self.assertEqual(d.height(), 840)
                 self.assertEqual(page.verticalScrollBar().maximum(), 0)

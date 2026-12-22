@@ -470,7 +470,8 @@ class EditGameLayout:
             from .companion import CompanionField
             self.companion = CompanionField(self)
             links.append(self._v2_field("Companion app", self.companion))
-        pad = 8 if is_steam else 10
+        # 8, not Display's 10: an RPG Maker game with a ReShade warning just fits.
+        pad = 8
         v.addWidget(self._v2_card(files, pad, 10))
         v.addWidget(self._v2_card(links, pad, 10))
         if not is_tool and cur in ("proton", "gog", "steam"):
@@ -481,26 +482,10 @@ class EditGameLayout:
                 self.reshade.follow(
                     self._active_exe_input().textChanged, self.gog_exe_input.textChanged,
                     self.gog_combo.currentIndexChanged, self._opti_mode.changed)
-        # What the game renders with, and why ReShade would be left out.
+        # What the game renders with.
         _dx_lbl = self._dx_hint_label(is_tool)
-        _shade = getattr(self, "reshade", None)
-        if _dx_lbl is not None or _shade is not None:
-            footer = QWidget()
-            _foot = QHBoxLayout(footer)
-            _foot.setContentsMargins(0, 0, 0, 0)
-            _foot.setSpacing(16)
-            if _dx_lbl is not None:
-                # Beside another label a wrapping one takes two lines, and the
-                # tab has no height to spare. Four or more APIs may still wrap.
-                if _shade is not None and _dx_lbl.text().count(" | ") < 3:
-                    _dx_lbl.setWordWrap(False)
-                _foot.addWidget(_dx_lbl)
-            foot_card = self._v2_card([footer], pad, 0)
-            v.addWidget(foot_card)
-            if _shade is not None:
-                _foot.addWidget(_shade.hint, 1)
-                if _dx_lbl is None:
-                    _shade.set_hint_card(foot_card)
+        if _dx_lbl is not None:
+            v.addWidget(self._v2_card([_dx_lbl], pad, 0))
         v.addStretch(1)
         _add("game", "game-controller", UTIL_NOUN if is_tool else "Game", pg)
 
