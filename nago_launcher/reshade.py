@@ -366,8 +366,7 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
     """What a launch would do, without touching the game folder:
     {'target', 'dll' (name it goes in as), 'bits', 'via' (OptiScaler loads
     it), 'blocker' (why it can't go in, or ''. Reads on from "ReShade won't
-    load:"), 'own' (file of a ReShade the user put there themselves: no name
-    helps then)}. proton_opti: the name Proton's own OptiScaler loads under."""
+    load:"), 'own' (file in the folder that is ReShade too, maybe a mod's)}. proton_opti: the name Proton's own OptiScaler loads under."""
     edition, name = parse_setting(setting)
     plan = {"target": None, "dll": "", "bits": 64, "via": False, "blocker": "", "own": ""}
     target = opti.optiscaler_target_dir(game) if edition else None
@@ -390,10 +389,13 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
     own = _own_files(target)
     products = {n: opti.file_product(own[n]) for n in LOAD_NAMES + _RARE_NAMES if n in own}
     mine = next((n for n, product in products.items() if product == "ReShade"), "")
-    if mine:                    # two in one game crash or fight over the menu
+    if mine:
+        # Harmless together: the second ReShade to start quits (its dll_main).
+        # Auto still stays out, a name the user picks goes in.
         plan["own"] = own[mine].name
-        plan["blocker"] = f"the game folder already has its own ReShade ({plan['own']})"
-        return plan
+        if name == "auto" and not plan["via"]:
+            plan["blocker"] = f"the game folder already has {opti.named_file(own[mine])}"
+            return plan
     # Auto steps aside for another mod, but not for an OptiScaler NAGO didn't
     # add: the two only work together when OptiScaler loads ReShade.
     theirs = "optiscaler" in products.get(plan["dll"], "").lower()
@@ -565,6 +567,9 @@ def reshade_deploy(game: dict, setting: str, wineprefix: str, opti_gen=None,
                 opti._undeploy_locked(gid)
             return None
         gen = rec["gen"]
+    if plan["own"]:
+        _NAGOLog.launch(f"[warn] reshade       {plan['own']} in the game folder is ReShade too, "
+                        "only one will load")
     _NAGOLog.launch(f"reshade        {version} ({EDITIONS[edition]}, {plan['bits']}-bit) "
                     + ("through OptiScaler" if plan["via"] else f"as {dll}")
                     + f" in {target}. Home opens its menu. Presets: {folder}")

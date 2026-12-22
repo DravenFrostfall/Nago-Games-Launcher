@@ -273,15 +273,13 @@ class DeployTests(ReShadeCase):
         self.assertEqual((self.plan()["dll"], self.plan()["blocker"]), ("d3d11.dll", ""))
         self.assertIn("DXGI.dll (DXVK)", optiscaler.optiscaler_blocker(self.game, "dxgi.dll"))
         own.unlink()
-        # A second ReShade never goes in, whatever its name.
-        own = self.versioned("dxgi.dll", "ReShade")
-        for setting in ("standard:auto", "standard:d3d11.dll"):
-            self.assertEqual(self.plan(setting)["blocker"],
-                             "the game folder already has its own ReShade (dxgi.dll)")
-        own.unlink()
-        own = self.versioned("dinput8.dll", "ReShade")
-        self.assertEqual(self.plan()["own"], "dinput8.dll")
-        own.unlink()
+        # Next to another ReShade, Auto stays out and a picked name goes in.
+        for file in ("dxgi.dll", "dinput8.dll"):
+            own = self.versioned(file, "ReShade")
+            self.assertEqual(self.plan()["blocker"], f"the game folder already has {file} (ReShade)")
+            picked = self.plan("standard:d3d11.dll")
+            self.assertEqual((picked["dll"], picked["blocker"], picked["own"]), ("d3d11.dll", "", file))
+            own.unlink()
         # Next to an OptiScaler of the user's, Auto doesn't pick another name.
         self.versioned("dxgi.dll", "OptiScaler")
         self.assertIn("dxgi.dll (OptiScaler)", self.plan()["blocker"])
@@ -585,8 +583,13 @@ class EditRowTests(DialogCase):
         own.write_bytes(b"MZ" + "ProductName\0\0ReShade\0".encode("utf-16-le"))
         d = GameDialog(self.config, dict(self.row(), reshade="standard:opengl32.dll"))
         self.addCleanup(d.close)
-        self.assertIn("Delete dxgi.dll", d.reshade.hint._full)
-        self.assertFalse(d.reshade.load_as.isEnabled())
+        self.assertEqual(d.reshade.hint._full, "dxgi.dll is ReShade too. Only one will load.")
+        for name in ("auto", "dxgi.dll"):
+            self.pick(d.reshade.load_as, name)
+            self.assertEqual(d.reshade.hint._full, "ReShade won't load: the game folder "
+                             "already has dxgi.dll (ReShade).")
+            self.assertTrue(d.reshade.load_as.isEnabled())
+        self.pick(d.reshade.load_as, "opengl32.dll")
         own.unlink()                                # in a file manager, then back to NAGO
         self.app.sendEvent(d, QEvent(QEvent.Type.WindowActivate))
         self.app.processEvents()
