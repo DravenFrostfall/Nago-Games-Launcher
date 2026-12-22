@@ -1,7 +1,6 @@
 """Edit Game pages, section navigation and live status."""
 
 import re
-import subprocess
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, Qt, QTimer
@@ -31,6 +30,7 @@ from ..widgets import (
 )
 from .. import tooltips as tips
 from .environment import dll_hint
+from .path_fields import InstallFolderBox, ProgramBox
 
 
 class EditGameLayout:
@@ -42,30 +42,18 @@ class EditGameLayout:
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
 
-        # Page 0 — Native / Proton: exe input + Browse
+        # Page 0 — Native / Proton: the program
         _pg_exe = QWidget()
         _pge_v = QVBoxLayout(_pg_exe)
         _pge_v.setContentsMargins(0, 0, 0, 0)
         _pge_v.setSpacing(4)
-        _pge_row = QHBoxLayout()
-        _pge_row.setContentsMargins(0, 0, 0, 0)
-        _pge_row.setSpacing(8)
-        self.exe_input = QLineEdit(
-            self.game.get("exe_path", "") if cur not in ("steam", "gog") else ""
-        )
-        self.exe_input.setObjectName("dlgInput")
-        self.exe_input.setPlaceholderText(f"Path to {self._noun} executable")
-        self._exe_browse_btn = QPushButton("Browse")
-        self._exe_browse_btn.setObjectName("secondary")
-        self._exe_browse_btn.clicked.connect(self._on_exe_browse_btn_clicked)
-        # Browse sits UNDER the field so the path gets the full width.
-        _pge_v.setSpacing(8)
-        _pge_v.addWidget(self.exe_input)
-        self._exe_browse_btn.setText("Browse…")
-        _tight_btn(self._exe_browse_btn, 32)
-        _pge_row.addWidget(self._exe_browse_btn)
-        _pge_row.addStretch(1)
-        _pge_v.addLayout(_pge_row)
+        # exe_input is the line inside the dropdown and holds the real path.
+        self._exe_box = ProgramBox(
+            self.game.get("exe_path", "") if cur not in ("steam", "gog") else "",
+            f"Path to {self._noun} executable", self._browse_exe,
+            folder=self._shown_install_dir, native=cur == "native", picked=self._run_fsr_scan)
+        self.exe_input = self._exe_box.line
+        _pge_v.addWidget(self._exe_box)
         self._src_stack.addWidget(_pg_exe)   # index 0
 
         # Page 1 — Steam: combo + name label + Rescan
@@ -102,7 +90,9 @@ class EditGameLayout:
         _pgg_v = QVBoxLayout(_pg_gog)
         _pgg_v.setContentsMargins(0, 0, 0, 0)
         _pgg_v.setSpacing(4)
-        self._gog_stack = QStackedWidget()
+        self._gog_stack = _AdaptiveStack()
+        self._gog_stack.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._gog_import_widget = QWidget()
         _giw_v = QVBoxLayout(self._gog_import_widget)
         _giw_v.setContentsMargins(0, 0, 0, 0)
@@ -127,21 +117,11 @@ class EditGameLayout:
         _gbw_v = QVBoxLayout(self._gog_browse_widget)
         _gbw_v.setContentsMargins(0, 0, 0, 0)
         _gbw_v.setSpacing(4)
-        _gbw_row = QHBoxLayout()
-        _gbw_row.setContentsMargins(0, 0, 0, 0)
-        _gbw_row.setSpacing(8)
-        self.gog_exe_input = QLineEdit()
-        self.gog_exe_input.setObjectName("dlgInput")
-        self.gog_exe_input.setPlaceholderText("Path to game executable…")
-        _gbw_v.setSpacing(8)
-        _gbw_v.addWidget(self.gog_exe_input)
-        _gog_browse_file_btn = QPushButton("Browse…")
-        _gog_browse_file_btn.setObjectName("secondary")
-        _tight_btn(_gog_browse_file_btn, 32)
-        _gog_browse_file_btn.clicked.connect(self._browse_gog_exe)
-        _gbw_row.addWidget(_gog_browse_file_btn)
-        _gbw_row.addStretch(1)
-        _gbw_v.addLayout(_gbw_row)
+        self._gog_exe_box = ProgramBox(
+            "", "Path to game executable…", self._browse_gog_exe,
+            folder=self._shown_install_dir, picked=self._run_fsr_scan)
+        self.gog_exe_input = self._gog_exe_box.line
+        _gbw_v.addWidget(self._gog_exe_box)
         self._gog_browse_hint = QLabel("")
         self._gog_browse_hint.setObjectName("fieldHint")
         self._gog_stack.addWidget(self._gog_browse_widget)
@@ -169,34 +149,20 @@ class EditGameLayout:
         #   tool  — hidden (nothing that runs for a tool consumes it; the
         #           hidden field round-trips the DB value on save,
         #           preserving the prefix remap).
-        self._install_dir_input = QLineEdit(self.game.get("install_dir") or "")
-        self._install_dir_input.setObjectName("dlgInput")
-        self._install_dir_input.setPlaceholderText(
-            f"{self._noun.capitalize()} install folder")
-        _inst_wrap = QWidget()
-        _inst_wrap_v = QVBoxLayout(_inst_wrap)
-        _inst_wrap_v.setContentsMargins(0, 0, 0, 0)
-        _inst_wrap_v.setSpacing(8)
-        _inst_wrap_v.addWidget(self._install_dir_input)
+        _inst_dir = self.game.get("install_dir") or ""
+        _inst_hint = f"{self._noun.capitalize()} install folder"
         if cur == "steam":
+            _inst_wrap = self._install_dir_input = QLineEdit(_inst_dir)
+            self._install_dir_input.setObjectName("dlgInput")
+            self._install_dir_input.setPlaceholderText(_inst_hint)
             self._install_dir_input.setReadOnly(True)
         else:
-            _inst_row = QHBoxLayout()
-            _inst_row.setContentsMargins(0, 0, 0, 0)
-            _inst_row.setSpacing(8)
-            self._install_dir_browse_btn = QPushButton("Browse…")
-            self._install_dir_browse_btn.setObjectName("secondary")
-            _tight_btn(self._install_dir_browse_btn, 32)
-            self._install_dir_browse_btn.clicked.connect(self._browse_install_dir)
-            # The chosen install directory can differ from the executable's folder.
-            self._install_open_btn = QPushButton("Open folder")
-            self._install_open_btn.setObjectName("secondary")
-            _tight_btn(self._install_open_btn, 32)
-            self._install_open_btn.clicked.connect(self._open_install_dir)
-            _inst_row.addWidget(self._install_dir_browse_btn)
-            _inst_row.addWidget(self._install_open_btn)
-            _inst_row.addStretch(1)
-            _inst_wrap_v.addLayout(_inst_row)
+            _inst_wrap = InstallFolderBox(_inst_dir, _inst_hint, self._browse_install_dir,
+                                          program=self._current_exe_from_ui)
+            self._install_dir_input = _inst_wrap.line
+            # The program's label is relative to this folder.
+            self._install_dir_input.textChanged.connect(lambda _t: (
+                self.exe_input.update(), self.gog_exe_input.update()))
         if self._entity == "tool":
             _inst_wrap.setVisible(False)
         _inst_wrap.setParent(self._park)
@@ -232,6 +198,18 @@ class EditGameLayout:
         v.addLayout(head)
         v.addWidget(widget)
         return box
+
+    @staticmethod
+    def _v2_card(rows, pad: int, spacing: int) -> QFrame:
+        """Rows that belong together, on the raised card Display and Game use."""
+        frame = QFrame()
+        frame.setObjectName("displayCard")
+        column = QVBoxLayout(frame)
+        column.setContentsMargins(13, pad, 13, pad)
+        column.setSpacing(spacing)
+        for row in rows:
+            column.addWidget(row)
+        return frame
 
     # Width of every switch-row dropdown on the Display tab: the span of the
     # two OptiScaler ini buttons below them (2 x _V2_PAIR_BTN_W + 8 px gap),
@@ -456,7 +434,10 @@ class EditGameLayout:
 
     def _build_game_page(self, _add, cur, is_steam, is_tool):
         # ── Game ────────────────────────────────────────────────────────────
+        # Cards: the game's files, its links, ReShade.
         pg, v = section_page()
+        v.setSpacing(10 if is_steam else 11)
+        files, links = [], []
         self._install_dir_input.setCursorPosition(0)
         if is_steam:
             self.steam_hint.setVisible(False)
@@ -465,51 +446,48 @@ class EditGameLayout:
                 f"QLineEdit#dlgInput {{ background: {_ro_bg}; color: {_ro_fg}; }}")
             self._steam_name_lbl.setStyleSheet(
                 f"QLabel#dlgReadOnly {{ background: {_ro_bg}; color: {_t('#d4d4d8', '#3f3f46')}; }}")
-            v.addWidget(self._src_stack)
+            files.append(self._src_stack)
             managed = QLabel("Managed by Steam")
             managed.setObjectName("fieldHint")
-            v.addWidget(self._v2_field("Install folder", self._install_dir_widget, managed))
+            files.append(self._v2_field("Install folder", self._install_dir_widget, managed))
         else:
             _exe_lbl = (f"{UTIL_NOUN} executable" if is_tool else
                         "GOG game" if (cur == "gog" and getattr(self, "_gog_mode", "") == "import")
                         else "Game executable")
-            v.addWidget(self._v2_field(_exe_lbl, self._src_stack))
+            files.append(self._v2_field(_exe_lbl, self._src_stack))
             if not is_tool:
-                v.addWidget(self._v2_field("Install folder", self._install_dir_widget))
+                files.append(self._v2_field("Install folder", self._install_dir_widget))
             if getattr(self, "_prefix_dropdown_widget", None) is not None:
-                v.addWidget(self._v2_field("Wine prefix", self._prefix_dropdown_widget))
+                files.append(self._v2_field("Wine prefix", self._prefix_dropdown_widget))
             self._use_nwjs_cb.setSwitch("Runs RPG Maker MV/MZ without Wine",
                                         label="NW.js runtime")
-            v.addWidget(self._use_nwjs_cb)
-        v.addWidget(self._store_hint_widget)
-        v.addWidget(section_divider())
+            files.append(self._use_nwjs_cb)
+        files.append(self._store_hint_widget)
         if not is_steam:
             self.store_url_input.setPlaceholderText("Shown in the card's right-click menu")
-            v.addWidget(self._v2_field("Store page", self.store_url_input))
+            links.append(self._v2_field("Store page", self.store_url_input))
         if not is_tool:
             from .companion import CompanionField
             self.companion = CompanionField(self)
-            v.addWidget(self._v2_field("Companion app", self.companion))
+            links.append(self._v2_field("Companion app", self.companion))
+        pad = 8 if is_steam else 10
+        v.addWidget(self._v2_card(files, pad, 10))
+        v.addWidget(self._v2_card(links, pad, 10))
         if not is_tool and cur in ("proton", "gog", "steam"):
             from .reshade import ReShadeField
             self.reshade = ReShadeField(self)
-            v.addWidget(self.reshade)
+            v.addWidget(self._v2_card([self.reshade], pad, 10))
             if not is_steam:
                 self.reshade.follow(
                     self._active_exe_input().textChanged, self.gog_exe_input.textChanged,
                     self.gog_combo.currentIndexChanged, self._opti_mode.changed)
-        # Graphics API hint, pinned to the card's bottom-left corner the way
-        # "Game supports:" is on the Display tab. Stretch and label share one
-        # container so the page's row spacing isn't added above the label.
+        # What the game renders with, and why ReShade would be left out.
         _dx_lbl = self._dx_hint_label(is_tool)
         _shade = getattr(self, "reshade", None)
         if _dx_lbl is not None or _shade is not None:
-            _tail = QWidget()
-            _tl = QVBoxLayout(_tail)
-            _tl.setContentsMargins(0, 0, 0, 0)
-            _tl.setSpacing(0)
-            _tl.addStretch(1)
-            _foot = QHBoxLayout()
+            footer = QWidget()
+            _foot = QHBoxLayout(footer)
+            _foot.setContentsMargins(0, 0, 0, 0)
             _foot.setSpacing(16)
             if _dx_lbl is not None:
                 # Beside another label a wrapping one takes two lines, and the
@@ -517,12 +495,13 @@ class EditGameLayout:
                 if _shade is not None and _dx_lbl.text().count(" | ") < 3:
                     _dx_lbl.setWordWrap(False)
                 _foot.addWidget(_dx_lbl)
+            foot_card = self._v2_card([footer], pad, 0)
+            v.addWidget(foot_card)
             if _shade is not None:
                 _foot.addWidget(_shade.hint, 1)
-            _tl.addLayout(_foot)
-            v.addWidget(_tail, 1)
-        else:
-            v.addStretch(1)
+                if _dx_lbl is None:
+                    _shade.set_hint_card(foot_card)
+        v.addStretch(1)
         _add("game", "game-controller", UTIL_NOUN if is_tool else "Game", pg)
 
     def _build_proton_page(self, _add, is_pg, is_tool):
@@ -575,15 +554,7 @@ class EditGameLayout:
             v.setSpacing(10 if is_steam else 11)
 
             def card(*rows):
-                frame = QFrame()
-                frame.setObjectName("displayCard")
-                column = QVBoxLayout(frame)
-                pad = 8 if is_steam else 10
-                column.setContentsMargins(13, pad, 13, pad)
-                column.setSpacing(7)
-                for row in rows:
-                    column.addWidget(row)
-                return frame
+                return self._v2_card(rows, 8 if is_steam else 10, 7)
 
             if is_pg:
                 pg.setStyleSheet("QLabel#fieldHintSm { font-size: 14px; color: "
@@ -922,10 +893,10 @@ class EditGameLayout:
     def _v2_go(self, key: str):
         if key not in self._v2_pages:
             return
-        # Display's cards replace the shared panel. Restore the original
+        # On Display and Game, cards replace the shared panel. Restore the original
         # margins on other tabs, including the whole-row backup list.
         pane = self._edit_pane
-        cards = key == "display"
+        cards = key in ("display", "game")
         if bool(pane.property("displayCards")) != cards:
             pane.setProperty("displayCards", cards)
             if cards:
@@ -1061,13 +1032,9 @@ class EditGameLayout:
                 _s += " · on exit"
             nav["backup"].setStatus(_s)
 
-    def _open_install_dir(self):
-        d = self._install_dir_input.text().strip()
-        if not d:
-            _exe = (self.game.get("exe_path") or "") if self.game else ""
-            d = str(Path(_exe).parent) if _exe and "/" in _exe else ""
-        if d and Path(d).is_dir():
-            subprocess.Popen(["xdg-open", d])
+    def _shown_install_dir(self) -> str:
+        field = getattr(self, "_install_dir_input", None)   # built after the program field
+        return field.text().strip() if field is not None else ""
 
     def _section_label(self, text: str) -> QLabel:
         lbl = QLabel(text)

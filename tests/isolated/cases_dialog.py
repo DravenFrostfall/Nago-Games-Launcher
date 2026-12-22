@@ -499,15 +499,16 @@ class DialogTests(DialogCase):
         dialog._target_screen = lambda: None
         dialog._lock_height()
         dialog.show()
-        for key in ("game", "display", "game", "display"):
+        for key in ("launch", "display", "launch", "game", "display"):
             dialog._v2_go(key)
             # Twice: the first pass after show() still has the height of the
             # 800 px test screen.
             self.app.processEvents()
             self.app.processEvents()
             pane = dialog._v2_pages[key]
-            if key == "game":
-                self.assertEqual(pane.viewport().width(), 544)
+            if key != "display":
+                # Game's cards take the shared panel's place too.
+                self.assertEqual(pane.viewport().width(), 578 if key == "game" else 544)
                 continue
             self.assertTrue(dialog._support_card.isHidden())
             self.assertEqual(pane.verticalScrollBar().maximum(), 0)

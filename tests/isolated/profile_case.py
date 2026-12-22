@@ -2,9 +2,11 @@
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
+from nago_launcher.threads import _NAGOThread
 from nago_launcher import config as profile, db
 
 
@@ -45,4 +47,16 @@ class DesktopCase(ProfileCase):
 
     def setUp(self):
         super().setUp()
+        # Runs before the temporary folder goes: a worker still using the
+        # database would put files back while it's being deleted.
+        self.addCleanup(self._finish_workers, set(threading.enumerate()))
         db.init_db()
+
+    @staticmethod
+    def _finish_workers(before):
+        for worker in list(_NAGOThread._running):
+            worker.wait(10_000)
+        for thread in set(threading.enumerate()) - before - {threading.current_thread()}:
+            # Qt's threads appear here as dummies, which can't be joined.
+            if not isinstance(thread, threading._DummyThread):
+                thread.join(5)

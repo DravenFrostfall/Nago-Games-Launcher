@@ -36,12 +36,12 @@ class ReShadeField(QWidget):
         self.load_as.setCurrentIndex(max(0, self.load_as.findData(name)))
         self.load_as.setFixedWidth(170)
         self.load_as.setToolTip(tips.RESHADE_LOAD_AS)
-        # Shown at the bottom of the tab, beside "Game uses:". Under the row it
-        # would make the tab scroll.
+        # Shown in the last card, beside "Game uses:".
         self.hint = _ElideLabel()
         self.hint.setObjectName("fieldHint")
         self.hint.setStyleSheet("color: #fbbf24;")
         self.hint.hide()
+        self._hint_card = None
 
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -84,6 +84,13 @@ class ReShadeField(QWidget):
         problem = self._problem()
         self.hint.setText(problem)
         self.hint.setVisible(bool(problem))
+        if self._hint_card is not None:
+            self._hint_card.setVisible(bool(problem))
+
+    def set_hint_card(self, card):
+        """The card holds nothing but the hint, so it comes and goes with it."""
+        self._hint_card = card
+        card.setVisible(bool(self.hint.text()))
 
     def _problem(self) -> str:
         setting = self.value()

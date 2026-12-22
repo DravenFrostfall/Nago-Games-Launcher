@@ -369,7 +369,7 @@ QComboBox#dlgCombo:hover {
 }
 /* While the custom popup is open — accent border, paired with the flipped
    accent chevron painted by NAGOComboBox. Property set in _set_open(). */
-QComboBox#dlgCombo[comboOpen="true"] {
+QComboBox#dlgCombo[comboOpen="true"], QComboBox#dlgCombo[editing="true"] {
     border-color: __ACCENT__;
 }
 QPushButton#envDelBtn {
