@@ -64,6 +64,7 @@ class ReShadeField(QWidget):
         for dll in LOAD_NAMES:
             self.load_as.addItem(dll, userData=dll)
         self.load_as.setCurrentIndex(max(0, self.load_as.findData(name)))
+        self._name = self.load_as.currentData()     # the user's pick, see _show_name
         self.load_as.setFixedWidth(170)
         self.load_as.setToolTip(tips.RESHADE_LOAD_AS)
         self.hint = _HintLabel()
@@ -85,7 +86,7 @@ class ReShadeField(QWidget):
 
         self._soon = QTimer(self, singleShot=True, interval=0, timeout=self.refresh)
         self.edition.currentIndexChanged.connect(self._changed)
-        self.load_as.currentIndexChanged.connect(self._changed)
+        self.load_as.currentIndexChanged.connect(self._name_picked)
         editor.installEventFilter(self)
         self.refresh()
 
@@ -97,7 +98,20 @@ class ReShadeField(QWidget):
         return super().eventFilter(obj, event)
 
     def value(self) -> str:
-        return make_setting(self.edition.currentData(), self.load_as.currentData())
+        return make_setting(self.edition.currentData(), self._name)
+
+    def _name_picked(self, *_):
+        self._name = self.load_as.currentData()
+        self._changed()
+
+    def _show_name(self):
+        """OptiScaler loads ReShade under a fixed name, so the list is greyed
+        out on Auto then (owner). The pick is kept for when it's off again."""
+        self.load_as.blockSignals(True)
+        self.load_as.setCurrentIndex(self.load_as.findData("auto" if self._via else self._name))
+        self.load_as.blockSignals(False)
+        # Greyed out too when the game has ReShade already: no name helps.
+        self.load_as.setEnabled(bool(self.edition.currentData()) and not self._own and not self._via)
 
     def _changed(self, *_):
         self.refresh()
@@ -112,8 +126,7 @@ class ReShadeField(QWidget):
         # What a launch adds to WINEDLLOVERRIDES, for the Launch tab's line.
         self.overrides = []
         problem = self._problem()
-        # Greyed out when the game has ReShade already: no name helps.
-        self.load_as.setEnabled(bool(self.edition.currentData()) and not self._own)
+        self._show_name()
         if not problem and self.edition.currentData():
             last = unsupported_last(self._editor.game)
             if self._via:

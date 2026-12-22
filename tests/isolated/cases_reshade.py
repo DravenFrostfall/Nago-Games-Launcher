@@ -632,6 +632,7 @@ class EditRowTests(DialogCase):
                 self.assertEqual(shown(), before | {"version", "d3dcompiler_47"})
                 self.assertEqual(field.own_text(), own)
                 d._opti_mode.button(d._OPTI_OFF).click()
+                self.assertEqual(shown(), before | {"d3d9", "d3dcompiler_47"})  # their pick is back
                 self.pick(d.reshade.load_as, "auto")
                 self.pick(d.reshade.edition, "")
                 shown()
@@ -710,6 +711,24 @@ class EditRowTests(DialogCase):
             self.assertIn("--nago-dll=d3d9,d3dcompiler_47 ", line())
             self.assertNotIn("dxgi", line())
         self.assertEqual(json.loads(self.edit(change)["steam_opts"])["env"], "A=1")
+
+    def test_load_as_is_locked_on_auto_while_optiscaler_loads_it(self):
+        self.replace(row, "optiscaler_route", return_value=("nago", ""))
+        for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
+            with self.subTest(kind=kind):
+                d = GameDialog(self.config, dict(
+                    self.row(), game_type=kind, exe_path=exe, reshade="standard:d3d11.dll",
+                    steam_opts=json.dumps(dict(reshade="standard:d3d11.dll"))))
+                self.addCleanup(d.close)
+                shown = lambda: (d.reshade.load_as.currentData(), d.reshade.load_as.isEnabled())
+                self.assertEqual(shown(), ("d3d11.dll", True))
+                d._opti_mode.button(d._OPTI_NAGO).click()
+                self.app.processEvents()
+                self.assertEqual(shown(), ("auto", False))
+                self.assertEqual(d.reshade.value(), "standard:d3d11.dll")   # still saved
+                d._opti_mode.button(d._OPTI_OFF).click()
+                self.app.processEvents()
+                self.assertEqual(shown(), ("d3d11.dll", True))
 
     def test_steam_says_when_optiscaler_loads_it(self):
         self.replace(row, "optiscaler_route", return_value=("nago", ""))

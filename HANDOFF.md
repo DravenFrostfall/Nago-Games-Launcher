@@ -158,7 +158,8 @@ The Steam line previews ReShade's names like OptiScaler's: --nago-dll lists what
 NAGO added, and the wrapper swaps them for the ones the real exe needs.
 The warning sits under the row, in ReShade's own card (owner). Add-on shows its
 ban risk there too, never as a popup (owner). It also says when OptiScaler
-loads ReShade, since WINEDLLOVERRIDES then has no name for it (owner). Keep all tooltips and
+loads ReShade, since WINEDLLOVERRIDES then has no name for it, and Load as is greyed out on
+Auto with the user's pick kept (owner). Keep all tooltips and
 status text to one plain, short sentence (owner). Open → ReShade Folder exists only after a first run, so don't
 point there from the tooltip. See cases_reshade.py.
 Next to other mods: names compare case-insensitively (_own_file), and messages
