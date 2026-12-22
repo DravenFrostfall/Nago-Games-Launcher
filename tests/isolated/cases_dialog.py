@@ -3,7 +3,7 @@ import json
 import shutil
 from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtWidgets import QDialog
 
 from nago_launcher import config as profile, db, game_dialog, launch, launch_build, main_window, settings_page
@@ -146,6 +146,20 @@ class DialogTests(DialogCase):
                 self.assertEqual(d._v2_pages["backup"].verticalScrollBar().maximum(), 0)
                 self.assertEqual(view.viewport().height(), 8 * view.sizeHintForRow(0))
                 self.assertGreater(view.verticalScrollBar().maximum(), 0)
+
+                def layout_bounds():
+                    return [(w.mapTo(d, QPoint()), w.size()) for w in (
+                        d._bk_state_stack, d._bk_source_bar, d._bk_backup_btn,
+                        d._bk_restore_btn, d._bk_auto_cb, d._bk_list_stack)]
+
+                initial = layout_bounds()
+                for source in (1, 0):
+                    d._bk_source_bar.button(source).click()
+                    for _ in range(4):
+                        self.app.processEvents()
+                    self.assertEqual(d._bk_edit_paths_btn.isVisible(), source == 1)
+                    self.assertEqual(layout_bounds(), initial)
+                    self.assertEqual(view.viewport().height(), 8 * view.sizeHintForRow(0))
         self.edit(check)
 
     def test_limiter_and_overlay_round_trip_independently_of_limit(self):

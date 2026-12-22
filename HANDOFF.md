@@ -103,7 +103,10 @@ gap. The system tray icon itself stays unchanged.
 
 Save locations fits eight whole rows at standard Edit Game height with
 Ludusavi installed and bundled Inter. Keep shorter views scrolling inside
-the list. Dark tool tiles and painted game cards share DARK_CARD_BG.
+the list. Save paths uses FIELD_HEIGHT so switching sources keeps the
+backup actions and list in place.
+
+Dark tool tiles and painted game cards share DARK_CARD_BG.
 Keep it slightly darker than the panel and lighter than input fields.
 
 Settings → Tools uses two columns with full-width OptiScaler and GOG comet

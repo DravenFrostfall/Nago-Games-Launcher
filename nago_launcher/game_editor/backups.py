@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
 from ..common import _fmt_stamp_short, NAGO_MANUAL_BACKUPS
 from ..logs import _NAGOLog
 from .. import editor_data
-from ..theme import _t
+from ..theme import FIELD_HEIGHT, _t
 from ..icons import ph_icon
 from ..widgets_base import _HairLine, FixedSlotLabel, NAGOCheckBox, NAGOMessageBox
 from ..tools import find_ludusavi
@@ -27,7 +27,7 @@ from ..saves_ui import (
 from .. import backup_engine as _engine
 from ..backup_ui import ConfirmButton, MatchBox, run_job
 from .. import game_settings
-from ..widgets import NAGOChoiceBar
+from ..widgets import NAGOChoiceBar, _tight_btn
 from .. import tooltips as tips
 
 
@@ -228,6 +228,8 @@ class GameBackups:
         self._bk_edit_paths_btn.setIconSize(QSize(18, 18))
         self._bk_edit_paths_btn.setObjectName("secondary")
         self._bk_edit_paths_btn.setStyleSheet(_BK_BTN_CSS)
+        # Match the Ludusavi field so swapping sources never moves the rows below.
+        _tight_btn(self._bk_edit_paths_btn, FIELD_HEIGHT)
         self._bk_edit_paths_btn.setMinimumWidth(0)
         self._bk_edit_paths_btn.setToolTip(tips.BK_PATHS_EDIT)
         self._bk_edit_paths_btn.clicked.connect(self._on_edit_manual_paths)
