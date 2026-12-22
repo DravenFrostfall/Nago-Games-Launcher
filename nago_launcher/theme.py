@@ -181,8 +181,8 @@ def _accent_text(accent: str) -> str:
 
 def _on_accent(accent: str) -> str:
     """Text and icons on top of an accent fill (Save): white, but near-black
-    on yellow. 2.5 leaves white on every other accent."""
-    return "#ffffff" if _contrast("#ffffff", accent) >= 2.5 else "#18181b"
+    on yellow and sky, where white is under 3:1."""
+    return "#ffffff" if _contrast("#ffffff", accent) >= 3 else "#18181b"
 
 
 def _t(dark: str, light: str) -> str:

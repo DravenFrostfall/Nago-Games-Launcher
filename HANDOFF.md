@@ -83,8 +83,8 @@ for text only. Borders that used it take BORDER_STRONG. Read greyed-out and hint
 colours from the tokens instead of repeating the hex. Accents used as text go
 through _accent_text: darker on Light and Paper, the lighter variant on the dark
 themes. Text on an accent fill uses _on_accent / __ON_ACCENT__, icons there use
-ph_icon(..., ON_ACCENT). Only yellow gets dark text. White on sky is 2.8:1,
-left as it was until the owner decides.
+ph_icon(..., ON_ACCENT). Yellow and sky get dark text (owner's choice). The rest
+stay white.
 
 **Quitting, tray and startup** — closeEvent never waits. comet gets SIGINT
 there and app._run_app waits for its achievement upload (finish_comets) after

@@ -676,7 +676,7 @@ class _CardHoverOverlay(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QPoint(cx, cy), r, r)
 
-        # Play triangle — white, but dark on a yellow accent. Larger on hover.
+        # Play triangle — white, but dark on yellow and sky accents. Larger on hover.
         tri_size = max(6, int(r * 0.42 * (1.15 if hovered else 1.0)))
         tx = cx - tri_size // 2
         ty = cy

@@ -96,7 +96,7 @@ _ICON_DEFAULT_DARK  = "#c8c8d0"   # lighter than body-muted text, short of white
 _ICON_DEFAULT_LIGHT = "#52525b"   # dark gray — light theme needs darker, not lighter
 
 # For icons on an accent fill (Save): follows the text colour there, white on
-# most accents and near-black on yellow.
+# most accents and near-black on yellow and sky.
 ON_ACCENT = "on-accent"
 # How much of its colour a greyed-out icon keeps (0-255), to match the text.
 DISABLED_ICON_ALPHA = 120

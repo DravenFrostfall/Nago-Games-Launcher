@@ -354,14 +354,15 @@ class PersistenceTests(DesktopCase):
                         a, b = tokens[f"__T_{text}__"], tokens[f"__T_{surface}__"]
                         self.assertGreaterEqual(theme._contrast(a, b), floor, (name, text, surface))
 
-    def test_save_is_dark_on_yellow_and_white_on_every_other_accent(self):
+    def test_save_is_dark_on_yellow_and_sky_and_white_on_other_accents(self):
         from nago_launcher import theme
 
         dark = [a for a in theme.ACCENT_COLORS if theme._on_accent(a) != "#ffffff"]
-        self.assertEqual(dark, ["#eab308"])
+        self.assertEqual(dark, ["#eab308", "#0ea5e9"])
         # Hover and pressed too.
-        for fill in ("#eab308", theme._lighten_hex("#eab308", 35), theme._darken_hex("#eab308", 20)):
-            self.assertGreaterEqual(theme._contrast(theme._on_accent("#eab308"), fill), 4.5)
+        for accent in dark:
+            for fill in (accent, theme._lighten_hex(accent, 35), theme._darken_hex(accent, 20)):
+                self.assertGreaterEqual(theme._contrast(theme._on_accent(accent), fill), 4.5)
 
         cfg = profile.merge_save_config({"theme": "dark", "accent_color": "#4f46e5"})
         self.addCleanup(theme._apply_stylesheet, self.app, profile.DEFAULTS)
