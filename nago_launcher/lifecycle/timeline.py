@@ -164,7 +164,7 @@ class LaunchTimelineWatch:
             self._dx_watch[gid]["session"] = session
 
         def run():
-            settled = False
+            settled = ended = False
             collecting = True
             next_probe = 0.0
 
@@ -210,13 +210,14 @@ class LaunchTimelineWatch:
                     sample = session.observe(now, rows, tree, _dx_scan_maps, roles)
                     if collecting:
                         tl.record(now, rows, roles, session, sample)
-                        if code is not None:
+                        if code is not None and not ended:
+                            ended = True
                             tl.events.append((now, f"runner exited after {now - clicked:.1f} s"))
                         if tl.graphics_at is not None or now - spawned >= 10 or code is not None:
                             report()
                     settled = (not collecting or
                                (tl.graphics_at is not None and now - tl.graphics_at >= TIMELINE_SETTLE_S))
-                    if code is not None:
+                    if code is not None and not session.awaiting_restart():
                         return
                     session.stop.wait(2 if settled else (0.5 if now - spawned < 15 else 1.0))
                 if collecting:

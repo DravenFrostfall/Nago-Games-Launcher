@@ -17,7 +17,18 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   mixed-scale moves, tray restore and a long session on KDE Wayland.
 - **Launchers** — Stage 7 hardware measurements are in progress. RDR2
   restarted after Rockstar sign-in and tracking survived the gap. Collect three
-  Play-to-menu timings. Keep session reuse deferred and preserve runner tracking.
+  Play-to-menu timings and preserve runner tracking.
+- **Launchers that open with NAGO, 22 Dec** — The owner found games start much
+  faster with the launcher already open (no numbers noted), which replaces the
+  old "never prelaunch" rule. "Open when NAGO starts" is on the Launch page of
+  known launcher Utilities, off by default (lifecycle/auto_open.py). They close
+  with NAGO unless something else runs in the prefix, because the next NAGO
+  would not track them and umu would wait for the prefix forever. They don't
+  hide the window, hold the screen awake or raise the quit question. Play
+  waits until the launcher is up (60 s at most). An early game exit with a
+  launcher open before Play waits up to 60 s for the restart
+  (awaiting_restart): the runner is gone by then. The session tracking,
+  waiting and closing are only tested with simulated programs.
 - **Data safety** — All six prefix stages, cross-store import, durable playtime,
   previous-install save discovery and local recovery copies are implemented.
   Use disposable data to verify removal → reimport → restore in a different
@@ -297,7 +308,7 @@ Disabling upscaling preserves both settings.
   observations separate from termination, HDR and backup decisions.
 - [Stage 5 findings](docs/launcher-startup.md) cover five stores. Direct
   launches verified in fixtures. Launch the chosen executable directly using
-  the borrowed prefix and runner. Do not prelaunch the Utility.
+  the borrowed prefix and runner. Only the owner's switch prelaunches a Utility.
 - **RDR2 hardware trace, 19 Dec, Proton-Wineland and umu 1.4.4.** Runner
   +0.083 s, first executable +2.42 s, Rockstar and game disappearance
   +20.8 s, game returned +38.9 s, last disappearance +147 s, runner exit
@@ -444,10 +455,11 @@ or replacing working implementations.
   pauses gc so a collected dialog can't segfault the widget walk.
 - **Windows sessions.** programs.py shares launcher identities. Snapshot
   before spawn in launch.py. Only tracked prefix peers select runinprefix.
-  Never start or retain a store client for reuse. Check comet's port before
+  Only auto_open.py starts a store client by itself. Check comet's port before
   refreshing credentials. RDR2 can load Vulkan and disappear while Rockstar
   signs in. Never finish a session while the runner is live. A verified
-  game PID may delay cleanup after runner exit. No handoff timers. Retest
+  game PID may delay cleanup after runner exit. The only handoff timer is
+  awaiting_restart, for a launcher open before Play. Retest
   through the main menu and quit. Check HDR, playtime and backup timing.
   Card Force Terminate verifies Wine process identities with pidfds.
   With no identified game process (launcher or helper left open, exe not

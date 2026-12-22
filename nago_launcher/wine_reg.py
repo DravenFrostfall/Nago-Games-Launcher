@@ -366,6 +366,16 @@ def _prefix_busy(pfx: str) -> bool:
         return True
 
 
+def _only_launchers_in(pfx: str) -> bool:
+    """No game or other program runs here: at most store launchers, their
+    helpers and Windows services. Raises OSError when that can't be checked."""
+    from .programs import is_helper
+    key = _norm_prefix_path(pfx)
+    rows = _wine_procs_by_prefix({key}, strict=True).get(key, [])
+    others = [path for _, path in rows if not is_helper(path)]
+    return not others or set(others) <= set(_prefix_service_images(key))
+
+
 def _reg_escape(s: str):
     """Escape a key path or value name the way Wine writes it in .reg files.
     Returns None for anything outside printable ASCII — Wine's \\x escaping of

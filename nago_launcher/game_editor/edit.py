@@ -22,6 +22,7 @@ from ..widgets_base import NAGOCheckBox, fit_whole_lines
 from ..prefix import game_bin_folders
 from ..tools import _per_game_shader_cache_on
 from ..optiscaler import optiscaler_route
+from ..programs import launcher_kind
 from ..proton import _COMBO_SEP
 from ..cards import StarRating
 from ..combos import _AdaptiveStack, NAGOComboBox
@@ -342,7 +343,8 @@ class EditGameLayout:
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
             "_st_legacy_dx", "_legacy_dx_cb",
-            "_st_sdl", "_st_no_fsync", "_use_nwjs_cb", "use_comet_chk")]
+            "_st_sdl", "_st_no_fsync", "_use_nwjs_cb", "use_comet_chk",
+            "_open_with_nago_cb")]
         for _w in _watch_toggles:
             if _w is not None:
                 _w.toggled.connect(lambda _c=False: self._v2_refresh_status())
@@ -869,6 +871,23 @@ class EditGameLayout:
                 self.use_comet_chk.setSwitch("Achievements, friends, invites",
                                              label="GOG online (comet)")
                 v.addWidget(self.use_comet_chk)
+            if is_tool:
+                _box = QWidget()
+                _bv = QVBoxLayout(_box)
+                _bv.setContentsMargins(0, 0, 0, 0)
+                _bv.setSpacing(12)
+                _bv.addWidget(section_divider())
+                self._open_with_nago_cb.setSwitch("Its games start faster. Closes with NAGO",
+                                                  label="Open when NAGO starts")
+                _bv.addWidget(self._open_with_nago_cb)
+                v.addWidget(_box)
+
+                def _is_launcher(*_a):
+                    _box.setVisible(bool(launcher_kind(self._current_exe_from_ui()
+                                                       or self.game.get("exe_path") or "")))
+                    self._v2_refresh_status()
+                self._active_exe_input().textChanged.connect(_is_launcher)
+                _box.setVisible(bool(launcher_kind(self.game.get("exe_path") or "")))
             # Per-game shader cache (_game_shader_cache_dir): size + Clear.
             # Here rather than on Proton: native games have one too and no
             # Proton tab. Edit only, games only — Steam keeps its own, tools
@@ -1036,6 +1055,9 @@ class EditGameLayout:
                 parts.append("Env vars")
             if on("use_comet_chk") and kind == "gog":
                 parts.append("comet")
+            if (self._entity == "tool" and on("_open_with_nago_cb")
+                    and launcher_kind(self._current_exe_from_ui() or "")):
+                parts.append("Opens with NAGO")
             nav["launch"].setStatus(" · ".join(parts) if parts else "No arguments or hooks")
         if "backup" in nav:
             _s = "Ludusavi" if on("_bk_use_ludusavi_cb") else "Manual paths"

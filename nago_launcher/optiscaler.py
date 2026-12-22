@@ -1173,11 +1173,23 @@ def steam_cleanup(gid, gen, *, owner=False, background=False):
         time.sleep(5 if background else 2.5)
 
 
-def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
+_GAME_ENDED: dict = {}     # gid -> generation whose session NAGO saw end
+
+
+def optiscaler_game_ended(gid) -> None:
+    """The session is over, so a store launcher left open no longer counts."""
+    gid = str(gid)
+    rec = _load_state().get(gid)
+    if rec:
+        _GAME_ENDED[gid] = rec.get("gen")
+
+
+def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int, *, ended=False) -> None:
     """Undeploy once nothing runs in the game's prefix any more. Waiting for
     the prefix, not the process NAGO started, matters: a store-launcher game
     can hand off to its launcher and exit while the game itself starts later.
     Runs in a daemon thread; a newer launch of the same game (new gen) wins."""
+    from .wine_reg import _only_launchers_in
     gid = str(gid)
 
     def _wait():
@@ -1190,7 +1202,15 @@ def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
                     return
                 # Two idle checks in a row (5 s apart), so a launcher that
                 # quits a moment before it starts the game doesn't count.
-                idle = idle + 1 if (not wineprefix or _prefix_busy(wineprefix) == 0) else 0
+                # Once the session is over, only another game or program does.
+                # A launcher that stays open all day would block this forever.
+                over = ended or _GAME_ENDED.get(gid) == gen
+                try:
+                    quiet = (not wineprefix or _prefix_busy(wineprefix) == 0
+                             or (over and _only_launchers_in(wineprefix)))
+                except OSError:
+                    quiet = False
+                idle = idle + 1 if quiet else 0
                 if idle >= 2:
                     if _steam_active(rec):
                         idle = 0
@@ -1222,7 +1242,8 @@ def optiscaler_sweep_stale() -> None:
         if rec.get("steam_pid"):
             reconcile_steam(gid, startup=True)
         else:
-            optiscaler_cleanup_when_idle(gid, rec.get("pfx", ""), rec.get("gen"))
+            optiscaler_cleanup_when_idle(gid, rec.get("pfx", ""), rec.get("gen"),
+                                         ended=True)
 
 
 def optiscaler_forget_game(gid) -> None:

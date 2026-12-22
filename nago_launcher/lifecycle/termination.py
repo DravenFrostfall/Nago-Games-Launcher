@@ -151,6 +151,11 @@ class Termination:
                                         or targets != session.targets or session.stop.is_set()):
                 self.status_warning.emit("Game processes changed or could not be verified. Try again.")
                 return
+            if session is not None and proc.poll() is not None and session.awaiting_restart():
+                # Nothing of ours is left to stop, only the wait for the launcher.
+                session.forced = True
+                self.status_message.emit(f"No longer waiting for {gname}")
+                return
             verified = session is not None and not session.failed
             if session is not None:
                 pfx = session.prefix

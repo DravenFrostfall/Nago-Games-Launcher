@@ -62,7 +62,8 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(p.cmd, ["/umu-run", str(self.exe), "-a", "b c"])
         self.assertEqual(p.cwd, self.home)
         expected = dict(LEVEL="local text", HOME=self.home, PROTON_NO_FSYNC="0",
-                        PROTONPATH="GE-Proton", WINEPREFIX=self.game["prefix_path"],
+                        # The Utility runs in this prefix: no second Proton build in it.
+                        PROTONPATH="/local", WINEPREFIX=self.game["prefix_path"],
                         PROTON_USE_WOW64="1", PROTON_MEDIA_FORCE_GST="1",
                         PROTON_ENABLE_WAYLAND="1", PROTONFIXES_DISABLE="1",
                         PROTON_NO_NTSYNC="1", PROTON_USE_NTSYNC="0", PROTON_VERB="runinprefix")

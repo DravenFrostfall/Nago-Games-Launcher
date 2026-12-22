@@ -23,6 +23,7 @@ from ..processes import _proc_tree_pids
 from ..wine_reg import _restore_tool_dpi
 from ..launch_build import fill_plan, new_plan
 from ..runners import LaunchAbort, game_runner, nwjs_path
+from .auto_open import AutoOpen
 from .backups import ExitBackups
 from .graphics import GraphicsDetection
 from .monitor import SessionMonitor
@@ -31,7 +32,7 @@ from .timeline import LaunchTimelineWatch
 
 
 class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBackups,
-                       LaunchTimelineWatch, QObject):
+                       LaunchTimelineWatch, AutoOpen, QObject):
     """Own session state for one grid. The parent widget only hosts modal prompts."""
 
     status_message = pyqtSignal(str)
@@ -63,6 +64,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         # A QTimer polls every 2 seconds to clean up entries whose process exited
         # and to fire the post-exit hook command.
         self._running_games: dict[int, tuple] = {}
+        self._auto_opened = {}  # gid -> info, launchers NAGO opened by itself
         self._windows = {}  # gid -> WindowsSession, independent of the runner lifetime
         # comet processes keyed by game id, parallel to _running_games in the
         # same way _tool_dpi_restore is. NOT folded into the _running_games
@@ -207,6 +209,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
                 f"{game.get('name', 'Game')} won't start — {_why}. "
                 f"Use Force Terminate to clear it.")
             return
+        self._auto_opened.pop(gid, None)   # opened by hand now
         # Check runners and resolve prompts before changing HDR or running user commands.
         # Cancellation must leave the display untouched.
         clicked = time.monotonic()
@@ -217,7 +220,9 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             self._launching_games.add(gid)
             self._launch_clicked[gid] = clicked
             self.state_changed.emit(gid, False, True)
-            self.status_message.emit(f"Launching {game['name']}…")
+            opening = self._launcher_opening(game)
+            self.status_message.emit(f"Launching {game['name']}…" if opening is None else
+                                     f"{game['name']} starts once {opening[0]} is up…")
             # Clear the log before the worker starts so its warnings survive into phase 2.
             _NAGOLog.clear_launch()
             for _ln in _pre_notes:
@@ -229,6 +234,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             if game.get("hdr_enabled") and not game.get("upscale_enabled"):
                 self._hdr_games.setdefault(gid, "")
             worker = _LaunchPrepWorker(game, config=dict(self.config), parent=self)
+            worker.launcher_opening = opening
             worker.ready.connect(self._launch_game_phase2)
             # Second, independent net under phase 2's finally.
             #
@@ -541,7 +547,10 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             for _step in (lambda: self._observe_startup(plan, proc, clicked, spawn_time),
                           lambda: self._start_upscaler(plan),
                           self._notify_running,
-                          lambda: self.game_launched.emit(str(log_path)),
+                          # Hides the window and switches the Game Log: not
+                          # for a launcher that opened by itself.
+                          lambda: (None if gid in self._auto_opened
+                                   else self.game_launched.emit(str(log_path))),
                           lambda: self._set_last_played(gid)):
                 try:
                     _step()

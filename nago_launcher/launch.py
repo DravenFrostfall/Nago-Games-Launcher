@@ -494,6 +494,7 @@ class _LaunchPrepWorker(_NAGOThread):
         # A snapshot, not the live dict: prep must not read config while the
         # main thread might be saving Settings.
         self._config = dict(config or {})
+        self.launcher_opening = None    # (name, ready), see lifecycle/auto_open.py
 
     def run(self):
         game = self._game
@@ -514,6 +515,12 @@ class _LaunchPrepWorker(_NAGOThread):
             _NAGOLog.launch(f"[warn] {message}")
 
         try:
+            if self.launcher_opening:
+                name, ready = self.launcher_opening
+                while not ready() and not self.isInterruptionRequested():
+                    time.sleep(0.1)
+                _NAGOLog.launch(f"launcher       waited {time.monotonic() - start:.1f} s for {name} to open")
+                start = time.monotonic()
             # HDR launch state — computed once, used by the enable, the
             # restore and the launch log. hdr_monitor is NOT required: the
             # column is legacy (always "*", ignored by _hdr_commands).

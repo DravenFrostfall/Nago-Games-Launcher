@@ -17,6 +17,7 @@ from ..db import db_con
 from ..gog import _comet_reap, SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
 from ..prefix import _norm_prefix_path, slugify
 from ..display import invalidate_display_probe
+from ..optiscaler import optiscaler_game_ended
 from ..tools import SteamPlaytimeWorker
 from ..processes import _any_pid_alive, _steam_app_busy, _steam_running_pid_map
 from ..wine_reg import (
@@ -344,8 +345,16 @@ class SessionMonitor:
                 if code is None:
                     continue
                 session = self._windows.get(gid)
-                if session and session.alive():
-                    continue
+                if session:
+                    first = session.runner_gone is None
+                    waiting = session.awaiting_restart()   # also notes a live game
+                    if session.alive():
+                        continue
+                    if waiting:
+                        if first:
+                            _NAGOLog.launch("hand-off       the game closed early with its launcher "
+                                            "open: waiting for the launcher to start it again")
+                        continue
                 exited.append((gid, post_cmd, do_auto_bk, code))
             for gid, post_cmd, do_auto_bk, _exit_code in exited:
                 self._running_games.pop(gid, None)
@@ -573,6 +582,7 @@ class SessionMonitor:
         step("graphics API scan", lambda: self._dx_finish(gid))
         step("playtime", records)
         step("last played", lambda: self._set_last_played(gid))   # "N minutes ago" counts from the end
+        step("OptiScaler", lambda: optiscaler_game_ended(gid))
         step("comet", lambda: self._stop_comet(gid))   # gets time to sync achievements
         step("tool DPI", tool_dpi)
         step("HDR restore", hdr)

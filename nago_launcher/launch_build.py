@@ -267,11 +267,13 @@ def _windows_command(host, plan: LaunchPlan) -> None:
         # When due, umu resolves the channel itself. Don't enumerate builds
         # on disk unless we can actually use a local one.
         local = (_newest_local_auto_proton(auto_kind)
-                 if p_ago is not None and p_ago < _UMU_CHECK_EVERY_S else "")
+                 # A peer already runs in this prefix: a build downloaded now
+                 # would put two Proton versions in it at once.
+                 if peers or (p_ago is not None and p_ago < _UMU_CHECK_EVERY_S) else "")
         if local:
             env["PROTONPATH"] = local
-            _NAGOLog.launch(f"auto proton      {auto_kind} → {Path(local).name} "
-                            f"(local; check attempted {_ago(p_ago)})")
+            why = "prefix in use" if peers else f"check attempted {_ago(p_ago)}"
+            _NAGOLog.launch(f"auto proton      {auto_kind} → {Path(local).name} (local; {why})")
         else:
             plan.umu_checks.append(auto_kind)
             _NAGOLog.launch(f"auto proton      {auto_kind}: umu checks GitHub for the latest (daily)")

@@ -111,6 +111,8 @@ def init_db():
         ("video_decode_mode","TEXT DEFAULT 'default'"),
         ("legacy_dx",        "INTEGER DEFAULT 0"),
         ("sdl_input",        "INTEGER DEFAULT 0"),
+        # Launcher Utilities: open when NAGO starts (lifecycle/auto_open.py).
+        ("open_with_nago",   "INTEGER DEFAULT 0"),
         # Graphics API hint: every API the running game was seen rendering
         # with, the last session's, and the detection rules they came from.
         ("dx_seen",          "TEXT DEFAULT ''"),
@@ -627,7 +629,7 @@ _GAME_DEFAULTS = {
     "dxvk_hud_auto": None, "fps_limiter": 1, "fps_overlay": 0, "rating": 0,
     "companion_name": "", "companion_path": "",
     "store_url": "", "install_dir": "", "is_tool": 0, "tool_dpi": 0,
-    "use_comet": 0, "steam_opts": "", "use_nwjs": 0,
+    "use_comet": 0, "steam_opts": "", "use_nwjs": 0, "open_with_nago": 0,
 }
 _GAME_FIELDS = (*_GAME_REQUIRED, *_GAME_DEFAULTS)
 
