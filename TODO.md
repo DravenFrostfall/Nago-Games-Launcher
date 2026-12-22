@@ -20,6 +20,10 @@ dropdowns, dialogs and the main window's rounded corners.
   the save in game. Check Trash behavior on a second drive.
 - Launch/exit rewrite: Proton game, HDR, Steam detection, auto-backup +
   post-exit command, Force Terminate, upscaler.
+- Quit NAGO while a GOG game with comet runs (achievements arrive) and while
+  an HDR game runs (the monitor returns to SDR once the game closes).
+- Launch a Steam game that processes shaders for over 90 seconds and check
+  that playtime still counts.
 - Program scaling (Settings › Wine & Proton): Utility launches, installers
   into a brand-new prefix, System Wine prefixes (Inter fallback), the
   crash-restore at the next start.

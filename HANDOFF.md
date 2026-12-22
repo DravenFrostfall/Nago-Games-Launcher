@@ -9,7 +9,8 @@ Keep unresolved checks from both tools until verified.
 
 The 22 Dec merge to `main` includes the work through Midnight Grey, live icon
 refresh and the stable Save backups layout. The Paper theme came after it and
-is only on `develop`. Continue there. Check Git for
+is only on `develop`, as are the fixes from the 22 Dec whole-app review.
+Continue there. Check Git for
 later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 
 - **Performance** — [Idle CPU and memory improvements](docs/performance-phase4.md#step-6--idle-cpu-and-memory) are in place. Keep the production grid. Test fast scrolling, 200% artwork,
@@ -24,7 +25,13 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 - **Steam and tools** — Verify the generated Steam launch line, OptiScaler
   and OptiPatcher deployment and cleanup on real Proton. Check monthly tool
   updates online and offline. Companion shortcuts are complete and owner-tested.
-- **Latest verification** — The full suite passed offscreen with Paper added.
+- **Whole-app review, 22 Dec** — Fixed quitting (comet, HDR, Utilities
+  warning), tray, damaged settings, Steam account and key logging, old Python
+  deletes and lost playtime. See "Quitting, tray and startup" below. Tests are
+  in cases_quit.py. None of it has run on a real desktop. The UI modules were
+  covered by tools and screenshots, not read line by line.
+- **Latest verification** — The full suite passed offscreen on Python 3.10,
+  3.13 and 3.14.
   Old and new screenshots of Dark, Light and Midnight Grey matched apart from
   the wider theme bar. Paper was checked in the library, History, logs,
   Settings, Add/Edit Game, menus, tooltips and message boxes. Real desktop
@@ -61,6 +68,21 @@ through _accent_text, which darkens them for Paper only. The tests require
 365 px right edge. More themes need another layout, since four names fill it.
 For before/after screenshots run both versions from the same folder path.
 Offscreen Qt picks Inter Regular or Medium depending on it.
+
+**Quitting, tray and startup** — closeEvent never waits. comet gets SIGINT
+there and app._run_app waits for its achievement upload (finish_comets) after
+the event loop ends. Never sweep comet inside closeEvent: that killed it mid-upload.
+With an HDR game running, hand_over_hdr starts a small shell process that
+outlives NAGO and restores SDR once the game's processes are gone. A second HDR
+game started from a reopened NAGO can still be switched to SDR by it.
+Without a system tray NAGO minimizes or quits instead of hiding.
+_show_as_it_was keeps the window maximized. Only startup may move a damaged
+config.json aside (set_aside_damaged). Other reads still raise and never
+replace it. Session and launch log lines pass through redact_urls.
+A failed final playtime write is retried by _save_unsaved_playtime.
+Still check on real hardware: quit during a GOG game with comet and during an
+HDR game, tray restore while maximized, and a Steam game with long shader
+processing (_steam_shaders_busy looks for fossilize_replay).
 
 **Field height** — Use theme.FIELD_HEIGHT (34 logical px) for single-line
 fields, searches, dropdowns and choice bars. The app stylesheet accounts

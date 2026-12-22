@@ -19,7 +19,7 @@ from .config import get_setting, load_config, merge_save_config
 from .licenses import ensure_tool_licenses
 from .wine_reg import restore_stale_dpi
 from .common import (
-    APP_NAME, ART_PATH, build_display, UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
+    APP_NAME, ART_PATH, build_display, CFG_PATH, NAGO_HOME, UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
 )
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .db import (
@@ -28,7 +28,9 @@ from .db import (
     db_get_game_categories, db_rename_category, db_set_game_categories, init_db,
     steam_playtime_for_appid,
 )
+from .display import _HDR_HOLDERS
 from .gog import sweep_orphan_comets
+from .lifecycle.monitor import hand_over_hdr
 from .assets import LOGO_PATH
 from .theme import (
     _apply_stylesheet, _current_theme, _light_tint, _set_card_style_flags, _t,
@@ -161,22 +163,34 @@ class MainWindow(QMainWindow):
         if self.isHidden():
             self._tray_restore()
         else:
+            self._show_as_it_was()
+
+    def _show_as_it_was(self):
+        """Show from the tray or a minimized state, maximized if it was."""
+        if self.isMaximized():
+            self.showMaximized()
+        else:
             self.showNormal()
-            self.activateWindow()
-            self.raise_()
+        self.activateWindow()
+        self.raise_()
 
     def _tray_restore(self):
         self._hidden_for_game = False
         self._tray.hide()
-        self.showNormal()
-        self.activateWindow()
-        self.raise_()
+        self._show_as_it_was()
+
+    @staticmethod
+    def _tray_available() -> bool:
+        """Some desktops have no tray (stock GNOME). A window hidden there
+        has no icon to bring it back, so NAGO minimizes or quits instead."""
+        return QSystemTrayIcon.isSystemTrayAvailable()
 
     def _maybe_show_after_game(self):
         """Settings → System tray → Show on game exit: NAGO hid itself when a
         game started (Hide on launch); bring it back once no game is left
         running. Never pops up a window the user hid some other way."""
-        if not getattr(self, "_hidden_for_game", False) or self.isVisible():
+        if not getattr(self, "_hidden_for_game", False) or (
+                self.isVisible() and not self.isMinimized()):
             return
         if not (get_setting("tray_on_game_run", self.config)
                 and get_setting("tray_show_on_exit", self.config)):
@@ -260,8 +274,11 @@ class MainWindow(QMainWindow):
         if get_setting("tray_on_game_run", self.config):
             if self.isVisible():
                 self._hidden_for_game = True     # Show on game exit brings it back
-            self.hide()
-            self._tray.show()
+            if self._tray_available():
+                self.hide()
+                self._tray.show()
+            else:
+                self.showMinimized()
 
     def _tray_launch(self, game: dict):
         """Launch a game from the tray menu using the existing launch path.
@@ -273,31 +290,32 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         # ── Running games guard ───────────────────────────────────────────────
-        # Collect names of any games currently tracked as running.
+        # Collect names of any games and utilities currently tracked as running.
         running_names = []
-        lp = self.library_page
-        for gid in lp.lifecycle.tracked_ids():
-            card = lp._cards.get(gid)
-            name = card.game["name"] if card else f"Game #{gid}"
-            running_names.append(name)
+        for page, noun in ((self.library_page, "Game"), (self.tools_page, "Utility")):
+            for gid in page.lifecycle.tracked_ids():
+                card = page._cards.get(gid)
+                running_names.append(card.game["name"] if card else f"{noun} #{gid}")
 
-        if running_names and not self._confirmed_quit \
-                and not (get_setting("tray_on_close", self.config) and not self._force_quit):
+        to_tray = (get_setting("tray_on_close", self.config) and not self._force_quit
+                   and self._tray_available())
+        if running_names and not self._confirmed_quit and not to_tray:
             game_list = "\n".join(f"  • {n}" for n in running_names)
-            plural = "a game is" if len(running_names) == 1 else "games are"
-            msg = (f"The following {plural} still running:\n\n"
+            hdr = ("\n\nYour display goes back to SDR when the game closes."
+                   if any(_HDR_HOLDERS.values()) else "")
+            msg = (f"NAGO is still tracking:\n\n"
                    f"{game_list}\n\n"
                    f"Playtime so far is saved. Quitting now stops "
-                   f"tracking and skips post-exit commands.")
+                   f"tracking and skips post-exit commands and automatic backups.{hdr}")
             dlg = NAGOMessageBox(
-                "warning", "Game still running", msg, self,
+                "warning", "Still running", msg, self,
                 buttons=("Cancel", "Quit Anyway"), default_button="Cancel"
             )
             dlg.exec()
             if dlg.result_label() != "Quit Anyway":
                 self._force_quit = False   # reset so next close attempt works normally
                 # If we came from the tray, restore the icon — it was hidden in _tray_quit
-                if self._tray and not self._tray.isVisible():
+                if self._tray and self.isHidden() and not self._tray.isVisible():
                     self._tray.show()
                 event.ignore()
                 return
@@ -305,22 +323,20 @@ class MainWindow(QMainWindow):
 
         # ── Tray on close ─────────────────────────────────────────────────────
         # _force_quit is set by _tray_quit — skip tray intercept so save runs.
-        if get_setting("tray_on_close", self.config) and not self._force_quit:
+        if to_tray:
             event.ignore()
             self.hide()
             self._tray.show()
             return
 
         # Stop monitoring both grids and release Comet without killing the games.
-        for page in (self.library_page, self.tools_page):
-            page.lifecycle.shutdown()
-        # Safety net for anything that escaped tracking — a launch that threw
-        # after spawn, or a stale dict entry. Scoped to COMET_BIN by resolved
-        # path, so Heroic's or a hand-run comet is never touched.
+        sessions = [self.library_page.lifecycle, self.tools_page.lifecycle]
         try:
-            sweep_orphan_comets()
-        except Exception:
-            pass
+            hand_over_hdr(sessions)
+        except Exception as exc:
+            _NAGOLog.session(f"[warn] HDR restore could not be handed over: {exc}")
+        # finish_comets waits for these once the window is gone.
+        self._comet_reapers = [t for s in sessions for t in s.shutdown()]
 
         # Stop the Logs page file watcher so a late fileChanged can't fire into
         # a widget mid-teardown (same SIP use-after-free class as the workers).
@@ -382,6 +398,30 @@ class MainWindow(QMainWindow):
             "maximized":     was_max,
         }})
         super().closeEvent(event)
+
+    def finish_comets(self) -> None:
+        """Last step of quitting, after the event loop ended. comet uploads
+        achievements when it is asked to stop, so wait for that here, where
+        no window is left to freeze."""
+        deadline = time.monotonic() + 8
+        for reaper in getattr(self, "_comet_reapers", ()):
+            reaper.join(max(0, deadline - time.monotonic()))
+        # Safety net for anything that escaped tracking — a launch that threw
+        # after spawn, or a stale dict entry. Scoped to COMET_BIN by resolved
+        # path, so Heroic's or a hand-run comet is never touched.
+        sweep_orphan_comets()
+
+    def report_damaged_settings(self, damaged: Path) -> None:
+        """config.json was unreadable at startup (config.set_aside_damaged)."""
+        copies = sorted((NAGO_HOME / "recovery").glob("*/config.json"))
+        earlier = (f"\n\nTo get older settings back, quit NAGO and copy:\n{copies[-1]}"
+                   f"\n\nover:\n{CFG_PATH}" if copies else "")
+        NAGOMessageBox.warning(
+            self, "Settings were reset",
+            f"NAGO couldn't read its settings file, so it started with default settings. "
+            f"Your library is not affected.\n\nCheck Settings before you play, above all "
+            f"the prefixes folder if you had changed it.\n\n"
+            f"The damaged file was kept as:\n{damaged}{earlier}")
 
     def _build(self):
         # Outer wrapper for translucent rounded window

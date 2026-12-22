@@ -329,7 +329,7 @@ def _resolve_gog_info(install_dir: str):
             return (None, None)
         for info in sorted(d.glob("goggame-*.info")):
             try:
-                data = json.loads(info.read_text(encoding="utf-8", errors="replace"))
+                data = json.loads(info.read_text(encoding="utf-8-sig", errors="replace"))
             except Exception:
                 continue
             if str(data.get("gameId")) != str(data.get("rootGameId")):

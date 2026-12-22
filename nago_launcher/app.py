@@ -10,8 +10,8 @@ from PyQt6.QtCore import pyqtSignal, QObject
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
-from .config import load_config
-from .common import APP_NAME, VERSION
+from .config import load_config, set_aside_damaged
+from .common import APP_NAME, NAGO_HOME, VERSION
 from .logs import _NAGOLog
 from .gog import sweep_orphan_comets
 from .assets import LOGO_PATH
@@ -142,10 +142,12 @@ def main():
     _exit_code = 0
     try:
         _exit_code = _run_app(_emitter)
-    except BaseException:  # noqa: BLE001
+    except BaseException as _exc:  # noqa: BLE001
         import traceback as _tb
         _tb.print_exc()
         _exit_code = 1
+        if isinstance(_exc, Exception) and not _window_opened:
+            _report_failed_start(_exc)
     finally:
         # Scrub all exception/traceback state from the interpreter before shutdown.
         # Qt is intentionally never torn down (see _run_app tail); we os._exit()
@@ -177,7 +179,30 @@ def main():
     os._exit(_exit_code)
 
 
+# Set once the main window is up. An error before that would otherwise just
+# leave the desktop icon doing nothing.
+_window_opened = False
+
+
+def _report_failed_start(exc: Exception) -> None:
+    """Say why NAGO didn't open. Must not depend on anything that failed."""
+    recovery = NAGO_HOME / "recovery"
+    text = f"{type(exc).__name__}: {exc}"
+    if recovery.is_dir():
+        text += f"\n\nIf your library is damaged, earlier copies of it are in:\n{recovery}"
+    try:
+        from .widgets_base import NAGOMessageBox
+        NAGOMessageBox.critical(None, "NAGO couldn't start", text)
+    except Exception:
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.critical(None, "NAGO couldn't start", text)
+        except Exception as err:
+            print(f"Could not show the startup error: {err}", file=sys.stderr)
+
+
 def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
+    global _window_opened
     _m0 = _since_launch_ms()           # Python start-up + imports + module code
     _t0 = time.perf_counter()
     app = QApplication(sys.argv)
@@ -225,6 +250,7 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     # _apply_stylesheet (called below) also calls _apply_palette, but doing it
     # here first ensures file dialogs and message boxes that Qt creates before
     # MainWindow inherit the correct palette from the start.
+    damaged = set_aside_damaged()
     profile = load_config()
     _apply_palette(app, profile)
 
@@ -262,6 +288,10 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     _emitter.raise_window.connect(win._raise_window)
     _emitter.listen()
     win.show()
+    _window_opened = True
+    if damaged:
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(300, lambda: win.report_damaged_settings(damaged))
     # One line in the session log per start, written at first frame:
     # "[startup] window on screen 412 ms after launch (python+code 180 ·
     # Qt+theme 30 · window 150 · show 12)". Tells which stage is slow on the
@@ -281,6 +311,10 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
               activated=lambda: (win.search_box.clear(), win.search_box.clearFocus()))
 
     exit_code = app.exec()
+    try:
+        win.finish_comets()
+    except Exception as e:
+        print(f"[comet] cleanup on quit failed: {e}", file=sys.stderr)
 
     # Keep both wrappers alive until main calls os._exit(). Returning with
     # only local references would release QApplication as the frame unwinds.

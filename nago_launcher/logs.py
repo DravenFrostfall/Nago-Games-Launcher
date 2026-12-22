@@ -17,6 +17,16 @@ from .common import _fmt_stamp
 _SENSITIVE = re.compile(r"token|password|passwd|secret|api[_-]?key|credential|cookie|authorization|private[_-]?key", re.I)
 
 
+# Web errors quote the whole address, so a failed Steam request used to put the
+# player's API key in logs they may share.
+_URL_SECRET = re.compile(r"([?&](?:key|api_?key|steamid|code|client_secret|[a-z_]*token)=)"
+                         r"[^&\s'\")]+", re.I)
+
+
+def redact_urls(text: str) -> str:
+    return _URL_SECRET.sub(r"\1[redacted]", text)
+
+
 def log_env(key, value):
     """Mask common credential names in diagnostics only."""
     return f"{key}={'[redacted]' if _SENSITIVE.search(key) else value}"
@@ -59,14 +69,14 @@ class _NAGOLog:
 
     @classmethod
     def session(cls, line: str):
-        stamped = f"[{cls._ts()}]  {line}"
+        stamped = f"[{cls._ts()}]  {redact_urls(line)}"
         cls._session_lines.append(stamped)
         if "[warn]" in line:
             print(stamped, file=sys.stderr)
 
     @classmethod
     def launch(cls, line: str):
-        cls._launch_lines.append(f"[{cls._ts()}]  {line}")
+        cls._launch_lines.append(f"[{cls._ts()}]  {redact_urls(line)}")
 
     @classmethod
     def winetricks(cls, line: str):

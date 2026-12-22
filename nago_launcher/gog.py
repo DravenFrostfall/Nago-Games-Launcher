@@ -6,6 +6,7 @@ import re
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -97,11 +98,17 @@ def _gog_write_creds(data: dict) -> dict:
     """
     data["loginTime"] = time.time()
     COMET_CREDS.parent.mkdir(parents=True, exist_ok=True)
-    COMET_CREDS.write_text(json.dumps(data))
+    # mkstemp files are private from the start, and replacing in one step means
+    # a crash mid-write can't log the player out.
+    fd, tmp = tempfile.mkstemp(dir=COMET_CREDS.parent, prefix=".credentials-")
     try:
-        COMET_CREDS.chmod(0o600)
-    except OSError:
-        pass   # non-POSIX fs; the token is still written
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, COMET_CREDS)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
     return data
 
 
@@ -349,7 +356,8 @@ def _comet_reap(proc, quit_grace: float = 90.0,
 
 
 def sweep_orphan_comets(grace: float = 3.0) -> int:
-    """Terminate any process running NAGO's own comet binary. Returns the count.
+    """Stop any process running NAGO's own comet binary. Returns the count.
+    SIGINT first, so comet can still sync achievements (see _comet_reap).
 
     Identity is the resolved executable path, NOT the process name. `killall
     comet` would match Heroic's bundled comet (Heroic spawns one for GOG
@@ -368,26 +376,28 @@ def sweep_orphan_comets(grace: float = 3.0) -> int:
     if not COMET_BIN.exists():
         return 0
 
-    victims = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
+    def ours(pid) -> bool:
         try:
-            if (entry / "exe").resolve() == target:
-                victims.append(int(entry.name))
-        except (OSError, PermissionError):
-            continue   # process died mid-scan, or not ours to read
+            return Path(f"/proc/{pid}/exe").resolve() == target
+        except OSError:
+            return False   # process died mid-scan, or not ours to read
+
+    victims = [int(entry.name) for entry in Path("/proc").iterdir()
+               if entry.name.isdigit() and ours(entry.name)]
 
     for pid in victims:
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGINT)
         except OSError:
             pass
     if victims:
-        time.sleep(grace)
-        for pid in victims:
+        # Only as long as it takes: this runs before the window opens.
+        deadline = time.monotonic() + grace
+        while (left := [pid for pid in victims if ours(pid)]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for pid in left:
             try:
-                os.kill(pid, signal.SIGKILL)   # no-op if already reaped
+                os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
         _NAGOLog.session(

@@ -119,6 +119,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         # Minutes of the CURRENT session already written to the DB by a
         # checkpoint (see _flush_playtime), so the exit only adds the rest.
         self._session_credited: dict[int, int] = {}
+        self._unsaved_playtime: list = []   # (gid, minutes to add, session minutes)
         self._pt_checkpoint_at = time.monotonic()
         # Graphics API hint: gid -> scan state while a running game is being
         # checked (see _dx_arm).
@@ -168,16 +169,18 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
         self._notify_running()
 
     def shutdown(self):
-        """Leave games alive, credit elapsed playtime and release launcher helpers."""
+        """Leave games alive, credit elapsed playtime and release launcher helpers.
+        Returns the threads still stopping comet, which quitting waits for."""
         self._poll_timer.stop()
         try:
             self.flush_all_playtime(final=True)
+            self._save_unsaved_playtime()
         except Exception as exc:
             _NAGOLog.session(f"[warn] playtime flush on quit failed: {exc}")
         for gid in list(self._windows):
             self._stop_windows_watch(gid)
-        for gid in list(self._comet_procs):
-            self._stop_comet(gid, urgent=True)
+        reapers = [self._stop_comet(gid, urgent=True) for gid in list(self._comet_procs)]
+        return [t for t in reapers if t is not None]
 
     def launch(self, game: dict):
         # Run blocking display probes and user commands in _LaunchPrepWorker. Its ready

@@ -820,7 +820,7 @@ def find_gog_games_heroic(*, local_only=False) -> list[dict]:
         try:
             inst_data = json.loads(installed_path.read_text(errors="ignore"))
             # installed.json is either {"installed": [...]} or a plain list
-            entries = inst_data.get("installed", inst_data if isinstance(inst_data, list) else [])
+            entries = inst_data if isinstance(inst_data, list) else inst_data.get("installed", [])
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue

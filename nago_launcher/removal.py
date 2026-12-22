@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -518,7 +519,7 @@ def _comet_gameplay_dirs(game: dict, others: "list | None" = None) -> list:
     try:
         for info in Path(root).glob("goggame-*.info"):
             try:
-                cid = str(json.loads(info.read_text(errors="replace")).get("clientId") or "").strip()
+                cid = str(json.loads(info.read_text(encoding="utf-8-sig", errors="replace")).get("clientId") or "").strip()
             except Exception:
                 continue
             if cid and re.fullmatch(r"[0-9A-Za-z_-]+", cid):
@@ -707,7 +708,10 @@ def _rmtree_checked(path, also_ok=None) -> bool:
 
     try:
         if os.path.isdir(rp) and not os.path.islink(rp):
-            shutil.rmtree(rp, onexc=_unlock)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(rp, onexc=_unlock)
+            else:
+                shutil.rmtree(rp, onerror=lambda func, p, info: _unlock(func, p, info[1]))
         else:
             os.unlink(rp)
         return True

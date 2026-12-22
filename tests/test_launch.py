@@ -369,7 +369,7 @@ class LaunchTests(unittest.TestCase):
                       patch.object(launch, "_gamescope_supports_hdr", probe),
                       patch.object(launch, "gog_tokens", side_effect=probe) as login,
                       patch.object(launch, "spawn_comet", comet),
-                      patch("subprocess.run", side_effect=lambda *a, **k: order.append("hook"))):
+                      patch.object(launch, "_run_hook", side_effect=lambda *a, **k: order.append("hook"))):
                     worker.run()
                 self.assertEqual(order, ["hook", "comet"] if hook else ["comet"])
                 self.assertTrue(results[0]["gamescope_hdr_ok"])

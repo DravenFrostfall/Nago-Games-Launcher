@@ -1,0 +1,313 @@
+"""Quitting with something running, the tray, startup with damaged settings
+and the small recoveries around them."""
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtTest import QTest
+
+from nago_launcher import config, db, display, gog, install_detect, launch, main_window, processes, removal
+from nago_launcher.lifecycle import monitor
+from nago_launcher.logs import _NAGOLog
+from profile_case import DesktopCase, ProfileCase
+
+
+def wait_for(check, seconds=5):
+    deadline = time.monotonic() + seconds
+    while not check() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return check()
+
+
+class WindowCase(DesktopCase):
+    def setUp(self):
+        super().setUp()
+        con = self.connect()
+        con.execute("INSERT INTO games(name,exe_path) VALUES ('Game','/g')")
+        con.execute("INSERT INTO games(name,exe_path,is_tool) VALUES ('Mod Manager','/t',1)")
+        con.commit()
+        self.replace(display, "_HDR_HOLDERS", {})
+        self.replace(main_window, "_HDR_HOLDERS", display._HDR_HOLDERS)
+        self.sweep = self.replace(main_window, "sweep_orphan_comets")
+        self.win = main_window.MainWindow()
+        self.addCleanup(self.win.deleteLater)
+        self.addCleanup(QTest.qWait, 80)     # queued window and Settings work runs first
+        for page in (self.win.library_page, self.win.tools_page):
+            page._initial_reload()
+            page.lifecycle._hdr_games = display._HDR_HOLDERS
+        self.box = self.replace(main_window, "NAGOMessageBox")
+        self.box.return_value.result_label.return_value = "Quit Anyway"
+        self.tray = self.replace(main_window.QSystemTrayIcon, "isSystemTrayAvailable",
+                                 return_value=True)
+
+    def running(self, page, gid, proc=None):
+        page.lifecycle._running_games[gid] = (proc or Mock(pid=os.getpid()), "", False)
+
+    def close(self):
+        event = QCloseEvent()
+        self.win.closeEvent(event)
+        return event.isAccepted()
+
+
+class QuitTests(WindowCase):
+    def test_running_utility_asks_before_quitting(self):
+        self.win.show()
+        self.running(self.win.tools_page, 2)
+        self.box.return_value.result_label.return_value = "Cancel"
+        self.assertFalse(self.close())
+        self.assertIn("Mod Manager", self.box.call_args.args[2])
+        self.assertFalse(self.win._tray.isVisible())
+
+    def test_quit_lets_comet_sync_before_the_sweep(self):
+        """The sweep used to kill comet in the middle of its achievement upload."""
+        done = self.root / "synced"
+        comet = subprocess.Popen(
+            [sys.executable, "-c",
+             "import signal,sys,time,pathlib\n"
+             "def stop(*a): time.sleep(.3); pathlib.Path(sys.argv[1]).touch(); sys.exit()\n"
+             "signal.signal(signal.SIGINT, stop)\nprint('up', flush=True)\ntime.sleep(30)", str(done)],
+            stdout=subprocess.PIPE)
+        self.addCleanup(comet.stdout.close)
+        self.addCleanup(comet.kill)
+        comet.stdout.readline()
+        self.win.library_page.lifecycle._comet_procs[1] = comet
+        started = time.monotonic()
+        self.assertTrue(self.close())
+        self.assertLess(time.monotonic() - started, 0.4)      # closing never waits
+        self.sweep.assert_not_called()
+        self.win.finish_comets()
+        self.assertTrue(done.exists())
+        self.sweep.assert_called_once()
+
+    def test_display_goes_back_to_sdr_after_the_game_not_at_quit(self):
+        game = subprocess.Popen(["/bin/sleep", "30"])
+        self.addCleanup(game.wait)
+        self.addCleanup(game.kill)
+        restored = self.root / "sdr"
+        display._HDR_HOLDERS[1] = f"touch '{restored}'"
+        self.running(self.win.library_page, 1, game)
+        with patch.dict(os.environ, PATH="/usr/bin:/bin"):
+            self.assertTrue(self.close())
+        self.assertIn("SDR", self.box.call_args.args[2])
+        self.assertEqual(display._HDR_HOLDERS, {})
+        time.sleep(0.5)
+        self.assertFalse(restored.exists())
+        game.kill()
+        game.wait()
+        self.assertTrue(wait_for(restored.exists))
+
+    def test_hdr_without_a_live_game_is_restored_right_away(self):
+        restored = self.root / "sdr"
+        display._HDR_HOLDERS[1] = f"touch '{restored}'"
+        with patch.dict(os.environ, PATH="/usr/bin:/bin"):
+            monitor.hand_over_hdr([self.win.library_page.lifecycle])
+        self.assertTrue(wait_for(restored.exists))
+
+    def test_nothing_to_restore_starts_nothing(self):
+        display._HDR_HOLDERS[1] = ""
+        with patch.object(monitor.subprocess, "Popen") as spawn:
+            monitor.hand_over_hdr([self.win.library_page.lifecycle])
+        spawn.assert_not_called()
+
+    def test_steam_and_confirmed_game_processes_count_as_the_session(self):
+        sessions = self.win.library_page.lifecycle
+        self.running(self.win.library_page, 1, Mock(pid=10))
+        sessions._windows[1] = SimpleNamespace(targets=((11, 5),), stop=threading.Event())
+        self.addCleanup(sessions._windows.clear)
+        sessions._steam_watched["70"] = (3, "", 0)
+        sessions._steam_pids["70"] = {12, 13}
+        self.assertEqual(sessions._session_pids(1), {10, 11})
+        self.assertEqual(sessions._session_pids(3), {12, 13})
+
+
+class TrayTests(WindowCase):
+    def test_window_comes_back_maximized(self):
+        self.win.showMaximized()
+        QTest.qWait(20)
+        for hide in (self.win.hide, self.win.showMinimized):
+            hide()
+            self.win._raise_window()
+            QTest.qWait(20)
+            self.assertTrue(self.win.isVisible())
+            self.assertTrue(self.win.isMaximized())
+            self.assertFalse(self.win.isMinimized())
+        self.win.showNormal()
+        self.win.hide()
+        self.win._tray_restore()
+        self.assertFalse(self.win.isMaximized())
+
+    def test_close_to_tray_quits_where_there_is_no_tray(self):
+        self.win.config["tray_on_close"] = True
+        self.win.show()
+        self.assertFalse(self.close())
+        self.assertTrue(self.win.isHidden())
+        self.win._tray_restore()
+        self.tray.return_value = False
+        self.running(self.win.library_page, 1)
+        self.assertTrue(self.close())
+        self.assertIn("Game", self.box.call_args.args[2])    # and asks first
+
+    def test_hide_on_launch_minimizes_where_there_is_no_tray(self):
+        self.win.config.update(tray_on_game_run=True, tray_show_on_exit=True)
+        self.win.show()
+        self.tray.return_value = False
+        self.win._on_game_launched("")
+        self.assertFalse(self.win.isHidden())
+        self.assertTrue(self.win.isMinimized())
+        self.win._maybe_show_after_game()
+        self.assertFalse(self.win.isMinimized())
+
+
+class DamagedSettingsTests(ProfileCase):
+    def test_unreadable_settings_are_kept_and_nago_starts(self):
+        for raw in (b"", b'{"theme":', b"[]", b"\xff\xfe\x00"):
+            with self.subTest(raw=raw):
+                self.replace(config, "_config_cache", None)
+                config.CFG_PATH.write_bytes(raw)
+                kept = config.set_aside_damaged()
+                self.assertEqual(kept.read_bytes(), raw)
+                self.assertFalse(config.CFG_PATH.exists())
+                self.assertEqual(config.get_setting("theme"), "dark")
+                config.merge_save_config({"theme": "light"})
+                self.assertEqual(json.loads(config.CFG_PATH.read_text())["theme"], "light")
+
+    def test_good_or_missing_settings_stay(self):
+        self.assertIsNone(config.set_aside_damaged())
+        self.replace(config, "_config_cache", None)
+        config.CFG_PATH.write_text('{"theme": "light"}')
+        self.assertIsNone(config.set_aside_damaged())
+        self.assertEqual(config.get_setting("theme"), "light")
+
+
+class SteamAccountTests(ProfileCase):
+    def accounts(self, text):
+        self.replace(db.Path, "home", return_value=self.root)
+        self.replace(db, "XDG_DATA", self.root / "none")
+        vdf = self.root / ".steam/steam/config/loginusers.vdf"
+        vdf.parent.mkdir(parents=True)
+        vdf.write_text(text)
+        return db._get_local_steam_userid()
+
+    USER = '\t"%s"\n\t{\n\t\t"PersonaName"\t\t"%s"\n\t\t"%s"\t\t"%d"\n\t\t"Timestamp"\t\t"%d"\n\t}\n'
+
+    def test_active_account_wins_over_the_last_in_the_file(self):
+        text = '"users"\n{\n' + self.USER % ("76561190000000001", "A } 1", "MostRecent", 1, 5) \
+            + self.USER % ("76561190000000002", "1", "MostRecent", 0, 9) + "}\n"
+        self.assertEqual(self.accounts(text), "76561190000000001")
+
+    def test_without_an_active_account_the_latest_sign_in_is_used(self):
+        text = '"users"\n{\n' + self.USER % ("76561190000000001", "A", "mostrecent", 0, 9) \
+            + self.USER % ("76561190000000002", "B", "mostrecent", 0, 5) + "}\n"
+        self.assertEqual(self.accounts(text), "76561190000000001")
+
+    def test_failed_request_does_not_log_the_key(self):
+        self.replace(db, "_get_local_steam_userid", return_value="76561190000000001")
+        web = self.replace(db, "_requests").return_value
+        web.get.side_effect = OSError("403 for url: https://api/x?key=TOPSECRET&steamid=76561190000000001&format=json")
+        self.assertEqual(db.steam_bulk_playtime_fetch("TOPSECRET"), {})
+        self.assertEqual(db.steam_playtime_for_appid("70", "TOPSECRET"), 0)
+        text = _NAGOLog.session_text()
+        self.assertIn("steamid=[redacted]&format=json", text)
+        self.assertNotIn("TOPSECRET", text)
+        self.assertNotIn("76561190000000001", text)
+
+
+class PlaytimeRetryTests(WindowCase):
+    def test_final_minutes_survive_a_locked_database(self):
+        sessions = self.win.library_page.lifecycle
+        sessions._session_starts[1] = time.monotonic() - 300
+        with patch.object(monitor, "db_con", side_effect=sqlite3.OperationalError("locked")):
+            sessions._flush_playtime(1, final=True)
+            sessions._save_unsaved_playtime()
+        self.assertEqual(db.db_get_game(1)["playtime_minutes"] or 0, 0)
+        sessions._save_unsaved_playtime()
+        sessions._save_unsaved_playtime()
+        self.assertEqual(db.db_get_game(1)["playtime_minutes"], 5)
+        self.assertEqual(db.db_get_game(1)["last_session_minutes"], 5)
+
+
+class SmallFixes(DesktopCase):
+    def test_hook_timeout_stops_what_the_hook_started(self):
+        pid_file = self.root / "pid"
+        with patch.dict(os.environ, PATH="/usr/bin:/bin"):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                launch._run_hook(f"sleep 30 & echo $! > '{pid_file}'; wait", timeout=0.5)
+            pid = pid_file.read_text().strip()
+
+            def gone():
+                try:
+                    return " Z " in Path(f"/proc/{pid}/stat").read_text()
+                except OSError:
+                    return True
+            self.assertTrue(wait_for(gone))
+            with self.assertRaises(subprocess.CalledProcessError):
+                launch._run_hook("exit 3", timeout=5)
+            launch._run_hook("true", timeout=5)
+
+    def test_permanent_delete_works_before_python_3_12(self):
+        real = removal.shutil.rmtree
+        self.replace(removal, "_unsafe_delete_target", return_value="")
+        folder = self.root / "locked"
+        folder.mkdir()
+        (folder / "file").write_text("x")
+        folder.chmod(0o500)
+        self.addCleanup(lambda: folder.exists() and folder.chmod(0o700))
+
+        def old_rmtree(path, ignore_errors=False, onerror=None):
+            return real(path, ignore_errors, onerror)
+        with patch.object(removal, "sys", SimpleNamespace(version_info=(3, 10))), \
+             patch.object(removal.shutil, "rmtree", old_rmtree):
+            self.assertTrue(removal._rmtree_checked(folder))
+        self.assertFalse(folder.exists())
+
+    def test_gog_info_with_a_byte_order_mark(self):
+        (self.root / "g.exe").touch()
+        (self.root / "goggame-1.info").write_text(json.dumps(
+            {"gameId": "1", "rootGameId": "1", "name": "Real Name",
+             "playTasks": [{"type": "FileTask", "isPrimary": True, "path": "g.exe"}]}),
+            encoding="utf-8-sig")
+        self.assertEqual(install_detect._resolve_gog_info(str(self.root)),
+                         (str(self.root / "g.exe"), "Real Name"))
+
+    def test_gog_login_is_private_and_a_failed_save_keeps_the_old_one(self):
+        creds = self.root / "comet" / "credentials.json"
+        self.replace(gog, "COMET_CREDS", creds)
+        gog._gog_write_creds({"refresh_token": "a"})
+        self.assertEqual(creds.stat().st_mode & 0o777, 0o600)
+        with patch.object(gog.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                gog._gog_write_creds({"refresh_token": "b"})
+        self.assertEqual(json.loads(creds.read_text())["refresh_token"], "a")
+        self.assertEqual(list(creds.parent.iterdir()), [creds])
+
+    def test_steam_shader_processing_counts_as_starting(self):
+        for pid, cmd in ((1, b"/s/fossilize_replay\0/l/steamapps/shadercache/70/x.foz\0"),
+                         (2, b"/bin/ls\0/l/steamapps/shadercache/80/\0")):
+            (self.root / str(pid)).mkdir()
+            (self.root / str(pid) / "cmdline").write_bytes(cmd)
+        self.assertTrue(processes._steam_shaders_busy("70", self.root))
+        self.assertFalse(processes._steam_shaders_busy("7", self.root))
+        self.assertFalse(processes._steam_shaders_busy("80", self.root))
+
+    def test_sweep_stops_an_orphan_gently_and_without_a_fixed_wait(self):
+        tool = self.root / "comet"
+        tool.write_bytes(Path("/bin/sleep").resolve().read_bytes())
+        tool.chmod(0o700)
+        self.replace(gog, "COMET_BIN", tool)
+        orphan = subprocess.Popen([str(tool), "30"], executable=str(tool))
+        threading.Thread(target=orphan.wait, daemon=True).start()
+        self.addCleanup(orphan.kill)
+        started = time.monotonic()
+        self.assertEqual(gog.sweep_orphan_comets(), 1)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertTrue(wait_for(lambda: orphan.returncode is not None))
+        self.assertEqual(orphan.returncode, -signal.SIGINT)

@@ -772,14 +772,16 @@ PLAY_BUTTON = ("Show a Play button when you hover over a game cover. If you hide
 RATING = ("Show rating stars when you hover over a game cover. Turn this off to hide the "
           "stars and keep the game name in place.")
 TRAY_ON_LAUNCH = ("Hide NAGO in the system tray when a game starts.\n\n"
-                  "Click the tray icon to bring it back, or enable Restore on exit.")
+                  "Click the tray icon to bring it back, or enable Restore on exit.\n\n"
+                  "On a desktop without a system tray, NAGO is minimized instead.")
 TRAY_SHOW_ON_EXIT = ("Bring NAGO back when the last running game closes.\n\n"
                      "This works with Hide on launch. If you leave it off, click the tray "
                      "icon to reopen NAGO.")
 TRAY_MENU_ICONS = "Show icons beside recent games, Show NAGO and Quit in the tray menu."
 TRAY_ON_CLOSE = ("Keep NAGO running in the system tray when you close the window. It will "
                  "keep tracking playtime and backing up saves.\n\n"
-                 "To exit completely, choose Quit from the tray icon’s menu.")
+                 "To exit completely, choose Quit from the tray icon’s menu.\n\n"
+                 "On a desktop without a system tray, closing the window quits NAGO.")
 HOVER_DETAILS = ("Show the name, playtime and the dark name fade only on the card under "
                  "your mouse.")
 SMOOTH_SCROLL = ("Smooth out mouse-wheel scrolling in the library.\n\n"

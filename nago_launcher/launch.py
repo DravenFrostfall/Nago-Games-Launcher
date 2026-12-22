@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -448,6 +449,24 @@ def _match_window_title(game_name: str, titles: list) -> str:
 
 
 # ── Upscaler launch worker ─────────────────────────────────────────────────────
+def _run_hook(cmd: str, timeout: float) -> None:
+    """Run the user's shell command and wait. On a timeout stop everything it
+    started, not only the shell. Raises like subprocess.run(check=True)."""
+    proc = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL,
+                            start_new_session=True)     # output → Terminal tab
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
+    if code:
+        raise subprocess.CalledProcessError(code, cmd)
+
+
 class _LaunchPrepWorker(_NAGOThread):
     """Phase-1 launch preparation, off the UI thread.
 
@@ -587,8 +606,7 @@ class _LaunchPrepWorker(_NAGOThread):
             display_done = time.monotonic()
             if pre_cmd and not self.isInterruptionRequested():
                 try:
-                    subprocess.run(pre_cmd, shell=True, timeout=30, check=True,
-                                   stdin=subprocess.DEVNULL)  # output → Terminal tab
+                    _run_hook(pre_cmd, timeout=30)
                 except subprocess.CalledProcessError as exc:
                     warn(f"Pre-launch command exited with code {exc.returncode}")
                 except subprocess.TimeoutExpired:
@@ -868,8 +886,10 @@ class PrefixStats(QObject):
                     drive = Path(path) / child
                     if drive.is_dir() and not drive.is_symlink():
                         watches[str(drive)] = path
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            _NAGOLog.session(f"[prefix-stats] discovery failed: {exc}")
+        except Exception as exc:
+            # Any error at all: without the signal below, _scanning would stay
+            # on and no prefix size would update until a restart.
+            _NAGOLog.session(f"[prefix-stats] discovery failed: {type(exc).__name__}: {exc}")
             aliases = None
         try:
             self._listed.emit(aliases, watches)

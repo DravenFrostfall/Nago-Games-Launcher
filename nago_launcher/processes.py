@@ -76,11 +76,29 @@ def find_steam_libraries() -> list[Path]:
     return libraries
 
 
+def _steam_shaders_busy(appid: str, proc=Path("/proc")) -> bool:
+    """True while Steam prepares this game's Vulkan shaders before starting it:
+    fossilize_replay works on .../shadercache/<appid>/..."""
+    want = f"/shadercache/{appid}/".encode()
+    for pid_dir in proc.iterdir():
+        if pid_dir.name.isdigit():
+            try:
+                cmd = (pid_dir / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if want in cmd and b"fossilize" in cmd.split(b"\0", 1)[0]:
+                return True
+    return False
+
+
 def _steam_app_busy(appid: str) -> bool:
-    """True while Steam's appmanifest for appid reports anything other than
-    'fully installed' (StateFlags 4) — an update, validation or download in
-    progress. False when the manifest can't be found or read."""
+    """True while Steam is still getting the game ready: its appmanifest
+    reports anything other than 'fully installed' (StateFlags 4) — an update,
+    validation or download — or its shaders are being processed.
+    False when neither can be read."""
     try:
+        if _steam_shaders_busy(appid):
+            return True
         for lib in find_steam_libraries():
             man = lib / "steamapps" / f"appmanifest_{appid}.acf"
             if man.is_file():

@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import io
+import re
 import sqlite3
 from pathlib import Path
 
@@ -705,20 +706,23 @@ def _get_local_steam_userid() -> str:
             text = candidate.read_text(errors="replace")
         except OSError:
             continue
-        # Simple line-by-line scan — we only need the numeric steam id keys
-        # and the mostrecent flag; no need for a full VDF parser.
-        last_id = ""
+        # Line-by-line scan: each account is its numeric id on a line of its
+        # own, then "Key" "value" lines. No need for a full VDF parser.
+        accounts: dict[str, int] = {}     # id -> last login time
         current_id = ""
         for line in text.splitlines():
-            line = line.strip().strip('"')
-            if line.isdigit() and len(line) > 10:
-                current_id = line
-                last_id = line
-            if line == "1" and current_id:
-                # mostrecent "1" — this is the active user
-                return current_id
-        if last_id:
-            return last_id
+            if m := re.fullmatch(r'\s*"(\d{11,})"\s*', line):
+                current_id = m[1]
+                accounts[current_id] = 0
+            elif current_id and (m := re.match(r'\s*"(\w+)"\s+"(\d+)"', line)):
+                key = m[1].lower()
+                if key == "mostrecent" and m[2] == "1":
+                    return current_id
+                if key == "timestamp":
+                    accounts[current_id] = int(m[2])
+        if accounts:
+            # No account is marked active: the one that signed in last.
+            return max(accounts, key=accounts.get)
     return ""
 
 def steam_bulk_playtime_fetch(api_key: str) -> dict:

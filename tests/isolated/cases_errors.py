@@ -57,10 +57,9 @@ class ErrorTests(DesktopCase):
             result = []
             worker.ready.connect(result.append)
             with patch.object(launch, "_hdr_tool_choice", side_effect=OSError()), \
-                 patch.object(subprocess, "run", side_effect=error) as hook:
+                 patch.object(launch, "_run_hook", side_effect=error) as hook:
                 worker.run()
             hook.assert_called_once()
-            self.assertTrue(hook.call_args.kwargs["check"])
             self.assertEqual(len(result[0]["warnings"]), 2)
             self.assertNotIn("private-hook", _NAGOLog.launch_text())
 

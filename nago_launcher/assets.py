@@ -161,6 +161,7 @@ PH = {
     "sparkle":                  0x0E6A2,
     # ── Status / Info ─────────────────────────────────────────────────────────
     "warning":                  0x0E4E0,
+    "warning-circle":           0x0E4E2,
     "info":                     0x0E2CE,
     "clock":                    0x0E19A,
     "circle-notch":             0x0EB44,

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from types import MappingProxyType
 
 from .common import CFG_PATH
@@ -67,6 +68,24 @@ def _profile_locked() -> dict:
     return _config_cache
 
 
+def set_aside_damaged() -> "Path | None":
+    """Startup only: move a config.json that can't be read out of the way, so
+    NAGO opens with default settings instead of failing on every start.
+    Returns where the damaged file went, None when the profile is fine.
+
+    Reads elsewhere still raise on a damaged file and never replace it."""
+    with _config_lock:
+        try:
+            _profile_locked()
+            return None
+        except ValueError:      # bad JSON, bad UTF-8 or not an object
+            dest = CFG_PATH.with_name(f"config-damaged-{time.strftime('%Y%m%d-%H%M%S')}.json")
+            if dest.exists():
+                dest = dest.with_stem(f"{dest.stem}-{time.time_ns()}")
+            CFG_PATH.rename(dest)
+            return dest
+
+
 def load_config() -> dict:
     """Return an independent snapshot for editing or passing to a worker."""
     with _config_lock:
@@ -121,6 +140,9 @@ def _write_locked(profile: dict):
                                          mode="w", encoding="utf-8") as f:
             tmp = Path(f.name)
             f.write(payload)
+            # Without this a power cut can leave an empty config.json.
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, CFG_PATH)
     finally:
         if tmp is not None:

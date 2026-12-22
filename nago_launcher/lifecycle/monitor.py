@@ -8,6 +8,8 @@ import threading
 import time
 from pathlib import Path
 
+from PyQt6.QtCore import QTimer
+
 from ..config import get_setting
 from ..common import NAGO_HOME
 from ..logs import _NAGOLog
@@ -22,6 +24,25 @@ from ..wine_reg import (
     _wine_procs_by_prefix,
 )
 from ..run_in_prefix import _fire_steam_exit_post_cmd_async
+
+
+def hand_over_hdr(controllers) -> None:
+    """NAGO is quitting while an HDR game runs. Nobody would be left to put
+    the display back, so a small shell process outlives NAGO: it waits for
+    those games to close, then runs their restore commands. A game that isn't
+    up yet has no process to wait for, so its restore runs right away.
+
+    /proc and not `kill -0`: same answer, no permission to worry about."""
+    from ..display import _HDR_HOLDERS, _join_shell
+    cmd = _join_shell(*_HDR_HOLDERS.values())
+    pids = {pid for gid in _HDR_HOLDERS for c in controllers for pid in c._session_pids(gid)}
+    _HDR_HOLDERS.clear()
+    if not cmd:
+        return
+    wait = 'for p in "$@"; do while [ -e "/proc/$p" ]; do sleep 2; done; done\n'
+    subprocess.Popen(["/bin/sh", "-c", wait + cmd, "nago-hdr-restore", *map(str, sorted(pids))],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 class SessionMonitor:
@@ -47,8 +68,23 @@ class SessionMonitor:
         if not self._poll_timer.isActive():
             self._poll_timer.start()
 
+    def _session_pids(self, gid: int) -> set:
+        """Processes that show this entry is still up: its runner, the game
+        processes confirmed in its prefix, or what Steam started."""
+        pids = set()
+        if gid in self._running_games:
+            pids.add(self._running_games[gid][0].pid)
+        session = self._windows.get(gid)
+        if session:
+            pids.update(target[0] for target in session.targets)
+        for appid, entry in self._steam_watched.items():
+            if entry[0] == gid:
+                pids.update(self._steam_pids.get(appid, ()))
+        return pids
+
     def _stop_comet(self, gid: int, urgent: bool = False):
-        """Wind down the comet spawned for this game, if any.
+        """Wind down the comet spawned for this game, if any. Returns the
+        thread doing it, for a caller that must wait (quitting NAGO).
 
         Does NOT kill on the spot. comet's achievement/statistic upload
         (sync_routine) runs after the game's socket closes, so signalling it
@@ -58,27 +94,30 @@ class SessionMonitor:
 
         urgent=True shortens every window for the app-quit path, where waiting
         45 seconds is not an option. Still SIGINT-first, so a short sync can
-        still complete.
+        still complete. The window is already gone by then (app._run_app).
 
         Safe to call for games that never had a comet.
         """
         proc = self._comet_procs.pop(gid, None)
         if proc is None:
-            return
+            return None
         try:
             if proc.poll() is not None:
-                return   # already exited on its own — synced cleanly
+                return None   # already exited on its own — synced cleanly
             if urgent:
-                kwargs = dict(quit_grace=0.5, sigint_grace=3.0, sigterm_grace=1.0)
+                kwargs = dict(quit_grace=0.5, sigint_grace=6.0, sigterm_grace=1.0)
             else:
                 kwargs = {}
             _NAGOLog.session(
                 f"[comet] game {gid} exited — waiting for comet (pid {proc.pid}) "
                 f"to finish syncing and quit")
-            threading.Thread(target=_comet_reap, args=(proc,), kwargs=kwargs,
-                             daemon=True).start()
+            reaper = threading.Thread(target=_comet_reap, args=(proc,), kwargs=kwargs,
+                                      daemon=True)
+            reaper.start()
+            return reaper
         except Exception as e:
             _NAGOLog.session(f"[warn] [comet] shutdown failed for game {gid}: {e}")
+            return None
 
     def _watch_leftover_services(self):
         """End Windows services an app leaves running after it quits.
@@ -216,6 +255,10 @@ class SessionMonitor:
                 self._session_credited[gid] = mins
         except Exception as e:
             _NAGOLog.session(f"[warn] playtime update failed for game {gid}: {e}")
+            if final:
+                # The session is over, so no later checkpoint picks this up.
+                self._unsaved_playtime.append((gid, delta, mins))
+                QTimer.singleShot(15000, self._save_unsaved_playtime)
         finally:
             if con is not None:
                 try:
@@ -223,6 +266,25 @@ class SessionMonitor:
                 except Exception:
                     pass
         return mins
+
+    def _save_unsaved_playtime(self) -> None:
+        """Retry sessions whose last write failed (a locked database, say)."""
+        while self._unsaved_playtime:
+            gid, delta, mins = self._unsaved_playtime[0]
+            try:
+                with closing(db_con()) as con, con:
+                    con.execute("UPDATE games SET playtime_minutes=COALESCE(playtime_minutes,0)+?, "
+                                "last_session_minutes=? WHERE id=?", (delta, mins, gid))
+                    row = con.execute("SELECT playtime_minutes FROM games WHERE id=?",
+                                      (gid,)).fetchone()
+            except Exception as e:
+                _NAGOLog.session(f"[warn] playtime retry failed for game {gid}: {e}")
+                QTimer.singleShot(60000, self._save_unsaved_playtime)
+                return
+            self._unsaved_playtime.pop(0)
+            _NAGOLog.session(f"[playtime] saved {delta} min for game {gid} on a retry")
+            if row:
+                self.playtime_changed.emit(gid, int(row[0] or 0))
 
     def _steam_gids_not_up(self) -> set:
         """Steam entries launched but not yet seen running — their clock
