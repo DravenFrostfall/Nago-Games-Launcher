@@ -5,7 +5,35 @@ _Last updated 22 Dec 2026 by Codex on `develop`._
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
 
-## Current state
+## Where to resume
+
+The 22 Dec merge to `main` includes the work through Midnight Grey, live icon
+refresh and the stable Save backups layout. Continue on `develop`. Check Git for
+later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
+
+- **Performance** — [Phase 4 Step 6](MASTER_PLAN.md#phase-4--performance) is
+  implemented. Keep the production grid. Test fast scrolling, 200% artwork,
+  mixed-scale moves, tray restore and a long session on KDE Wayland.
+- **Launchers** — Stage 7 hardware measurements are in progress. RDR2
+  restarted after Rockstar sign-in and tracking survived the gap. Collect three
+  Play-to-menu timings. Keep session reuse deferred and preserve runner tracking.
+- **Data safety** — All six prefix stages, cross-store import, durable playtime,
+  previous-install save discovery and local recovery copies are implemented.
+  Use disposable data to verify removal → reimport → restore in a different
+  prefix. Check playtime, last session, last played and the actual save destination.
+- **Steam and tools** — Verify the generated Steam launch line, OptiScaler
+  and OptiPatcher deployment and cleanup on real Proton. Check monthly tool
+  updates online and offline. Companion shortcuts are complete and owner-tested.
+- **Latest verification** — The 32 dialog and 18 settings tests passed together
+  offscreen. The icon regression passed at 100%, 150% and 200%. After the final
+  palette adjustment all 18 settings tests passed again and rendered sidebar
+  and toolbar colours were checked. Real desktop checks remain open.
+
+See the [test guide](tests/README.md), [roadmap](MASTER_PLAN.md) and
+[open hardware and X11 checks](TODO.md). Expand the relevant notes before editing.
+
+<details>
+<summary>Appearance, settings, Steam and companion apps</summary>
 
 **Midnight Grey** — Settings → General → Theme stores `midnight` as a
 third built-in choice. Keep the dark/light widget mode separate from the
@@ -15,7 +43,12 @@ dividers softer than hover fills via the Midnight BORDER3 and SEPARATOR tokens.
 Theme and accent share a preview timer. Cancel restores both. Refresh live
 icons from _apply_stylesheet on palette changes, including preview and revert.
 Pass a (dark, light) pair to ph_icon for themed colours. Literals stay fixed.
+Keep the original colour request in the icon cache key. Identical pixels in
+Light can mean different colours in Dark. Check Cancel, fixed white Save,
+actions, labels, Proton picker rows and spinner restoration in cases_settings.py.
 Test switching while maximized and restoring from the tray on KDE Wayland.
+NAGO saves normal geometry and maximized state. KWin controls placement on
+Wayland. Its Remember position rule is a desktop setting, outside NAGO.
 
 **Field height** — Use theme.FIELD_HEIGHT (34 logical px) for single-line
 fields, searches, dropdowns and choice bars. The app stylesheet accounts
@@ -27,7 +60,9 @@ the full generated line to Steam. WINEDLLOVERRIDES previews the loader and
 --nago-dll marks only NAGO's addition so the wrapper can adjust ASI Auto or
 skip deployment. History keeps steam_opts and steam_opti_id for the same
 App ID so old Steam lines and per-game INIs still work. Keep the Steam handoff
-unchanged. Deployment journals exact links before creation and retains offline
+unchanged. Require a unique game executable, preserve existing overrides
+and skip conflicting files or symlinks. Never nest the wrapper or hardcode a
+list of loader DLLs. Deployment journals exact links before creation and retains offline
 records. The cleanup watcher waits for a quiet prefix or persistent helpers.
 See logs/steam-optiscaler-<appid>.log and cases_steam_opti.py. Still verify
 real Steam Proton, pressure-vessel visibility, Insert, plugin loading, INI save,
@@ -40,7 +75,11 @@ Open → Store Page uses the App ID. Leave room for the companion dropdown
 and optional graphics API footer. See cases_dialog.py.
 
 **Companion apps** — Edit Game → Game lists Link first for mod managers.
-Import warns about hardlinks in its tooltip. Save imports directly. Ask only for a folder name conflict.
+Link runs the original on the game filesystem so hardlink deployment works.
+Import copies the chosen folder on Save, including local modules and data.
+External configuration and system dependencies stay outside. Reuse an existing
+managed app directly. Ask only for a folder name conflict. Click the selected
+name to rename the shortcut, × to unlink. Open → Companion Folder shows files.
 The companions table keeps managed paths and original names
 independent of games. Seed once from games and History. Never guess an entry
 script. Renaming or clearing edits only that game’s shortcut. Keep
@@ -49,13 +88,21 @@ The card launches the app detached below Launch. No playtime or game hooks.
 The owner confirmed companions work. The separate proposal to start and
 stop Utilities with games is off the roadmap. See cases_companions.py.
 
+</details>
+
+<details>
+<summary>Recovery copies, playtime, saves and prefix ownership</summary>
+
 **Profile recovery** — recovery.py keeps ten verified local copies under
 NAGO_HOME/recovery. Run only on removal, move to History, explicit prefix
 deletion, full settings replacement, OptiScaler INI reset and actual DB
 migrations. A separate reader sees the original DB before migration commit.
 Keep cache_spill off in that transaction. Failures block destructive actions.
 Never schedule copies or take a second copy for combined prefix removal.
-Restore is manual. See cases_recovery.py and README.md.
+Restore is manual. Copies cover games.db, available configuration and the
+affected INI on reset. Check metadata.json for reason and checksums. Protect
+API keys. Back up saves, prefixes, installations and companions separately.
+See cases_recovery.py and [Local recovery](README.md#local-recovery).
 
 **Import and playtime** — playtime.py snapshots totals, last session and
 last played into games.db (play_records) on game or History deletion and
@@ -63,27 +110,38 @@ game → Utility conversion, in the same transaction. Keep these records
 independent of History, prefixes and backups. Never sum cumulative totals.
 Match Steam/GOG IDs, Rockstar/Ubisoft registry keys or an exact no-ID
 title, path and type. Ask before weak matches. Different known stores
-can share counters without transferring settings. Older removals without
-records still need separate investigation. See cases_import_recovery.py.
+can share counters with consent. Leave settings alone and preserve a higher
+Steam total. Block removal if archiving fails. See cases_import_recovery.py.
+
+**Old RDR2 playtime investigation is paused.** The original entry (#252)
+predates the archive. Neither checked database contained its total. The
+available Btrfs snapshots covered root, not home. Rockstar logs only covered
+recent sessions. No exact total was recovered from the saves. Keep the
+replacement entry (#265) and Mod Manager counters separate. Revisit only
+if the owner wants to resume or an older database becomes available.
 
 **Save recovery** — Empty Save locations mentions available backups
 whenever Show backups has results, regardless of which scan finishes first.
 For a confirmed Proton/GOG Ludusavi match, Show backups
 also lists exact matches from previous IDs, including History, read-only.
 Skip live keys and linked sources during recovery. Own linked titles
-remain visible but cannot be deleted in the picker. Previous installs prompt only on overwrite. Recheck the DB prefix
+remain visible but cannot be deleted in the picker. Previous installs prompt
+only on overwrite. Recheck the DB prefix
 before writing and compare drive_c identity for previous installs.
 Ludusavi 0.31.0 passed disposable manual and auto restores and refused
 changed destinations. Still check a copy of RDR2 saves (possibly #252)
-in the actual Rockstar Utility prefix.
+in a disposable copy of the Rockstar Utility prefix.
 
 **Prefix overhaul** — All six stages are implemented on develop.
 Use prefix_paths.py for filesystem checks. Keep the runner's WINEPREFIX
 separate from wine_data_root(), which finds drive_c inside real pfx folders.
 Use resolve_prefix(persist=False) for read-only lookups. Each dropdown or
 deletion check gets its own PrefixIndex. Recheck after confirmation.
-prefix_install.py verifies journaled moves by device and inode. Reserve both
-paths until recovery. A reused temporary name must never redirect a launch.
+prefix_install.py exclusively reserves temporary folders. Bound Unicode names
+by byte length and retain the ID and unique token. Never move a borrowed tool
+prefix or replace an existing destination. Verify journaled moves by device
+and inode. Reserve both paths until recovery. A reused temporary name must
+never redirect a launch.
 Remap installer paths through linked roots. Delay Use Selected cleanup until
 the insert commits. Recheck executable and install folder before Use Old.
 Keep independent nested prefixes separate from borrowers during deletion.
@@ -98,6 +156,11 @@ between ID matches. PrefixStats and exit backups use the session path.
 Next, test on real Wine and umu with disposable data. Install, cancel and
 save, reopen a renamed tool, restore a shared game from History and check
 an offline drive. Verify counts and sizes with Steam and external prefixes.
+
+</details>
+
+<details>
+<summary>Menus, tool updates and Display settings</summary>
 
 Card menu → Open → Game Log stays available even without a folder or store URL.
 
@@ -117,8 +180,12 @@ Settings → Tools uses two columns with full-width OptiScaler and GOG comet
 tiles. Keep action widths fixed. Only opening Tools or selecting an installed
 OptiScaler channel triggers automatic release checks, once per 30 days per
 tool/channel. tool-updates.json keeps attempts separate from successful
-results. Right-click Update to check again. Install only on explicit click,
-including after a channel change. NW.js stays local.
+results across restarts. Failed checks retain the last success. Blue Update
+requires a confirmed update. Check or right-click Update → Check again to
+bypass the cooldown. Winetricks checks compare script contents even when
+the version string is unchanged. Fetching a managed copy alongside system
+Winetricks is a separate right-click action. See cases_updates.py.
+Install only on explicit click, including after a channel change. NW.js stays local.
 The GOG comet header shows the sign-in link only while signed out. It
 opens the browser and arms clipboard detection for two minutes.
 Hide the idle GOG note once comet is installed. Keep progress and errors
@@ -146,7 +213,10 @@ Configure opens rt-upscaler model and crop settings.
 Reset selects fast and clears crop. Apply stages changes until the game is saved.
 Disabling upscaling preserves both settings.
 
-## Next checks on real hardware
+</details>
+
+<details>
+<summary>Hardware test plan, launcher evidence and performance measurements</summary>
 
 - Verify monthly checks, restart offline and try Nightly Check/Install. GitHub API access failed
   during development. Only a mocked prerelease listing with a single
@@ -160,15 +230,24 @@ Disabling upscaling preserves both settings.
   Extra read-only probes back off after 60 s and stop by 240 s. Keep these
   observations separate from termination, HDR and backup decisions.
 - [Stage 5 findings](docs/launcher-startup.md) cover five stores. Direct
-  launches verified in fixtures. Collect three RDR2 Play-to-menu timings
-  before changing launch options. Session reuse remains deferred.
-- Launcher import was tested only on a fake prefix (tests/isolated/
-  launcher_fixture.py). Check real Rockstar, Ubisoft and Galaxy prefixes:
-  names, chosen exes and launch. In a disposable profile remove a played
+  launches verified in fixtures. Launch the chosen executable directly using
+  the borrowed prefix and runner. Do not prelaunch the Utility.
+- **RDR2 hardware trace, 19 Dec, Proton-Wineland and umu 1.4.4.** Runner
+  +0.083 s, first executable +2.42 s, Rockstar and game disappearance
+  +20.8 s, game returned +38.9 s, last disappearance +147 s, runner exit
+  +179.2 s. The first Vulkan event preceded sign-in. Menu time was unmeasured.
+  Verify HDR stays on and exit backups wait until the session ends. The
+  earlier failure ended tracking while the game ran.
+- Automated launcher import tests use `tests/isolated/launcher_fixture.py`.
+  Early owner testing looks good. Still verify Rockstar, Ubisoft and Galaxy
+  names, chosen executables and launches. In a disposable profile remove a played
   game and reimport it in another prefix. Check counters and save paths.
 - Verify Proton caps, independent Overlay toggling and MangoHud pacing with
   rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
-  for remaining hardware checks. Phase 4 Step 3 is benchmark-only. See
+  for remaining hardware checks. The owner saw dips on the MangoHud graph
+  with its own limiter. No smoothness advantage was established.
+- [Startup](docs/performance-startup.md) defers unused badges and placeholders.
+  Phase 4 Step 3 is benchmark-only. See
   [grid results](docs/performance-grid.md) before changing the live library.
   Step 4 uses library_thumbnails.py for both grids. Keep cache reads off the
   UI thread, retain offscreen disk keys and reject stale batches. Use
@@ -178,13 +257,20 @@ Disabling upscaling preserves both settings.
   Check real hover animations and mixed-scale monitor moves. Test fast
   jumps and reversals with detailed covers at 200%. Drag still assumes every
   card exists. The pooled renderer stays in benchmarks.
-  Step 6 creates hover widgets and timers on first use. Call
+- [Step 6 idle measurements](docs/performance-phase4.md#step-6--idle-cpu-and-memory)
+  showed 31.65 MiB less RSS for 1,000 plain games before interaction.
+  Hidden badge ticks fell from 314 to zero in five seconds. Ordinary idle CPU
+  stayed below 0.2% of one core. Session polling and backup timing are unchanged.
+  Hover widgets and timers are created on first use and retained. Call
   _ensure_hover_controls before direct access. Prefix badge animation
   pauses while hidden. Check tray restore during Run File in Prefix.
   Smooth Scroll reverses from the visible position. Pixel input and scrollbar
   grabs cancel wheel glides. Test the 110 ms OutQuad default on hardware.
 
-## Preserve these behaviors
+</details>
+
+<details>
+<summary>Implementation safeguards for display, deletion, import and process tracking</summary>
 
 - **Display.** Overlay (Show) precedes MangoHud/Proton. Native games hide
   the selector. No FPS cap replaces Off. Keep the 840 px height, 196 px
@@ -286,5 +372,7 @@ Disabling upscaling preserves both settings.
   files for retry. Add crash hints only for a unique cause and fix, like
   winedmo → Force GStreamer on Proton-CachyOS.
 
-Future work includes large UI modules and optional Steam launch controls
-(Steam FPS limiting currently uses MangoHud). See TODO for ideas.
+Steam FPS limiting currently uses MangoHud. Larger UI modules and optional
+Steam launch controls remain future work.
+
+</details>
