@@ -32,7 +32,7 @@ def _current_theme() -> str:
 _MIDNIGHT_GROUPS = {
     "#121419": ("#18181b", "#19191c"),
     "#1c1f25": ("#222227", "#1f1f24", "#26262b"),
-    "#262a32": ("#202025", "#2a2a30", "#2c2c32"),
+    "#262a32": ("#242429", "#2a2a30", "#2c2c32"),
     "#0f1115": ("#1b1b1c", "#141417", "#111114"),
     "#3b424a": ("#3d3d43", "#333338", "#3a3a42", "#45454e", "#3d3d42"),
     "#3b424b": ("#2d2d32", "#3a3a40", "#3a3a43"),
@@ -227,7 +227,7 @@ DEFAULT_ACCENT2 = "#818cf8"
 #   SCROLLBAR / SEPARATOR / COMBO_BG / COMBO_BORDER / SEC_CHK_BORDER — misc
 #   BTN_HOVER_OVERLAY — rgba overlay (white in dark, black in light)
 #   LOG_BG / LOG_TEXT / LOG_BORDER / TOOLTIP_BG — log viewer & tooltip
-DARK_CARD_BG = "#202025"  # Shared by QSS tiles and the hand-painted game cards.
+DARK_CARD_BG = "#242429"  # Shared by QSS tiles and the hand-painted game cards.
 
 DARK_TOKENS: dict[str, str] = {
     # Backgrounds

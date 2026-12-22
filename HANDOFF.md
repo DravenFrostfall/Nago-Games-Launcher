@@ -186,7 +186,8 @@ the list. Save paths uses FIELD_HEIGHT so switching sources keeps the
 backup actions and list in place.
 
 Dark tool tiles and painted game cards share DARK_CARD_BG.
-Keep it slightly darker than the panel and lighter than input fields.
+The owner asked for it lighter on 22 Dec: `#242529` on screen, just above the
+panel (`#212328`) and still below buttons and disabled fields.
 
 Settings → Tools uses two columns with full-width OptiScaler and GOG comet
 tiles. Keep action widths fixed. Only opening Tools or selecting an installed
