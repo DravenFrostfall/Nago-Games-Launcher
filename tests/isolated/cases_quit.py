@@ -300,10 +300,12 @@ class SmallFixes(DesktopCase):
 
     def test_sweep_stops_an_orphan_gently_and_without_a_fixed_wait(self):
         tool = self.root / "comet"
-        tool.write_bytes(Path("/bin/sleep").resolve().read_bytes())
+        # A shell waiting for input. Not `sleep`: Ubuntu's checks its own name.
+        tool.write_bytes(Path("/bin/sh").resolve().read_bytes())
         tool.chmod(0o700)
         self.replace(gog, "COMET_BIN", tool)
-        orphan = subprocess.Popen([str(tool), "30"], executable=str(tool))
+        orphan = subprocess.Popen([str(tool), "-c", "read line"], stdin=subprocess.PIPE)
+        self.addCleanup(orphan.stdin.close)
         threading.Thread(target=orphan.wait, daemon=True).start()
         self.addCleanup(orphan.kill)
         started = time.monotonic()

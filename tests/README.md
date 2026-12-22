@@ -19,7 +19,7 @@ The isolated suite prints its own results. To run just that suite, use
 
 NAGO resolves profile paths during import. The wrapper starts a fresh Python
 process with a temporary home, an empty executable search path and offscreen Qt
-before importing the launcher. Keep tests that open dialogs, migrate databases
+before importing the launcher, one per file and several at a time. Keep tests that open dialogs, migrate databases
 or inspect deletion targets in `isolated/cases_*.py` and use the wrapper.
 
 These tests exercise Qt control state, SQLite saves and launch plans.
