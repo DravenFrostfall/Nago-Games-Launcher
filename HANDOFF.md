@@ -44,6 +44,8 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   requirements.txt holds the tested version range: raise the upper bound only
   after the suite passes. README screenshots (.webp, Display tab: Witcher 3) are the owner's own from
   22 Dec. The unused June ones were deleted at the owner's request.
+  main has the same four in a screenshots-only commit, no app changes. Merging
+  develop is therefore no fast-forward, but has no conflicts.
 - **Menu shortcut** — add_to_menu.py writes nago-launcher.desktop and replaced
   the hand-edited template. It checks that the chosen Python can import NAGO's
   packages, since Terminal=false hides that error. An older shortcut is kept
