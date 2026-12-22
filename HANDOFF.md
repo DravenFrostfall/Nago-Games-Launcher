@@ -30,6 +30,11 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   deletes and lost playtime. See "Quitting, tray and startup" below. Tests are
   in cases_quit.py. None of it has run on a real desktop. The UI modules were
   covered by tools and screenshots, not read line by line.
+- **Automatic tests** — .github/workflows/tests.yml runs the suite on every
+  push to develop and main (Python 3.10 and 3.14). Check it after pushing.
+  requirements.txt holds the tested version range: raise the upper bound only
+  after the suite passes. README dialog screenshots are offscreen renders of
+  the current UI. The library one is still from June, waiting for the owner's.
 - **Latest verification** — The full suite passed offscreen on Python 3.10,
   3.13 and 3.14.
   Old and new screenshots of Dark, Light and Midnight Grey matched apart from

@@ -11,9 +11,9 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 ## Features
 
 - **Multiple game types** — Native Linux, Proton (via umu-launcher), GOG, and Steam
-- **Tools** — manage Proton-based utilities and launchers (mod managers, config tools, storefronts) as first-class entries alongside your games, each with its own Compatibility options
-- **Shared or isolated Wine prefixes** — every game gets its own isolated prefix by default; tools can optionally share an existing game's prefix instead of creating their own, with a prefix picker that validates the target and de-duplicates against known prefixes
-- **Tool UI Scale** — per-tool Wine DPI override for tools whose interface renders too small, applied only while that tool runs so games sharing the same prefix are unaffected
+- **Utilities** — manage Proton-based tools and launchers (mod managers, config tools, storefronts) as first-class entries alongside your games, each with its own Proton options
+- **Shared or isolated Wine prefixes** — every game gets its own isolated prefix by default; Utilities can optionally share an existing game's prefix instead of creating their own, with a prefix picker that validates the target and de-duplicates against known prefixes
+- **Interface scale** — Wine DPI override for Utilities whose interface renders too small, applied only while they run so games sharing the same prefix are unaffected
 - **Cover art** — automatic fetching from SteamGridDB and VNDB
 - **Import** — import games from Steam, Heroic, and Lutris libraries
 - **Extended GOG support** — breadcrumb-based install detection, Heroic and Lutris GOG import
@@ -39,23 +39,17 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 
 ## Screenshots
 
-*Main library view*
+*Main library view (June 2026, slightly older interface)*
 <img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/MAIN-Screenshot_20260623_220227.png" width="800"/>
 
-*Edit Game — General tab*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_214649.png" width="800"/>
+*Edit Game, Proton tab*
+<img src="screenshots/edit-proton.png" width="500"/>
 
-*Edit Game — Compatibility tab*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_214717.png" width="800"/>
+*Add Game*
+<img src="screenshots/add-game.png" width="500"/>
 
-*Add Game — Proton*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_214930.png" width="800"/>
-
-*Import Games — Steam / Heroic / Lutris*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_215039.png" width="800"/>
-
-*Settings*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_215137.png" width="800"/>
+*Settings, General tab*
+<img src="screenshots/settings-general.png" width="500"/>
 
 ---
 
@@ -65,7 +59,7 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 
 | Package | Purpose |
 |---|---|
-| `python` 3.10+ | Runtime |
+| `python` 3.10+ | Runtime (3.10 and 3.14 are tested) |
 | `qt6-wayland` | Native Wayland support (Hyprland, Sway, KDE Wayland, etc.) |
 
 Install on Arch:
@@ -81,7 +75,16 @@ sudo dnf install python3 qt6-qtwayland
 ### Python packages
 
 ```bash
-pip install PyQt6 requests Pillow
+pip install -r requirements.txt
+```
+
+If your system refuses to install packages this way (Arch does), use a virtual
+environment and start NAGO with its Python:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python nago.py
 ```
 
 > If you use a virtual environment, create it with `--system-site-packages` if system Python packages are already installed, to avoid duplicating them.
@@ -136,10 +139,11 @@ NAGO resolves its files relative to the folder holding `nago.py` (or from `~/.lo
 ```
 nago-launcher/
 ├── nago.py                     # start here
+├── requirements.txt            # Python packages NAGO needs
 ├── nago_launcher/              # the application code (required)
 │   ├── app.py                  # startup, main()
 │   ├── main_window.py
-│   ├── library_page.py         # Library and Tools grids
+│   ├── library_page.py         # Library and Utilities grids
 │   ├── lifecycle/              # launch, process tracking, playtime and exit cleanup
 │   ├── runners.py              # Steam, NW.js, native, UMU and System Wine selection
 │   ├── launch_build.py         # command, working directory and wrappers
@@ -258,6 +262,9 @@ Copies are made before removals, moves to History, prefix deletion, database
 migrations and full settings resets. Resetting a game's OptiScaler settings
 also saves its INI file. Ordinary play and settings edits have no backup schedule.
 If a required copy fails, NAGO stops the operation.
+
+If `config.json` can't be read at startup, NAGO keeps it as `config-damaged-*.json`,
+starts with default settings and shows where the latest copy is.
 
 These copies do not include games, prefixes or save files. Use Save backups for
 game progress. There is no automatic restore. Keep a separate copy on another

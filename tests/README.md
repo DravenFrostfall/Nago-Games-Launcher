@@ -7,6 +7,9 @@ python3 -m unittest discover -s tests -v
 QT_SCALE_FACTOR=1.5 python3 -m unittest discover -s tests -v
 ```
 
+GitHub runs the whole suite after every push to `develop` and `main`, on Python
+3.10 and 3.14 (`.github/workflows/tests.yml`). See the repository's Actions tab.
+
 Run the standalone display, backup, Steam option and library rules without Qt
 or a game database using `python3 -m unittest discover -s tests -p test_decisions.py -v`.
 
