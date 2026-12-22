@@ -205,7 +205,7 @@ class GameGraphics:
             (self._sdl_cb, self._sdl_wanted, has_sdl, "Fixes gamepads",
              tips.SDL if has_sdl else tips.SDL_MISSING),
             (self._legacy_dx_cb, wanted > 0 or (wanted == 0 and by_default), True,
-             "D3D7/8 via Vulkan", tips.LEGACY_DX_DEFAULT if by_default else tips.LEGACY_DX),
+             "For DirectX 3 to 8", tips.LEGACY_DX_DEFAULT if by_default else tips.LEGACY_DX),
         ):
             previous = control.blockSignals(True)
             try:

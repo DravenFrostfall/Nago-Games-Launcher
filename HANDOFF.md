@@ -46,7 +46,8 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   supports by looking for the variable in its files, so there are no version
   lists. Force GStreamer and SDL controllers grey out where they do nothing.
   legacy_dx is 0 (whatever the build does), 1 or -1 (off): GE-Proton 11-14+
-  has it on by default. Showing a switch as off never changes the saved
+  has it on by default. The owner chose to keep the name Legacy DirectX, with
+  "For DirectX 3 to 8" under it. Showing a switch as off never changes the saved
   choice. The esync switch is gone (Proton 11 removed esync). A game or Steam
   entry that had it off keeps PROTON_NO_ESYNC=1 in its Env field. Checked
   against the files of GE-Proton 10-34 and 11-19 and Proton-CachyOS

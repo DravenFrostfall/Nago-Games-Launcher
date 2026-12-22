@@ -537,7 +537,7 @@ class EditGameLayout:
                 (self._use_wow64_cb,     "wow64",           "New 32-bit mode",        False),
                 (self._vn_jp_locale_cb,  "Japanese locale", "Fixes garbled text",     False),
                 (self._sdl_cb,           "SDL controllers", "Fixes gamepads",         False),
-                (self._legacy_dx_cb,     "Legacy DirectX",  "D3D7/8 via Vulkan",      False),
+                (self._legacy_dx_cb,     "Legacy DirectX",  "For DirectX 3 to 8",     False),
             )
             for _i, (_cb, _lb, _ds, _inv) in enumerate(_fixes):
                 _cb.setSwitch(_ds, inverted=_inv, label=_lb)
@@ -784,7 +784,7 @@ class EditGameLayout:
                 (self._st_sdl,       "SDL controllers", "Fixes gamepads",        False, 0, 2),
                 (self._st_wow64,     "wow64",           "New 32-bit mode",       False, 1, 0),
                 (self._st_jp_locale, "Japanese locale", "Fixes garbled text",    False, 1, 1),
-                (self._st_legacy_dx, "Legacy DirectX",  "D3D7/8 via Vulkan",     False, 1, 2),
+                (self._st_legacy_dx, "Legacy DirectX",  "For DirectX 3 to 8",    False, 1, 2),
             )
             for _cb, _lb, _ds, _inv, _r, _cl in _sfix:
                 if _lb is not None:
