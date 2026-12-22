@@ -42,7 +42,7 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   DesktopCase loads the bundled Inter font: a computer without it measured
   other widths.
   requirements.txt holds the tested version range: raise the upper bound only
-  after the suite passes. README screenshots (.webp) are the owner's own from
+  after the suite passes. README screenshots (.webp, Display tab: Witcher 3) are the owner's own from
   22 Dec. The unused June ones were deleted at the owner's request.
 - **Menu shortcut** — add_to_menu.py writes nago-launcher.desktop and replaced
   the hand-edited template. It checks that the chosen Python can import NAGO's
