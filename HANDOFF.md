@@ -155,7 +155,8 @@ tags. The files exist only on reshade.me, without published checksums.
 d3dcompiler_47 is pinned to a mozilla/fxc2 commit and hash. Steam keeps the
 choice in steam_opts ("reshade"). Other types use the games.reshade column.
 The Steam line has no ReShade preview because the wrapper picks the name at launch.
-The warning sits under the row, in ReShade's own card (owner). Keep its tooltip
+The warning sits under the row, in ReShade's own card (owner). Add-on shows its
+ban risk there too, never as a popup (owner). Keep its tooltip
 short (owner). Open → ReShade Folder exists only after a first run, so don't
 point there from the tooltip. See cases_reshade.py.
 

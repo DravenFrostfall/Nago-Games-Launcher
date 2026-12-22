@@ -730,17 +730,14 @@ ST_OPTI = ("For compatible Windows games running through Steam Proton. Avoid gam
            "NAGO uses a launch wrapper to add the files temporarily, with support for "
            "ASI loaders, OptiPatcher and this game's INI. Keep NAGO installed at this path.\n\n"
            "Proton uses the copy supplied by a compatible build. Select the build in Steam.")
-# The ban warning pops up when Add-on is picked, so it isn't repeated here.
+# The ban risk shows under the row when Add-on is picked, so it isn't repeated here.
 RESHADE = ("Visual effects for the game. Press Home in-game to open the menu.\n\n"
-           "Add-on also runs mods like RenoDX. Single-player only.")
+           "Add-on also runs mods like RenoDX.")
 RESHADE_STEAM = RESHADE + "\n\nPaste the line below into the game's Launch Options in Steam."
 RESHADE_LOAD_AS = ("The file name the game loads ReShade under. Auto picks it from what the "
                    "game draws with. Try another if ReShade doesn't show up.\n\n"
                    "Not used together with NAGO's OptiScaler, which loads ReShade itself.")
-RESHADE_ADDON_WARNING = (
-    "Use this in single-player games only. Add-ons can read the game's depth and memory, and "
-    "anti-cheat can ban you online for it.\n\n"
-    "For anything with multiplayer, pick Standard, and only if the game allows ReShade.")
+RESHADE_ADDON_RISK = "Single-player only: anti-cheat can ban you for add-ons."
 ST_ENV = ("Enter extra `VAR=value` pairs separated by spaces. Your values take precedence "
           "over matching variables in the generated line.")
 ST_ARGS = ("Enter options for the game. NAGO places them after `%command%` in Steam’s "

@@ -8,7 +8,7 @@ from ..optiscaler import optiscaler_route
 from ..reshade import (
     EDITIONS, LOAD_NAMES, get_reshade_version, make_setting, parse_setting, reshade_plan,
 )
-from ..widgets_base import NAGOMessageBox, _ElideLabel
+from ..widgets_base import _ElideLabel
 
 
 class ReShadeField(QWidget):
@@ -55,9 +55,6 @@ class ReShadeField(QWidget):
             row.addWidget(combo, stretch)
 
         self._soon = QTimer(self, singleShot=True, interval=0, timeout=self.refresh)
-        self._last = self.edition.currentIndex()
-        # activated: only a pick by hand, never one made while loading.
-        self.edition.activated.connect(self._picked)
         self.edition.currentIndexChanged.connect(self._changed)
         self.load_as.currentIndexChanged.connect(self._changed)
         self.refresh()
@@ -65,25 +62,18 @@ class ReShadeField(QWidget):
     def value(self) -> str:
         return make_setting(self.edition.currentData(), self.load_as.currentData())
 
-    def _picked(self, index: int):
-        if self.edition.currentData() == "addon" and index != self._last:
-            box = NAGOMessageBox("warning", "ReShade With Add-ons", tips.RESHADE_ADDON_WARNING,
-                                 self.window(), buttons=("Use Add-on", "Cancel"),
-                                 default_button="Cancel")
-            box.exec()
-            if box.result_label() != "Use Add-on":
-                self.edition.setCurrentIndex(self._last)
-        self._last = self.edition.currentIndex()
-
     def _changed(self, *_):
         self.refresh()
         if self._steam:
             self._editor._rebuild_steam_opts()
 
     def refresh(self, *_):
-        """Say it here when a launch would leave ReShade out."""
+        """Say it here when a launch would leave ReShade out. With nothing
+        wrong, Add-on shows its ban risk (a line, never a popup: owner)."""
         self.load_as.setEnabled(bool(self.edition.currentData()))
         problem = self._problem()
+        if not problem and self.edition.currentData() == "addon":
+            problem = tips.RESHADE_ADDON_RISK
         self.hint.setText(problem)
         self.hint.setVisible(bool(problem))
 

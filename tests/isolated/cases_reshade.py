@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QScrollArea
 from nago_launcher import (
     config as profile, launch_build, optiscaler, reshade, steam_options,
 )
+from nago_launcher import tooltips as tips
 from nago_launcher.game_dialog import GameDialog
 from nago_launcher.game_editor import reshade as row
 from nago_launcher.game_editor.graphics import _DX_RULES
@@ -389,8 +390,6 @@ class EditRowTests(DialogCase):
     def setUp(self):
         super().setUp()
         self.version = self.replace(row, "get_reshade_version", return_value=VERSION)
-        self.box = self.replace(row, "NAGOMessageBox")
-        self.box.return_value.result_label.return_value = "Use Add-on"
 
     def pick(self, combo, data):
         combo.setCurrentIndex(combo.findData(data))
@@ -404,7 +403,6 @@ class EditRowTests(DialogCase):
             self.pick(d.reshade.load_as, "d3d9.dll")
         self.assertEqual(self.edit(change)["reshade"], "standard:d3d9.dll")
         self.assertEqual(self.edit(lambda d: None)["reshade"], "standard:d3d9.dll")
-        self.box.assert_not_called()
         self.con.execute("UPDATE games SET game_type='steam', exe_path='123', reshade=''")
         self.con.commit()
 
@@ -418,19 +416,18 @@ class EditRowTests(DialogCase):
         self.assertEqual(json.loads(self.edit(lambda d: None)["steam_opts"])["reshade"],
                          "standard:auto")
 
-    def test_addon_asks_first_and_cancel_goes_back(self):
+    def test_addon_shows_its_risk_in_the_row(self):
         d = GameDialog(self.config, self.row())
         self.addCleanup(d.close)
         self.pick(d.reshade.edition, "standard")
-        self.box.return_value.result_label.return_value = "Cancel"
-        self.pick(d.reshade.edition, "addon")
-        self.assertEqual(d.reshade.value(), "standard:auto")
-        self.box.return_value.result_label.return_value = "Use Add-on"
+        self.assertEqual(d.reshade.hint._full, "")
         self.pick(d.reshade.edition, "addon")
         self.assertEqual(d.reshade.value(), "addon:auto")
-        self.assertEqual(self.box.call_count, 2)
-        self.pick(d.reshade.edition, "addon")          # already on: nothing to ask
-        self.assertEqual(self.box.call_count, 2)
+        self.assertEqual(d.reshade.hint._full, tips.RESHADE_ADDON_RISK)
+        # What keeps ReShade from loading comes first.
+        (self.root / "dxgi.dll").write_text("mod")
+        d.reshade.refresh()
+        self.assertIn("its own dxgi.dll", d.reshade.hint._full)
 
     def test_the_warning_follows_the_exe_and_optiscaler(self):
         (self.root / "dxgi.dll").write_text("mod")
@@ -477,7 +474,7 @@ class EditRowTests(DialogCase):
                     d._v2_go("game")
                     for _ in range(4):
                         self.app.processEvents()
-                    self.assertEqual(d.reshade.hint.isVisible(), not version or kind != "steam")
+                    self.assertTrue(d.reshade.hint.isVisible())
                     self.assertFalse([a for a in d.findChildren(QScrollArea)
                                       if a.isVisible() and a.verticalScrollBar().maximum()])
 
