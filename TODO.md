@@ -1,6 +1,6 @@
 # To do
 
-[Master plan and current phase](MASTER_PLAN.md)
+See [HANDOFF.md](HANDOFF.md) for current decisions and architectural safeguards.
 
 ## No-compositor fallback (X11)
 On X11 without a compositor (i3, Openbox without picom, Xfce with
@@ -23,3 +23,21 @@ dropdowns, dialogs and the main window's rounded corners.
 - Program scaling (Settings › Wine & Proton): Utility launches, installers
   into a brand-new prefix, System Wine prefixes (Inter fallback), the
   crash-restore at the next start.
+
+## Launch and display measurements
+
+- [ ] Profile real UMU, Proton and Wine launches. Separate NAGO preparation,
+  runtime updates, prefix initialization, runner startup and time to the menu.
+  Collect three RDR2 Play-to-menu timings and compare them with the
+  [launcher trace](docs/launcher-startup.md). Check that HDR and playtime
+  survive Rockstar sign-in and exit backups wait for the session to end.
+- [ ] Check scrolling, hover animation, sharp artwork at 200%, mixed-scale
+  monitor transitions and tray restore during a long KDE Wayland session.
+- [ ] Keep the [pooled grid](docs/performance-grid.md) experimental. Before
+  considering rollout, resolve its scrolling cost and test live selection,
+  drag ordering and launch targeting against the production grid.
+
+## Future features
+
+Add features incrementally with regression coverage for affected components.
+Keep the basic launch flow simple and advanced options discoverable.

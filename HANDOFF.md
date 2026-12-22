@@ -11,8 +11,7 @@ The 22 Dec merge to `main` includes the work through Midnight Grey, live icon
 refresh and the stable Save backups layout. Continue on `develop`. Check Git for
 later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 
-- **Performance** — [Phase 4 Step 6](MASTER_PLAN.md#phase-4--performance) is
-  implemented. Keep the production grid. Test fast scrolling, 200% artwork,
+- **Performance** — [Idle CPU and memory improvements](docs/performance-phase4.md#step-6--idle-cpu-and-memory) are in place. Keep the production grid. Test fast scrolling, 200% artwork,
   mixed-scale moves, tray restore and a long session on KDE Wayland.
 - **Launchers** — Stage 7 hardware measurements are in progress. RDR2
   restarted after Rockstar sign-in and tracking survived the gap. Collect three
@@ -29,7 +28,7 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   palette adjustment all 18 settings tests passed again and rendered sidebar
   and toolbar colours were checked. Real desktop checks remain open.
 
-See the [test guide](tests/README.md), [roadmap](MASTER_PLAN.md) and
+See the [test guide](tests/README.md) and
 [open hardware and X11 checks](TODO.md). Expand the relevant notes before editing.
 
 <details>
@@ -243,11 +242,10 @@ Disabling upscaling preserves both settings.
   names, chosen executables and launches. In a disposable profile remove a played
   game and reimport it in another prefix. Check counters and save paths.
 - Verify Proton caps, independent Overlay toggling and MangoHud pacing with
-  rt-upscaler. See [TODO.md](TODO.md) and Phase 1 in [MASTER_PLAN.md](MASTER_PLAN.md)
-  for remaining hardware checks. The owner saw dips on the MangoHud graph
+  rt-upscaler. See [TODO.md](TODO.md) for remaining hardware checks. The owner saw dips on the MangoHud graph
   with its own limiter. No smoothness advantage was established.
 - [Startup](docs/performance-startup.md) defers unused badges and placeholders.
-  Phase 4 Step 3 is benchmark-only. See
+  The pooled grid remains experimental. See
   [grid results](docs/performance-grid.md) before changing the live library.
   Step 4 uses library_thumbnails.py for both grids. Keep cache reads off the
   UI thread, retain offscreen disk keys and reject stale batches. Use
@@ -270,7 +268,47 @@ Disabling upscaling preserves both settings.
 </details>
 
 <details>
-<summary>Implementation safeguards for display, deletion, import and process tracking</summary>
+<summary>Architecture, compatibility and implementation safeguards</summary>
+
+### Architecture and regression checks
+
+Keep the local Python, PyQt6 and SQLite application, Linux integration and
+existing behaviour unless the owner approves a change. Preserve visual novel
+support and advanced compatibility options. Measure before adding dependencies
+or replacing working implementations.
+
+- **UI and storage.** GameDialog owns Qt lifetime and construction order.
+  Keep editor workflows in `game_editor/`, persistence in `config.py` and
+  editor database operations in `editor_data.py`. Merge only changed config
+  keys so background writes survive. Keep saved preferences separate from
+  temporary constraints in `game_settings.py`. Exercise Save, Cancel, Revert,
+  reopen and restart with missing dependencies and disabled controls.
+- **Library and sessions.** Keep filtering and drag order in `library_model.py`.
+  Preserve search, category order and hidden cards. Library and Tools each
+  own a LaunchController and check each other for shared-prefix users.
+  Rebuilding cards must preserve active sessions. In `lifecycle/`, keep
+  preparation in controller.py, handoff and exit cleanup in monitor.py,
+  API detection in graphics.py, forced stops in termination.py and automatic
+  backup hooks in backups.py.
+- **Launch contracts.** Share runner selection through `runners.py` across
+  prefix tools and `launch_build.py`. Apply switches, global settings and
+  per-entry overrides in order in `launch_env.py`. Preserve protected
+  variables, quoting, fallback and sandbox visibility. Compare actual commands
+  and environments with saved choices. Keep `launch_options.py` shared by
+  direct launches and `steam_options.py`.
+- **Failure paths.** Test worker cancellation, timeouts, missing runners,
+  failed migrations, partial copies and restore collisions. Verify rollback,
+  resource cleanup, display and prefix restoration and retry without restarting.
+  Distinguish expected Qt teardown from data loss. Catch specific errors,
+  log actionable context without secrets and avoid false success messages.
+  See the [exception audit](docs/exception-handling-audit.md).
+- **Performance.** Preserve deferred startup, incremental card updates,
+  asynchronous caches and on-demand polling. Compare cold and warm runs with
+  matched profiles, artwork, library sizes and environment. Record memory,
+  median and variability against the [baseline](docs/performance-baseline.md).
+  Offscreen tests cannot establish real game or display behaviour.
+
+### Feature-specific safeguards
 
 - **Display.** Overlay (Show) precedes MangoHud/Proton. Native games hide
   the selector. No FPS cap replaces Off. Keep the 840 px height, 196 px

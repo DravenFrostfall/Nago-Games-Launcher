@@ -45,4 +45,5 @@ All rules live in this file. `CLAUDE.md` only points here.
 - Important deletes (installation, Wine prefix, save backups, anything
   permanent) need a press-and-hold confirm: use `NAGOHoldButton`, or
   `hold_buttons=` / `NAGOMessageBox.confirm_delete` for message boxes.
-- See [MASTER_PLAN.md](MASTER_PLAN.md) for the roadmap, current phase and original assessment. Update its progress log when a milestone lands.
+- Track outstanding work and hardware checks in [TODO.md](TODO.md).
+  Keep architectural safeguards and current decisions in [HANDOFF.md](HANDOFF.md).

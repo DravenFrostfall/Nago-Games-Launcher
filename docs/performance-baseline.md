@@ -12,7 +12,7 @@ The umu and Wine figures cover Python preparation only. The next step for slow r
 
 Intel Xeon Platinum 8573C, four CPU equivalents and 32 GiB cgroup limit, Linux 6.18.64 x86-64, Python 3.12.14, Qt and PyQt 6.12.1, Pillow 13.0.0. Offscreen Qt at 100% scale. Each row shows five samples as median ± median absolute deviation, rounded. Times in milliseconds, memory in MiB. Zero spread after rounding can hide small changes.
 
-Each pair starts a new process twice with the same seeded profile. Cold means the first use of that profile. Warm can reuse font and thumbnail caches. Operating system caches were left intact. The original one-off timings in the master plan used different conditions and cannot establish a regression.
+Each pair starts a new process twice with the same seeded profile. Cold means the first use of that profile. Warm can reuse font and thumbnail caches. Operating system caches were left intact. Earlier one-off timings used different conditions and cannot establish a regression.
 
 Frame, ready and settled are cumulative. Ready includes cards and deferred Settings construction. Settled also waits for thumbnail generation. The 50-cover case uses generated JPEGs. Warm rebuilds read cached images synchronously while cold rebuilds queue work, so compare settled times too. Plain controls also warm up significantly. The full startup difference cannot be attributed to artwork.
 
