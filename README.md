@@ -139,6 +139,7 @@ NAGO resolves its files relative to the folder holding `nago.py` (or from `~/.lo
 ```
 nago-launcher/
 ├── nago.py                     # start here
+├── add_to_menu.py              # adds NAGO to your application menu
 ├── requirements.txt            # Python packages NAGO needs
 ├── nago_launcher/              # the application code (required)
 │   ├── app.py                  # startup, main()
@@ -170,15 +171,18 @@ The version and build stamp (`VERSION`, `BUILD`) are in `nago_launcher/common.py
 
 If a file in `assets/` is missing, the corresponding part of the UI degrades: no `nago-launcher.qss` means an unstyled window, missing Phosphor fonts means blank icons, and missing Inter falls back to the system sans-serif. The app still launches, but it will look broken — keep the folder intact.
 
-### Optional: Desktop entry
+### Optional: Add NAGO to your application menu
 
-To add NAGO to your application launcher:
+From NAGO's folder, without `sudo`:
 
 ```bash
-cp nago-launcher.desktop ~/.local/share/applications/
+python3 add_to_menu.py
 ```
 
-Edit the `Exec=` and `Icon=` lines in the `.desktop` file to point to your install location.
+It fills in the right paths and uses the `.venv` environment if you made one.
+NAGO then opens without a terminal window. What the terminal used to show is in
+Logs → Terminal. Run it again if you move the folder. To undo it, delete
+`~/.local/share/applications/nago-launcher.desktop`.
 
 ---
 

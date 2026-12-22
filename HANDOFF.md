@@ -38,6 +38,10 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   requirements.txt holds the tested version range: raise the upper bound only
   after the suite passes. README dialog screenshots are offscreen renders of
   the current UI. The library one is still from June, waiting for the owner's.
+- **Menu shortcut** — add_to_menu.py writes nago-launcher.desktop and replaced
+  the hand-edited template. It checks that the chosen Python can import NAGO's
+  packages, since Terminal=false hides that error. An older shortcut is kept
+  as .bak. Tried from an odd folder name with `gio launch`, not on KDE yet.
 - **Latest verification** — The full suite passed offscreen on Python 3.10,
   3.13 and 3.14.
   Old and new screenshots of Dark, Light and Midnight Grey matched apart from

@@ -20,6 +20,8 @@ dropdowns, dialogs and the main window's rounded corners.
   the save in game. Check Trash behavior on a second drive.
 - Launch/exit rewrite: Proton game, HDR, Steam detection, auto-backup +
   post-exit command, Force Terminate, upscaler.
+- Run `python3 add_to_menu.py` on Fedora KDE: NAGO opens from the menu with its
+  icon, no terminal window, and the bouncing cursor stops.
 - Quit NAGO while a GOG game with comet runs (achievements arrive) and while
   an HDR game runs (the monitor returns to SDR once the game closes).
 - Launch a Steam game that processes shaders for over 90 seconds and check
@@ -45,8 +47,6 @@ dropdowns, dialogs and the main window's rounded corners.
 
 - [ ] Replace the June library screenshot (`screenshots/MAIN-…png`) with a
   current one from the owner's library. Its caption says it is older.
-- [ ] `nago-launcher.desktop` still needs its paths edited by hand and opens
-  a terminal window with NAGO.
 
 ## Theme ideas
 
