@@ -33,6 +33,8 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 - **Automatic tests** — .github/workflows/tests.yml runs the suite on every
   push to develop and main (Python 3.10 and 3.14). Check it after pushing.
   test_profiles.py runs each cases_*.py file in its own process, side by side.
+  DesktopCase loads the bundled Inter font: a computer without it measured
+  other widths.
   requirements.txt holds the tested version range: raise the upper bound only
   after the suite passes. README dialog screenshots are offscreen renders of
   the current UI. The library one is still from June, waiting for the owner's.

@@ -37,6 +37,11 @@ class DesktopCase(ProfileCase):
     def setUpClass(cls):
         from PyQt6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+        # Measure with the app's own font, as app._run_app loads it. Otherwise
+        # widths depend on whatever font the computer falls back to.
+        from nago_launcher.icons import _load_inter_font, _load_phosphor_font
+        _load_inter_font()
+        _load_phosphor_font()
 
     def setUp(self):
         super().setUp()
