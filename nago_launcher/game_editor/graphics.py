@@ -24,9 +24,8 @@ from ..tools import _game_shader_cache_dir, _HDRScanWorker, local_proton_build
 from ..upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
 from ..optiscaler import (
     ASI_MENU_NAMES, asi_loader_file, make_opti_setting, optipatcher_file, optiscaler_game_ini,
-    optiscaler_plan, optiscaler_reset_ini, optiscaler_route, PROTON_OPTISCALER_NAMES,
-    proton_supports_optiscaler,
-    parse_opti_setting,
+    optiscaler_installed_dir, optiscaler_plan, optiscaler_reset_ini, parse_opti_setting,
+    proton_optiscaler_name, proton_supports_optiscaler,
 )
 from ..proton import _resolve_game_folder
 from ..processes import _DX_APIS, _DX_RULES
@@ -149,33 +148,26 @@ class GameGraphics:
         self._display_prefs.overlay = on
 
     # _opti_mode's segments.
-    _OPTI_OFF, _OPTI_NAGO, _OPTI_PROTON = 0, 1, 2
+    _OPTI_OFF, _OPTI_ON = 0, 1
 
     def _opti_on(self) -> bool:
         m = getattr(self, "_opti_mode", None)
         return m is not None and m.isEnabled() and m.current() != self._OPTI_OFF
 
-    def _opti_proton(self) -> bool:
-        return self._opti_on() and self._opti_mode.current() == self._OPTI_PROTON
+    def _protons_opti_name(self) -> str:
+        """The name Proton's own OptiScaler takes, when the user typed its
+        variable into Environment variables. '' when that's not on."""
+        steam = self.game.get("game_type") == "steam"
+        text = (self._st_env_input if steam else self.env_vars_input).own_text()
+        if not steam and proton_supports_optiscaler(self._opti_proton_build()) is False:
+            return ""           # that Proton ignores the variable
+        return proton_optiscaler_name(steam_options.typed_env(text))
 
-    def _on_opti_mode(self, _i: int = 0) -> None:
-        """Proton's package only has a few names and no ASI loader: moving to
-        Proton swaps an unsupported pick for dxgi.dll, and moving back to NAGO
-        puts the earlier pick back."""
-        combo = self._opti_dll_combo
-        cur = combo.currentData() or ""
-        if self._opti_mode.current() == self._OPTI_PROTON:
-            if cur not in PROTON_OPTISCALER_NAMES:
-                self._opti_nago_pick = cur
-                combo.setCurrentIndex(max(0, combo.findData("dxgi.dll")))
-        elif self._opti_nago_pick is not None:
-            if self._opti_mode.current() == self._OPTI_NAGO:
-                combo.setCurrentIndex(max(0, combo.findData(self._opti_nago_pick)))
-            self._opti_nago_pick = None
-        self._refresh_opti_dll_states()
-
-    def _opti_system_wine(self) -> bool:
-        return (self.proton_selector.selected_path() or get_setting("default_proton")) == SYSTEM_WINE_SENTINEL
+    def _opti_loads(self) -> bool:
+        """On, downloaded, and not left out for Proton's own. The game folder
+        can still be in the way (_opti_plan_from_ui)."""
+        return (self._opti_on() and optiscaler_installed_dir() is not None
+                and not self._protons_opti_name())
 
     def _opti_proton_build(self) -> str:
         """Folder of the Proton build this game would run, for the support
@@ -238,13 +230,8 @@ class GameGraphics:
         if steam:
             _saved_opti = self._st_saved_opti
         _opti_opt = parse_opti_setting(_saved_opti)
-        # Off / NAGO's copy / Proton's copy, per game. Proton's affects the
-        # entire prefix, including launchers. Support depends on the build:
-        # CachyOS and GE-Proton 11-6 parse PROTON_USE_OPTISCALER, while
-        # GE-Proton 10-14 and UMU-Proton lack it.
         self._opti_mode = NAGOChoiceBar(
-            ("Off", "NAGO", "Proton"),
-            0 if not _saved_opti else (self._OPTI_PROTON if _opti_opt["proton"] else self._OPTI_NAGO))
+            ("Off", "On"), self._OPTI_ON if _saved_opti else self._OPTI_OFF)
         self._opti_mode.setToolTip(tips.ST_OPTI if steam else tips.OPTISCALER)
 
         # How OptiScaler gets loaded: one dropdown with the same two-pane
@@ -309,8 +296,9 @@ class GameGraphics:
         # Upscaler line: scanned once on open, off the UI thread.
         if self.game and self.game.get("id"):
             QTimer.singleShot(0, self._run_fsr_scan)
-        self._opti_nago_pick = None     # NAGO's load method while Proton is picked
-        self._opti_mode.changed.connect(self._on_opti_mode)
+        self._opti_mode.changed.connect(lambda _i=0: self._refresh_opti_dll_states())
+        (self._st_env_input if steam else self.env_vars_input).textChanged.connect(
+            lambda _t: self._refresh_opti_dll_states())
         self.proton_selector.combo.currentIndexChanged.connect(
             lambda _i: self._refresh_opti_dll_states())
         self._opti_dll_combo.currentIndexChanged.connect(
@@ -319,12 +307,8 @@ class GameGraphics:
             lambda _c: self._refresh_opti_dll_states())
 
         if steam:
-            def changed(*_):
-                self._st_auto = False
-                self._rebuild_steam_opts()
-            self._st_env_input.textChanged.connect(lambda _: self._refresh_opti_dll_states())
-            self._opti_mode.changed.connect(changed)
-            self._opti_dll_combo.currentIndexChanged.connect(changed)
+            self._opti_mode.changed.connect(self._rebuild_steam_opts)
+            self._opti_dll_combo.currentIndexChanged.connect(self._rebuild_steam_opts)
             self._opti_patcher_cb.toggled.connect(self._rebuild_steam_opts)
             self._rebuild_steam_opts()
 
@@ -678,14 +662,11 @@ class GameGraphics:
         m = getattr(self, "_opti_mode", None)
         if m is None or m.current() == self._OPTI_OFF:
             return ""
-        proton = m.current() == self._OPTI_PROTON
         sel = self._opti_dll_combo.currentData() or "dxgi.dll"
-        # Proton's copy can't load OptiPatcher: not saved with it, so its
-        # launches don't warn about it every time.
-        patcher = self._opti_patcher_cb.isChecked() and not proton
+        patcher = self._opti_patcher_cb.isChecked()
         if sel.startswith("asi:"):
-            return make_opti_setting("asi", "", sel[4:] or "auto", patcher, proton)
-        return make_opti_setting("dll", sel, "auto", patcher, proton)
+            return make_opti_setting("asi", "", sel[4:] or "auto", patcher)
+        return make_opti_setting("dll", sel, "auto", patcher)
 
     def _opti_plan_from_ui(self) -> "dict | None":
         # Steam supplies the actual executable only at launch. Its App ID
@@ -724,58 +705,25 @@ class GameGraphics:
         if combo is None or lbl is None or mode is None:
             return
         on = mode.current() != self._OPTI_OFF
-        proton = mode.current() == self._OPTI_PROTON
         asi = (combo.currentData() or "").startswith("asi:")
-        # Proton's copy: only its own names in the picker, and none of the
-        # NAGO-only parts (OptiPatcher, this game's saved ini).
-        combo.proton_names = PROTON_OPTISCALER_NAMES if proton else None
-        # Keep a saved Proton selection checked so saving under Wine preserves it.
         steam = self.game.get("game_type") == "steam"
-        wine = not steam and self._opti_system_wine()
-        mode.button(self._OPTI_PROTON).setEnabled(not wine)
-        combo.setEnabled(on and not (wine and proton))
-        self._opti_patcher_cb.setEnabled(on and not proton)
+        combo.setEnabled(on)
+        self._opti_patcher_cb.setEnabled(on)
         has_id = bool(self.game and self.game.get("id"))
         for b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
-            b.setEnabled(on and not proton and has_id)
+            b.setEnabled(on and has_id)
         msg = ""
-        route, why = optiscaler_route(self._opti_setting_from_ui(), system_wine=wine)
-        if steam and on:
-            if not proton and steam_options.proton_enabled(self._st_env_input.own_text()):
-                msg = "Remove PROTON_USE_OPTISCALER from Launch → Environment variables to use NAGO mode."
-            elif proton:
-                msg = "Requires a compatible Proton build selected in Steam."
-            elif route != "nago":
-                msg = "Install OptiScaler in Settings → Tools before using NAGO mode."
-            elif asi and asi_loader_file() is None:
+        if on and optiscaler_installed_dir() is None:
+            msg = "Install OptiScaler in Settings → Tools first."
+        elif on and self._protons_opti_name():
+            msg = "Remove PROTON_USE_OPTISCALER from Launch → Environment variables to use this."
+        elif steam and on:
+            if asi and asi_loader_file() is None:
                 msg = "Install Ultimate ASI Loader in Settings → Tools unless the game already has one."
             elif self._opti_patcher_cb.isChecked() and optipatcher_file() is None:
                 msg = "Install OptiPatcher in Settings → Tools to enable the plugin."
             else:
                 msg = "Save and paste the generated line into Steam Launch Options. Use only with compatible games."
-        elif on and route == "off":
-            msg = why
-        elif on and route == "proton" and proton_supports_optiscaler(self._opti_proton_build()) is False:
-            # The game's Proton build doesn't read what NAGO sets: Proton's
-            # OptiScaler would silently not load. Picked or as the fallback.
-            msg = ("This Proton build doesn't support Proton's OptiScaler, so it won't load. "
-                   "Use GE-Proton 11+ or Proton-CachyOS (Proton tab)"
-                   + (", or pick NAGO." if proton else ", or download NAGO's in Settings → Tools."))
-        elif proton:
-            msg = ""        # picked on purpose; the tooltip says what it means
-        elif on and route == "proton":
-            # NAGO picked but nothing downloaded: Proton's is the fallback.
-            # The controls stay usable — they apply once NAGO's is in.
-            lost = []
-            if asi:
-                lost.append("ASI (dxgi.dll used)")
-            elif (combo.currentData() or "") not in PROTON_OPTISCALER_NAMES:
-                lost.append(f"{combo.currentData()} (dxgi.dll used)")
-            if self._opti_patcher_cb.isChecked():
-                lost.append("OptiPatcher")
-            msg = ("NAGO's OptiScaler isn't downloaded (Settings → Tools), so Proton's "
-                   "is used: prefix-wide, launchers too."
-                   + (f" Skipped: {', '.join(lost)}." if lost else ""))
         elif on:
             plan = self._opti_plan_from_ui()
             if plan:

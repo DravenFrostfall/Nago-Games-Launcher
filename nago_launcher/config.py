@@ -25,9 +25,6 @@ DEFAULTS = MappingProxyType({
     "per_game_shader_cache": False,
     "comet_username": "",
     "nwjs_path": "",
-    # Retired: the per-game choice replaced it. Read once by db.init_db to
-    # move games that used Proton's copy over, then left at "nago".
-    "optiscaler_manager": "nago",
     "optiscaler_channel": "stable",
     "theme": "dark",
     "accent_color": "#4f46e5",

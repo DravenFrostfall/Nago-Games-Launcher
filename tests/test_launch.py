@@ -168,10 +168,10 @@ class LaunchTests(unittest.TestCase):
         self.local.return_value = ""
         self.assertEqual(self.plan().umu_checks, ["GE-Proton"])
 
-    def test_system_wine_never_uses_proton_optiscaler(self):
+    def test_optiscaler_needs_nagos_copy(self):
         (Path(self.home) / "wine").touch(mode=0o755)
         with patch.object(build, "_scale_dpi", return_value=96), \
-                patch("nago_launcher.optiscaler.optiscaler_installed_dir", return_value=None) as installed, \
+                patch.object(build, "optiscaler_installed_dir", return_value=None) as installed, \
                 patch.object(build, "_optiscaler_nago") as deploy:
             for setting in ("dxgi.dll+proton", "dxgi.dll"):
                 p = self.plan(is_tool=1, proton_path=runners.SYSTEM_WINE_SENTINEL,

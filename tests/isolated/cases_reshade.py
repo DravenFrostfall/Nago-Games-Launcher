@@ -15,7 +15,7 @@ from nago_launcher import (
 )
 from nago_launcher import tooltips as tips
 from nago_launcher.game_dialog import GameDialog
-from nago_launcher.game_editor import edit, reshade as row
+from nago_launcher.game_editor import graphics, reshade as row
 from nago_launcher.game_editor.graphics import _DX_RULES
 from nago_launcher.launch_options import parse_env_vars
 from nago_launcher.prefix import parse_dll_overrides
@@ -572,7 +572,7 @@ class EditRowTests(DialogCase):
         other = self.root / "other"
         other.mkdir()
         (other / "game.exe").touch()
-        self.replace(row, "optiscaler_route", return_value=("nago", ""))
+        self.replace(graphics, "optiscaler_installed_dir", return_value="x")
         d = GameDialog(self.config, dict(self.row(), reshade="standard:auto"))
         self.addCleanup(d.close)
         self.assertIn("already has dxgi.dll", d.reshade.hint._full)
@@ -584,7 +584,7 @@ class EditRowTests(DialogCase):
         self.assertIn("already has dxgi.dll", d.reshade.hint._full)
         # OptiScaler loads ReShade from its own file name.
         d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("winmm.dll"))
-        d._opti_mode.button(d._OPTI_NAGO).click()
+        d._opti_mode.button(d._OPTI_ON).click()
         self.app.processEvents()
         self.assertEqual(d.reshade.hint._full, tips.RESHADE_VIA_OPTI)
         self.pick(d.reshade.edition, "addon")
@@ -613,8 +613,7 @@ class EditRowTests(DialogCase):
     def test_the_env_field_follows_reshade_and_optiscaler(self):
         d = GameDialog(self.config, self.row())
         self.addCleanup(d.close)
-        self.replace(edit, "optiscaler_route", return_value=("nago", ""))
-        self.replace(row, "optiscaler_route", return_value=("nago", ""))
+        self.replace(graphics, "optiscaler_installed_dir", return_value="x")
         field = d.env_vars_input
         for own in ("", "A=1 WINEDLLOVERRIDES=winmm=n,b B=2", "WINEDLLOVERRIDES='foo=b' C=\"x y\"",
                     "WINEDLLOVERRIDES=dxgi=n,b"):
@@ -628,7 +627,7 @@ class EditRowTests(DialogCase):
                 self.pick(d.reshade.load_as, "d3d9.dll")
                 self.assertEqual(shown(), before | {"d3d9", "d3dcompiler_47"})
                 d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("version.dll"))
-                d._opti_mode.button(d._OPTI_NAGO).click()       # it loads ReShade itself
+                d._opti_mode.button(d._OPTI_ON).click()       # it loads ReShade itself
                 self.assertEqual(shown(), before | {"version", "d3dcompiler_47"})
                 self.assertEqual(field.own_text(), own)
                 d._opti_mode.button(d._OPTI_OFF).click()
@@ -713,7 +712,7 @@ class EditRowTests(DialogCase):
         self.assertEqual(json.loads(self.edit(change)["steam_opts"])["env"], "A=1")
 
     def test_load_as_is_locked_on_auto_while_optiscaler_loads_it(self):
-        self.replace(row, "optiscaler_route", return_value=("nago", ""))
+        self.replace(graphics, "optiscaler_installed_dir", return_value="x")
         for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
             with self.subTest(kind=kind):
                 d = GameDialog(self.config, dict(
@@ -722,7 +721,7 @@ class EditRowTests(DialogCase):
                 self.addCleanup(d.close)
                 shown = lambda: (d.reshade.load_as.currentData(), d.reshade.load_as.isEnabled())
                 self.assertEqual(shown(), ("d3d11.dll", True))
-                d._opti_mode.button(d._OPTI_NAGO).click()
+                d._opti_mode.button(d._OPTI_ON).click()
                 self.app.processEvents()
                 self.assertEqual(shown(), ("auto", False))
                 self.assertEqual(d.reshade.value(), "standard:d3d11.dll")   # still saved
@@ -731,12 +730,12 @@ class EditRowTests(DialogCase):
                 self.assertEqual(shown(), ("d3d11.dll", True))
 
     def test_steam_says_when_optiscaler_loads_it(self):
-        self.replace(row, "optiscaler_route", return_value=("nago", ""))
+        self.replace(graphics, "optiscaler_installed_dir", return_value="x")
         d = GameDialog(self.config, dict(self.row(), game_type="steam", exe_path="123"))
         self.addCleanup(d.close)
         self.pick(d.reshade.edition, "standard")
         self.assertEqual(d.reshade.hint._full, "")
-        d._opti_mode.button(d._OPTI_NAGO).click()
+        d._opti_mode.button(d._OPTI_ON).click()
         self.app.processEvents()
         self.assertEqual(d.reshade.hint._full, tips.RESHADE_VIA_OPTI)
         d._opti_mode.button(d._OPTI_OFF).click()
@@ -751,10 +750,11 @@ class EditRowTests(DialogCase):
                                                  steam_opts=json.dumps(dict(reshade="standard:dxgi.dll"))))
                 self.addCleanup(d.close)
                 self.assertEqual(d.reshade.hint._full, "")
-                d._opti_mode.button(d._OPTI_PROTON).click()
+                env = d._st_env_input if kind == "steam" else d.env_vars_input
+                env.setText("PROTON_USE_OPTISCALER=1")
                 self.app.processEvents()
                 self.assertIn("Proton's OptiScaler uses dxgi.dll", d.reshade.hint._full)
-                d._opti_mode.button(d._OPTI_OFF).click()
+                env.setText("")
                 self.app.processEvents()
                 self.assertEqual(d.reshade.hint._full, "")
 

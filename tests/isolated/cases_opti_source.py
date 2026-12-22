@@ -1,8 +1,8 @@
-"""OptiScaler per game (Off / NAGO / Proton) and its stable / nightly channel."""
+"""OptiScaler per game (Off / On) and its stable / nightly channel."""
 from unittest.mock import patch
-from pathlib import Path
 
-from nago_launcher import config as profile, db, optiscaler
+from nago_launcher import config as profile, optiscaler
+from nago_launcher.game_dialog import GameDialog
 import cases_dialog
 from profile_case import ProfileCase
 
@@ -60,32 +60,6 @@ class ChannelTests(ProfileCase):
         self.assertEqual(sorted(p.name for p in home.iterdir()), ["new", "running"])
 
 
-class RouteTests(ProfileCase):
-    def test_each_game_picks_its_own_copy(self):
-        with patch.object(optiscaler, "optiscaler_installed_dir", return_value=None):
-            self.assertEqual(optiscaler.optiscaler_route("winmm.dll"),
-                             ("proton", "NAGO's OptiScaler isn't installed"))
-        with patch.object(optiscaler, "optiscaler_installed_dir", return_value="x"):
-            self.assertEqual(optiscaler.optiscaler_route("winmm.dll")[0], "nago")
-            self.assertEqual(optiscaler.optiscaler_route("dxgi.dll+proton"), ("proton", ""))
-
-    def test_global_proton_choice_moves_onto_each_game_once(self):
-        db.init_db()
-        con = self.connect()
-        con.executemany("INSERT INTO games(name,exe_path,game_type,optiscaler_dll) VALUES (?,?,?,?)",
-                        [("A", "/a.exe", "proton", "winmm.dll+optipatcher"),
-                         ("B", "/b.exe", "proton", ""),
-                         ("C", "/c.exe", "proton", "dxgi.dll+proton")])
-        con.commit()
-        profile.merge_save_config({"optiscaler_manager": "proton"})
-        db.init_db()
-        db.init_db()
-        rows = dict(con.execute("SELECT name, optiscaler_dll FROM games").fetchall())
-        self.assertEqual(rows, {"A": "winmm.dll+optipatcher+proton", "B": "",
-                                "C": "dxgi.dll+proton"})
-        self.assertEqual(profile.read_config("optiscaler_manager"), "nago")
-
-
 class EditDialogTests(cases_dialog.DialogCase):
     def show_display(self, d):
         d.resize(900, 760)
@@ -95,7 +69,7 @@ class EditDialogTests(cases_dialog.DialogCase):
 
     def test_selector_lines_up_with_the_fps_selector(self):
         # Overlay switch + Frame limiter (two segments) span OptiScaler's
-        # three-segment selector: outer edges and height match.
+        # selector: outer edges and height match.
         def check(d):
             # The real height: a shorter dialog shows a scrollbar, which takes
             # 14 px of the width this row needs. And the real font: Inter is
@@ -128,95 +102,47 @@ class EditDialogTests(cases_dialog.DialogCase):
                                  (y.mapTo(d, y.rect().topLeft()).x(), y.width(), y.height()))
         self.edit(check)
 
-    def test_proton_limits_the_pick_and_nago_gets_it_back(self):
-        def to_proton(d):
-            self.show_display(d)
-            self.assertEqual(d._opti_mode.current(), d._OPTI_OFF)
-            self.assertFalse(d._opti_dll_combo.isEnabled())
-            d._opti_mode.button(d._OPTI_NAGO).click()
-            combo = d._opti_dll_combo
-            combo.setCurrentIndex(combo.findData("asi:auto"))
-            d._opti_patcher_cb.setChecked(True)
-            d._opti_mode.button(d._OPTI_PROTON).click()
-            self.assertEqual(combo.currentData(), "dxgi.dll")
-            self.assertEqual(combo.proton_names, optiscaler.PROTON_OPTISCALER_NAMES)
-            self.assertFalse(d._opti_patcher_cb.isEnabled())
-            self.assertFalse(d._opti_ini_edit_btn.isEnabled())
-        row = self.edit(to_proton)
-        self.assertEqual(row["optiscaler_dll"], "dxgi.dll+proton")
-        with patch.object(optiscaler, "optiscaler_installed_dir", return_value="x"):
-            env = self.plan().env
-        self.assertEqual((env.get("PROTON_USE_OPTISCALER"), env.get("PROTON_OPTISCALER_NAME")),
-                         ("1", "dxgi.dll"))
-
-        def back_to_nago(d):
-            self.show_display(d)
-            self.assertEqual(d._opti_mode.current(), d._OPTI_PROTON)
-            combo = d._opti_dll_combo
-            combo.setCurrentIndex(combo.findData("asi:auto"))   # held while on Proton
-            d._opti_mode.button(d._OPTI_PROTON).click()
-            d._opti_mode.button(d._OPTI_NAGO).click()
-            self.assertIsNone(combo.proton_names)
-            self.assertTrue(d._opti_patcher_cb.isEnabled())
-            d._opti_patcher_cb.setChecked(True)
-        self.assertEqual(self.edit(back_to_nago)["optiscaler_dll"], "asi:auto+optipatcher")
-
-    def test_system_wine_disables_proton_without_erasing_it(self):
-        from nago_launcher.gog import SYSTEM_WINE_SENTINEL
-        self.con.execute("UPDATE games SET is_tool=1, optiscaler_dll='winmm.dll+proton'")
+    def test_a_game_on_protons_copy_moves_to_nagos(self):
+        self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
         self.con.commit()
+        # At Play already, before anyone opens Edit.
+        from nago_launcher import launch_build
+        with patch.object(launch_build, "optiscaler_installed_dir", return_value="x"), \
+                patch.object(launch_build, "optiscaler_deploy", return_value=None) as deploy:
+            env = self.plan().env
+        deploy.assert_called_once()
+        self.assertNotIn("PROTON_USE_OPTISCALER", env)
+        self.assertEqual(optiscaler.parse_opti_setting("winmm.dll+proton")["dll"], "winmm.dll")
 
         def check(d):
             self.show_display(d)
-            selector = d.proton_selector.combo
-            proton = d._opti_mode.button(d._OPTI_PROTON)
-            wine = selector.findData(SYSTEM_WINE_SENTINEL)
-            self.assertGreaterEqual(wine, 0)
-            original = selector.currentIndex()
-            selector.setCurrentIndex(wine)
-            self.assertFalse(proton.isEnabled())
-            self.assertFalse(d._opti_dll_combo.isEnabled())
-            self.assertIn("System Wine", d._opti_warn_lbl.text())
-            selector.setCurrentIndex(original)
-            self.assertTrue(proton.isEnabled())
-            self.assertTrue(d._opti_dll_combo.isEnabled())
-            selector.setCurrentIndex(wine)
+            self.assertEqual((d._opti_mode.current(), d._opti_dll_combo.currentData()),
+                             (d._OPTI_ON, "winmm.dll"))
+        self.assertEqual(self.edit(check)["optiscaler_dll"], "winmm.dll")
 
-        with patch("nago_launcher.combos.find_system_wine", return_value={"label": "System Wine"}):
-            self.assertEqual(self.edit(check)["optiscaler_dll"], "winmm.dll+proton")
-
-    def test_warning_only_when_the_proton_build_cant_load_it(self):
+    def test_not_installed_and_protons_own_are_pointed_out(self):
+        from nago_launcher import launch_build
         from nago_launcher.game_editor import graphics
-        for support, warned in ((True, False), (None, False), (False, True)):
-            with self.subTest(support=support):
-                def check(d):
-                    self.show_display(d)
-                    with patch.object(graphics, "proton_supports_optiscaler", return_value=support):
-                        d._opti_mode.button(d._OPTI_PROTON).click()
-                        self.app.processEvents()
-                        self.assertEqual(d._opti_warn_lbl.isVisible(), warned)
-                        if warned:
-                            self.assertIn("pick NAGO", d._opti_warn_lbl.text())
-                        d._opti_mode.button(d._OPTI_OFF).click()
-                self.edit(check)
-
-    def test_warning_for_a_picked_build_without_support(self):
-        # No mock on the check: a Valve-like build picked in the Proton tab,
-        # whose selector gives the `proton` script's path, not the folder.
-        import tempfile
-        build = Path(tempfile.mkdtemp()) / "Proton 9.0 (Beta)"
-        build.mkdir()
-        (build / "proton").write_text("def main():\n    pass\n")
 
         def check(d):
             self.show_display(d)
-            with patch.object(d.proton_selector, "selected_path",
-                              return_value=str(build / "proton")):
-                d._opti_mode.button(d._OPTI_PROTON).click()
+            d._opti_mode.button(d._OPTI_ON).click()
+            self.assertEqual(d._opti_warn_lbl.text(), "Install OptiScaler in Settings → Tools first.")
+            self.assertFalse(d._opti_loads())
+            with patch.object(graphics, "optiscaler_installed_dir", return_value="x"):
+                d._refresh_opti_dll_states()
+                self.assertTrue(d._opti_loads())
+                self.assertFalse(d._opti_warn_lbl.isVisible())
+                d.env_vars_input.setText("PROTON_USE_OPTISCALER=1")
                 self.app.processEvents()
-                self.assertTrue(d._opti_warn_lbl.isVisible())
-                d._opti_mode.button(d._OPTI_OFF).click()
+                self.assertFalse(d._opti_loads())
+                self.assertIn("Remove PROTON_USE_OPTISCALER", d._opti_warn_lbl.text())
         self.edit(check)
+        with patch.object(launch_build, "optiscaler_deploy") as deploy:
+            self.plan()                             # not installed
+            with patch.object(launch_build, "optiscaler_installed_dir", return_value="x"):
+                self.plan()                         # Proton's own is on
+        deploy.assert_not_called()
 
     def test_configure_upscale_stages_model_and_crop_until_game_save(self):
         from nago_launcher.game_editor.upscale import UpscaleDialog
@@ -268,7 +194,7 @@ class EditDialogTests(cases_dialog.DialogCase):
         theme._apply_stylesheet(self.app, profile.load_config())
         self.addCleanup(self.app.setPalette, palette)
         self.addCleanup(theme.restyle_app, self.app, "")
-        self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
+        self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll'")
         self.con.commit()
 
         def check(d):
@@ -307,7 +233,8 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._upscale_cb.setChecked(True)
             self.assertEqual(positions(), original)
             self.assertTrue(configure.isEnabled())
-            support.return_value = False
+            blocker.return_value = {"blocker": "The game folder already has its own winmm.dll "
+                                               "(Ultimate-ASI-Loader)"}
             d._refresh_opti_dll_states()
             self.assertEqual(positions(), original)
             warning = d._opti_warn_lbl
@@ -334,15 +261,16 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._on_fsr_scan_done(d._fsr_scan_token, [])
             self.assertEqual(positions(), original)
         from nago_launcher.game_editor import graphics
-        with patch.object(graphics, "proton_supports_optiscaler", return_value=True) as support:
+        with patch.object(graphics, "optiscaler_installed_dir", return_value="x"), \
+                patch.object(GameDialog, "_opti_plan_from_ui", return_value=None) as blocker:
             self.edit(check)
 
     def test_off_saves_nothing(self):
-        self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll+proton'")
+        self.con.execute("UPDATE games SET optiscaler_dll='winmm.dll'")
         self.con.commit()
 
         def off(d):
-            self.assertEqual(d._opti_mode.current(), d._OPTI_PROTON)
+            self.assertEqual(d._opti_mode.current(), d._OPTI_ON)
             d._opti_mode.button(d._OPTI_OFF).click()
         self.assertEqual(self.edit(off)["optiscaler_dll"], "")
 

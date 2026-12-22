@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 22 Dec 2026 by Claude Code on `develop`._
+_Last updated 23 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -128,7 +128,8 @@ fields, searches, dropdowns and choice bars. The app stylesheet accounts
 for padding and borders. Keep multiline editors and navigation independent.
 See cases_dialog.py for the rendered height check.
 
-**Steam OptiScaler** — Legacy opti_dll stays Proton. For opti_nago, re-copy
+**Steam OptiScaler** — load_options turns the old opti_dll (Proton's copy) into
+opti_nago. A line already pasted in Steam keeps Proton's until replaced. Re-copy
 the full generated line to Steam. WINEDLLOVERRIDES previews the loader and
 --nago-dll marks only NAGO's addition so the wrapper can adjust ASI Auto or
 skip deployment. History keeps steam_opts and steam_opti_id for the same
@@ -165,7 +166,7 @@ point there from the tooltip. See cases_reshade.py.
 Next to other mods: names compare case-insensitively (_own_file), and messages
 name the file as it is on disk plus its ProductName. Auto moves from a taken
 dxgi.dll to d3d11/d3d12.dll, but never next to another ReShade or a user's own
-OptiScaler. Proton's OptiScaler keeps its name (proton_opti). _free_folder stops
+OptiScaler. A typed-in Proton OptiScaler keeps its name (proton_opti). _free_folder stops
 two entries sharing a folder from cleaning up each other's links. ReShade failing
 halfway takes out only its part (_take_back). [NAGO] AddonPath in ReShade.ini is
 what NAGO set, so a folder the user picked is left alone.
@@ -324,8 +325,7 @@ whole environment keys. Keep store directory listings local to each probe.
 Option C is shared by all NAGOChoiceBar selectors, including Settings theme.
 Only the selected choice shows an accent check and tint. Reserve its width
 to prevent layout shifts. Navigation tabs keep their own icons.
-System Wine skips Proton's OptiScaler, including the fallback when NAGO's
-copy is missing. Keep the saved choice for switching back. Tools expose
+Without NAGO's OptiScaler downloaded, a game starts without it. Tools expose
 System Wine but hide Display. DXVK_CONFIG caps now respect d3d9 and dxgi
 overrides independently. The owner deferred backup and installer review items.
 Display uses cards in place of the shared panel. Restore the panel and margins
@@ -452,9 +452,9 @@ or replacing working implementations.
   becomes uncapped MangoHud.
 - **rt-upscaler.** Hide the game's HUD, show the upscaler's and keep both
   caps. Force X11/XWayland for capture, including SDL and both Proton flags.
-- **OptiScaler.** Off/NAGO/Proton uses `+proton` in optiscaler_dll alongside
-  `+optipatcher`. The old global setting migrated once. Check the build's
-  proton script for PROTON_OPTISCALER_ENV, accepting a folder or script.
+- **OptiScaler.** Off/On, NAGO's copy only. The owner had Proton's removed on
+  23 Dec: don't bring it back. An old `+proton` in optiscaler_dll is ignored on
+  purpose. A typed PROTON_USE_OPTISCALER=1 still works and keeps NAGO's out.
   Stable uses versions/ and Nightly uses nightly/ under tools/optiscaler/.
   Fall back with a warning if only the other channel exists. Keep OptiPatcher
   in `<game>\OptiScaler\plugins` with [Plugins] Path set there.

@@ -7,9 +7,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import steam_options, tooltips as tips
 from ..combos import NAGOComboBox
-from ..optiscaler import (
-    optiscaler_blocker, optiscaler_route, proton_optiscaler_pick, proton_supports_optiscaler,
-)
+from ..optiscaler import optiscaler_blocker
 from ..reshade import (
     EDITIONS, LOAD_NAMES, auto_name, get_reshade_version, make_setting, parse_setting, reshade_plan,
     unsupported_last,
@@ -146,17 +144,16 @@ class ReShadeField(QWidget):
         if not get_reshade_version():
             return "Install ReShade in Settings → Tools first."
         editor = self._editor
-        opti = editor._opti_setting_from_ui() if editor._opti_on() else ""
-        route = optiscaler_route(opti)[0] if opti else ""
-        proton_opti = proton_optiscaler_pick(opti) if route == "proton" else ""
+        through_opti = editor._opti_loads()
+        proton_opti = editor._protons_opti_name()
         if self._steam:
             # Its exe is only known once Steam starts it. The names are known now.
             name = parse_setting(setting)[1]
             if name == "auto":
                 name = auto_name(editor.game)
-            if name and name == proton_opti:
-                return f"ReShade won't load: Proton's OptiScaler uses {name}. Set OptiScaler to NAGO."
-            self._via = route == "nago"
+            if name == proton_opti:
+                return f"ReShade won't load: Proton's OptiScaler uses {name}."
+            self._via = through_opti
             self._adds("" if self._via else name)
             return ""
         exe = editor._current_exe_from_ui() or (editor.game.get("exe_path") or "").strip()
@@ -164,9 +161,7 @@ class ReShadeField(QWidget):
             return ""
         game = dict(editor.game, exe_path=exe)
         # OptiScaler loads ReShade only when it gets in itself.
-        with_opti = route == "nago" and not optiscaler_blocker(game, opti)
-        if proton_opti and proton_supports_optiscaler(editor._opti_proton_build()) is False:
-            proton_opti = ""        # that Proton ignores the setting
+        with_opti = through_opti and not optiscaler_blocker(game, editor._opti_setting_from_ui())
         plan = reshade_plan(game, setting, with_optiscaler=with_opti, proton_opti=proton_opti)
         if plan["own"]:
             self._own = True

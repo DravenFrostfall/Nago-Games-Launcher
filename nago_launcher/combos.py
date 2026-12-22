@@ -1096,18 +1096,12 @@ class _OptiPanesPopup(_ProtonPanesPopup):
     # ASI loader family gets a green check when it's installed, and is
     # greyed out, names and all, when it isn't. A saved ASI pick still
     # shows as the current one.
-    # With the game set to Proton's OptiScaler (combo.proton_names set),
-    # only the names in Proton's package are pickable, and no ASI loader.
     def _group(self):
-        names = getattr(self._combo, "proton_names", None)
-        self._asi_ok = names is None and asi_loader_file() is not None
+        self._asi_ok = asi_loader_file() is not None
         super()._group()
         if not self._asi_ok:
             for it in self._fams.get("asi", []):
                 it["enabled"] = False
-        if names is not None:
-            for it in self._fams.get("dll", []):
-                it["enabled"] = it["enabled"] and it["data"] in names
 
     def _build_left(self):
         super()._build_left()
@@ -1118,15 +1112,13 @@ class _OptiPanesPopup(_ProtonPanesPopup):
             row.setCursor(Qt.CursorShape.PointingHandCursor if self._asi_ok
                           else Qt.CursorShape.ArrowCursor)
             row.setToolTip(tips.OPTI_AS_ASI if self._asi_ok else
-                           "Proton's OptiScaler can't load through an ASI loader."
-                           if getattr(self._combo, "proton_names", None) is not None else
                            "Ultimate ASI Loader isn't installed — Settings → Tools → "
                            "Ultimate ASI Loader.")
 
 
 class OptiPanesCombo(NAGOComboBox):
     """NAGOComboBox whose popup is the two-pane DLL / ASI picker."""
-    proton_names = None     # tuple: only these names pickable (Proton's copy)
+
     def showPopup(self):
         old = self._live_popup()
         if old is not None:

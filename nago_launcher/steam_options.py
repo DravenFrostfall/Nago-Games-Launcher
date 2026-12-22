@@ -18,7 +18,7 @@ DEFAULTS = {
     "mangohud": 0, "fps_limit": 0,
     "gamescope": 0, "gs_w": "", "gs_h": "", "gs_r": "", "gs_probed": "",
     "hdr": 0,
-    "fsr4_ver": "", "opti_dll": "", "opti_nago": "", "reshade": "",
+    "fsr4_ver": "", "opti_nago": "", "reshade": "",
     "env": "", "args": "",
 }
 
@@ -37,6 +37,11 @@ def load_options(raw: str) -> tuple[dict, bool]:
     # The esync switch is gone (see db._migrate_esync): kept as an Env entry.
     if options.pop("no_esync", 0) and "PROTON_NO_ESYNC=" not in str(options["env"]):
         options["env"] = f"{options['env'] or ''} PROTON_NO_ESYNC=1".strip()
+    # Proton's own OptiScaler used to be a choice. NAGO's takes over its name.
+    # The line already pasted in Steam keeps using Proton's until it's replaced.
+    old = options.pop("opti_dll", "")
+    if old and not options["opti_nago"]:
+        options["opti_nago"] = "dxgi.dll" if old == "auto" else str(old)
     # Old pinned FSR versions now correspond to the Auto switch.
     if options["fsr4_ver"]:
         options["fsr4_ver"] = "1"
@@ -47,10 +52,10 @@ def _tokens(text):
     return re.findall(r"""(?:[^\s"']+|"[^"]*"|'[^']*')+""", text)
 
 
-def proton_enabled(text):
-    values = [t.partition("=")[2].strip("'\"") for t in _tokens(text)
-              if t.startswith("PROTON_USE_OPTISCALER=")]
-    return bool(values and values[-1].strip().lower() not in ("", "0", "false", "no", "off"))
+def typed_env(text) -> dict:
+    """Variables in a Steam or NAGO Environment variables field."""
+    return {name: value.strip("'\"") for name, eq, value in
+            (t.partition("=") for t in _tokens(text)) if eq}
 
 
 def loader_name(setting):
@@ -266,14 +271,6 @@ def build_line(options: dict, fps_cycle, *, game_id=None, appid=None, dlls=()) -
     # Wineland's name for the same request (see the launch path).
     if _ver and not re.search(r"(?:^|\s)PROTON_UPSCALER_UPGRADE=", _extra):
         env.append("PROTON_UPSCALER_UPGRADE=1")
-    _dll = opts["opti_dll"]
-    if _dll:
-        env.append("PROTON_USE_OPTISCALER=1")
-        # "auto" is a UI sentinel, never a value: omitting the name is the
-        # point, so protonfixes falls back to its own dxgi.dll default.
-        if _dll != "auto":
-            env.append(f"PROTON_OPTISCALER_NAME={_dll}")
-
     # Typed MANGOHUD_CONFIG with the MangoHud box unticked: still emitted
     # through _mh_cfg, so read_cfg is present and the user's config file
     # survives. Cleared above when the MangoHud block already consumed it.

@@ -20,7 +20,6 @@ from ..theme import FIELD_HEIGHT, _t
 from ..widgets_base import NAGOCheckBox, fit_whole_lines
 from ..prefix import game_bin_folders
 from ..tools import _per_game_shader_cache_on
-from ..optiscaler import optiscaler_route
 from ..proton import _COMBO_SEP
 from ..cards import StarRating
 from ..combos import _AdaptiveStack, NAGOComboBox
@@ -478,7 +477,8 @@ class EditGameLayout:
             from .reshade import ReShadeField
             self.reshade = ReShadeField(self)
             v.addWidget(self._v2_card([self.reshade], pad, 10))
-            self.reshade.follow(self._opti_mode.changed, self._opti_dll_combo.currentIndexChanged)
+            self.reshade.follow(self._opti_mode.changed, self._opti_dll_combo.currentIndexChanged,
+                                (self._st_env_input if is_steam else self.env_vars_input).textChanged)
             if not is_steam:
                 self.reshade.follow(
                     self._active_exe_input().textChanged, self.gog_exe_input.textChanged,
@@ -732,8 +732,7 @@ class EditGameLayout:
     def _launch_dlls(self) -> tuple:
         """What Play adds to WINEDLLOVERRIDES: (OptiScaler's names, ReShade's)."""
         opti = []
-        if self._opti_on() and optiscaler_route(self._opti_setting_from_ui())[0] == "nago" \
-                and not (self._opti_plan_from_ui() or {}).get("blocker"):
+        if self._opti_loads() and not (self._opti_plan_from_ui() or {}).get("blocker"):
             opti = [n.lower() for n in [self._opti_override_name()] if n]
         shade = getattr(self, "reshade", None)
         return opti, list(shade.overrides) if shade is not None else []
@@ -824,10 +823,8 @@ class EditGameLayout:
                              if getattr(self, "_install_dir_input", None) is not None else "")
                     return game_bin_folders(_root or _ed, _ed)
                 def _opti():
-                    if not self._opti_on():
+                    if not self._opti_loads():
                         return ""
-                    if optiscaler_route(self._opti_setting_from_ui())[0] == "proton":
-                        return ""       # Proton's own OptiScaler, not NAGO's files
                     _pl = self._opti_plan_from_ui() or {}
                     return (self._opti_override_name(), bool(_pl.get("blocker")))
                 _dh = dll_hint(self.env_vars_input, _exe_dir, _opti, self._launch_dlls)
@@ -998,11 +995,7 @@ class EditGameLayout:
                     parts.append("FSR4")
                 if getattr(self, "_opti_mode", None) is not None and self._opti_on() \
                         and kind in ("proton", "gog"):
-                    if self._opti_system_wine() and optiscaler_route(
-                            self._opti_setting_from_ui(), system_wine=True)[0] == "off":
-                        parts.append("OptiScaler unavailable")
-                    else:
-                        parts.append("OptiScaler (Proton)" if self._opti_proton() else "OptiScaler")
+                    parts.append("OptiScaler" if self._opti_loads() else "OptiScaler unavailable")
                 if on("_upscale_cb"):
                     parts.append("rt-upscaler")
             nav["display"].setStatus(" · ".join(parts) if parts else "Defaults")

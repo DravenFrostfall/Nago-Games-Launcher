@@ -191,16 +191,16 @@ Logs → Terminal. Run it again if you move the folder. To undo it, delete
 ## Steam OptiScaler
 
 For a compatible Windows game running through Steam Proton, open **Edit → Display**.
-Avoid using DLL mods in games with anti-cheat. Choose **NAGO** for the copy from
-Settings → Tools, with optional OptiPatcher, ASI loading and per-game INI settings.
-Choose **Proton** for the version provided by a supporting Steam compatibility tool.
+Avoid using DLL mods in games with anti-cheat. Turn OptiScaler **On** to use the
+copy from Settings → Tools, with optional OptiPatcher, ASI loading and per-game
+INI settings.
 
 Copy the generated line, save the game in NAGO, then paste the line into the
 game's **Steam → Properties → General → Launch Options**. Replace the line
-when changing modes or other launch options. Remove it before moving or
-uninstalling NAGO or its Python environment. NAGO mode references both paths.
+when changing launch options. Remove it before moving or
+uninstalling NAGO or its Python environment. The line references both paths.
 
-In NAGO mode, the generated line includes the loader in `WINEDLLOVERRIDES`.
+The generated line includes the loader in `WINEDLLOVERRIDES`.
 For example, choosing DXGI adds `dxgi=n,b`. If your Environment variables
 already specify `dinput8,dsound,d3dcompiler_47=n,b`, the result is
 `WINEDLLOVERRIDES="dxgi,dinput8,dsound,d3dcompiler_47=n,b"`. Explicit user
@@ -241,8 +241,7 @@ Press **Home** in the game to open ReShade's menu. NAGO links the files into the
 game folder at Play and removes the links after you quit. If another mod already
 uses that file name, NAGO leaves it alone. Auto tries the game's other DirectX
 name, and if ReShade can't go in, Edit Game says which file is in the way. With
-NAGO's OptiScaler on, OptiScaler loads ReShade. Proton's OptiScaler can't do
-that and usually takes the same name, so set OptiScaler to NAGO for both.
+OptiScaler on, OptiScaler loads ReShade.
 ReShade works with DirectX 9 to 12 and OpenGL, not with Vulkan games.
 
 Presets and screenshots stay in a folder per game: right-click the game →

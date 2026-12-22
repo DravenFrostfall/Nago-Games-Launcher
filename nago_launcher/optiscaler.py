@@ -111,24 +111,25 @@ def parse_opti_setting(value: str) -> dict:
     'winmm.dll'                    — OptiScaler under that name
     'asi:auto' / 'asi:dinput8.dll' — OptiScaler.asi + an ASI loader
     either one + '+optipatcher'    — with OptiPatcher
-    either one + '+proton'         — Proton's copy, not NAGO's.
+    An older '+proton' (Proton's own copy, removed 23 Dec 2026 by the owner's
+    choice) is ignored: such a game uses NAGO's copy under the same name.
     Flags are read in any order. Kept in this one column, not new ones, so
     the database (and the playtime archive's copy of it) needs no change."""
     base, *flags = (value or "").strip().split("+")
-    patcher, proton = "optipatcher" in flags, "proton" in flags
+    patcher = "optipatcher" in flags
     if base.startswith("asi:"):
         return {"method": "asi", "dll": "", "loader": base[4:] or "auto",
-                "patcher": patcher, "proton": proton}
+                "patcher": patcher}
     return {"method": "dll" if base else "", "dll": base, "loader": "",
-            "patcher": patcher, "proton": proton}
+            "patcher": patcher}
 
 
 def make_opti_setting(method: str, dll: str = "", loader: str = "auto",
-                      patcher: bool = False, proton: bool = False) -> str:
+                      patcher: bool = False) -> str:
     v = f"asi:{loader or 'auto'}" if method == "asi" else (dll or "")
     if not v:
         return ""
-    return v + ("+optipatcher" if patcher else "") + ("+proton" if proton else "")
+    return v + ("+optipatcher" if patcher else "")
 
 
 # ── Installed version ─────────────────────────────────────────────────────────
@@ -202,18 +203,9 @@ def get_optipatcher_version() -> str:
     return (read_config("optiscaler_optipatcher") or "") if optipatcher_file() else ""
 
 
-# ── Whose OptiScaler a game uses: NAGO's or Proton's ──────────────────────────
-# Per game (Edit → Display, the '+proton' flag). NAGO's (default): its copy
-# beside the game's exe, game only. Proton's: PROTON_USE_OPTISCALER — the
-# Proton build (GE-Proton 11+, Proton-CachyOS) fetches and installs its own
-# copy prefix-wide, so store launchers load it too, and only these names exist
-# in its package. NAGO also falls back to Proton's when a game is set to NAGO's
-# but NAGO's copy isn't installed — nothing is downloaded behind your back.
-PROTON_OPTISCALER_NAMES = ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll")
-# What NAGO sets to switch Proton's copy on. The launch and the support check
-# below both use this, so a build counts as supporting it exactly when it
-# reads what NAGO sends — a rename upstream shows as "not supported" instead
-# of OptiScaler silently not loading.
+# ── Proton's own OptiScaler ───────────────────────────────────────────────────
+# NAGO has no control for it. Someone can still switch it on by typing this
+# variable: NAGO's copy stays out then, and ReShade avoids its file name.
 PROTON_OPTISCALER_ENV = "PROTON_USE_OPTISCALER"
 
 
@@ -223,30 +215,11 @@ def proton_supports_optiscaler(proton: str) -> "bool | None":
     return script_reads(proton, PROTON_OPTISCALER_ENV)
 
 
-def optiscaler_route(setting: str = "", *, system_wine: bool = False) -> "tuple[str, str]":
-    """Return the effective source and an explanation for any fallback or skip."""
-    proton = parse_opti_setting(setting)["proton"]
-    if not proton and optiscaler_installed_dir() is not None:
-        return "nago", ""
-    if system_wine:
-        if proton:
-            return "off", "System Wine can't load Proton's OptiScaler. Choose NAGO to use it with Wine."
-        return "off", "Install NAGO's OptiScaler in Settings → Tools to use it with System Wine."
-    return "proton", "" if proton else "NAGO's OptiScaler isn't installed"
-
-
 def proton_optiscaler_name(env: dict) -> str:
     """The file name Proton's own OptiScaler takes with this env, '' when off."""
     if (env.get(PROTON_OPTISCALER_ENV) or "").strip().lower() in ("", "0", "false", "no", "off"):
         return ""
     return (env.get("PROTON_OPTISCALER_NAME") or "dxgi.dll").strip().lower()
-
-
-def proton_optiscaler_pick(setting: str) -> str:
-    """The name NAGO asks Proton for. Its package knows only a few."""
-    opt = parse_opti_setting(setting)
-    return (opt["dll"] if opt["method"] == "dll" and opt["dll"] in PROTON_OPTISCALER_NAMES
-            else "dxgi.dll")
 
 
 def _game_data_dir(gid) -> Path:

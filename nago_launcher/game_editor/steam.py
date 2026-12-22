@@ -265,12 +265,8 @@ class SteamControls:
                 if _c.itemData(_i) == d.get(_k):
                     _c.setCurrentIndex(_i)
                     break
-        # Older Steam entries only supported Proton. Auto omits the DLL variable.
-        self._st_saved_opti = d.get("opti_nago") if isinstance(d.get("opti_nago"), str) else ""
-        self._st_auto = d.get("opti_dll") == "auto"
+        self._st_saved_opti = d["opti_nago"] if isinstance(d["opti_nago"], str) else ""
         self._st_saved_reshade = d["reshade"] if isinstance(d["reshade"], str) else ""
-        if not self._st_saved_opti and d.get("opti_dll"):
-            self._st_saved_opti = ("dxgi.dll" if self._st_auto else str(d["opti_dll"])) + "+proton"
 
         for _i in range(self._st_fps_combo.count()):
             if self._st_fps_combo.itemData(_i) == d.get("fps_limit"):
@@ -330,7 +326,6 @@ class SteamControls:
     def _steam_opts_state(self) -> dict:
         """Current control states, for serialisation into the steam_opts column."""
         setting = self._opti_setting_from_ui() if self.game.get("game_type") == "steam" else ""
-        proton = setting.endswith("+proton")
         return {
             "no_fsync":  int(self._st_no_fsync.isChecked()),
             "ntsync":    self._st_ntsync_combo.currentData() or "",
@@ -347,8 +342,7 @@ class SteamControls:
             "gs_probed": self._st_gs_probed,
             "hdr":       int(self._st_hdr.isChecked()),
             "fsr4_ver":  self._st_fsr4_combo.currentData() or "",
-            "opti_dll":  ("auto" if self._st_auto else setting.split("+")[0]) if proton else "",
-            "opti_nago": setting if not proton else "",
+            "opti_nago": setting,
             # The row is built after these controls. Until then: as saved.
             "reshade":   (self.reshade.value() if getattr(self, "reshade", None)
                           else self._st_saved_reshade),

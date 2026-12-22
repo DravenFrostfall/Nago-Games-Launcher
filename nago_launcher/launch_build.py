@@ -32,10 +32,8 @@ from .launch_env import apply_env_layers, report_env, switch_env, windows_env
 from .install_detect import _win_path_for_wine
 from .logs import _NAGOLog
 from .optiscaler import (
-    optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_route,
-    proton_optiscaler_name, proton_optiscaler_pick,
-    parse_opti_setting, PROTON_OPTISCALER_ENV, PROTON_OPTISCALER_NAMES,
-    proton_supports_optiscaler,
+    optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_installed_dir,
+    proton_optiscaler_name, PROTON_OPTISCALER_ENV, proton_supports_optiscaler,
 )
 from .common import OPTISCALER_HOME, RESHADE_HOME
 from .reshade import reshade_deploy
@@ -391,18 +389,17 @@ def _shader_cache(plan: LaunchPlan) -> None:
 # ── 5. OptiScaler ─────────────────────────────────────────────────────────────
 def apply_optiscaler(plan: LaunchPlan) -> None:
     """Game-only OptiScaler: linked into the exe's folder for this run and
-    taken out once the prefix is idle (optiscaler.py). Or Proton's own
-    (prefix-wide) when that route is chosen."""
+    taken out once the prefix is idle (optiscaler.py)."""
     game, env = plan.game, plan.env
     dll = (game.get("optiscaler_dll") or "").strip()
     gen = None
     windows = plan.gtype in ("proton", "gog") and plan.runner.kind != "nwjs"
     if dll and windows:
-        route, why = optiscaler_route(dll, system_wine=plan.runner.kind == "wine")
-        if route == "off":
-            _NAGOLog.launch(f"[warn] optiscaler    skipped. {why}")
-        elif route == "proton":
-            _optiscaler_proton(plan, dll, why)
+        if optiscaler_installed_dir() is None:
+            _NAGOLog.launch("[warn] optiscaler    skipped: not installed (Settings → Tools)")
+        elif _protons_optiscaler(env):
+            _NAGOLog.launch(f"[warn] optiscaler    skipped: {PROTON_OPTISCALER_ENV} is set, so "
+                            "Proton loads its own")
         elif env.get("WINEPREFIX"):
             gen = _optiscaler_nago(plan, dll)
     if windows and not game.get("is_tool") and env.get("WINEPREFIX"):
@@ -412,32 +409,11 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
     report_env(plan)
 
 
-def _optiscaler_proton(plan: LaunchPlan, dll: str, why: str) -> None:
-    env = plan.env
-    po = parse_opti_setting(dll)
-    name = proton_optiscaler_pick(dll)
-    env.setdefault(PROTON_OPTISCALER_ENV, "1")
-    env.setdefault("PROTON_OPTISCALER_NAME", name)
-    _NAGOLog.launch(
-        ("[warn] optiscaler    " + why + " — using Proton's instead "
-         "(Settings → Tools to install NAGO's). " if why else
-         "optiscaler     Proton's copy (Edit → Display). ")
-        + f"{PROTON_OPTISCALER_ENV}=1 as {env['PROTON_OPTISCALER_NAME']}; "
-        "needs GE-Proton 11+ or Proton-CachyOS, and loads prefix-wide "
-        "(launchers too).")
-    build = env.get("PROTONPATH", "")
-    if proton_supports_optiscaler(build) is False:
-        _NAGOLog.launch(f"[warn] optiscaler    {Path(build).name} doesn't read "
-                        f"{PROTON_OPTISCALER_ENV} — OptiScaler won't load. Use GE-Proton 11+ "
-                        "or Proton-CachyOS, or set the game to NAGO's copy (Edit → Display).")
-    skipped = [n for n, on in (
-        ("loading through an ASI loader", po["method"] == "asi"),
-        (f"{po['dll']} (not in Proton's package)",
-         po["method"] == "dll" and po["dll"] not in PROTON_OPTISCALER_NAMES),
-        ("OptiPatcher", po["patcher"])) if on]
-    if skipped:
-        _NAGOLog.launch("[warn] optiscaler    Proton's OptiScaler can't do: "
-                        + ", ".join(skipped) + " — skipped.")
+def _protons_optiscaler(env: dict) -> str:
+    """The name Proton's own OptiScaler takes, when the user's variables turn
+    it on and this Proton build knows them. '' otherwise."""
+    return ("" if proton_supports_optiscaler(env.get("PROTONPATH", "")) is False
+            else proton_optiscaler_name(env))
 
 
 def _add_overrides(env: dict, names: list) -> None:
@@ -466,10 +442,8 @@ def _reshade(plan: LaunchPlan, opti_gen) -> None:
     """ReShade, linked in for this run (reshade.py). With NAGO's OptiScaler on
     it joins that run's files (opti_gen) and its cleanup."""
     env, game = plan.env, plan.game
-    taken = "" if proton_supports_optiscaler(env.get("PROTONPATH", "")) is False else \
-        proton_optiscaler_name(env)
     res = reshade_deploy(game, game.get("reshade") or "", env["WINEPREFIX"], opti_gen,
-                         proton_opti=taken)
+                         proton_opti=_protons_optiscaler(env))
     if res is None:
         return
     _add_overrides(env, res["overrides"])

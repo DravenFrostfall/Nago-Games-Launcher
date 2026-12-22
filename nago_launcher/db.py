@@ -10,7 +10,6 @@ from .common import (
     _pil_image, _requests, ART_PATH, DB_PATH, HISTORY_ICONS, HISTORY_ICONS_OLD,
     OPTISCALER_GAMES, OPTISCALER_GAMES_OLD, PREFIXES_PATH, TOOLS_HOME, XDG_DATA,
 )
-from .config import merge_save_config, read_config
 from .logs import _NAGOLog
 
 
@@ -448,22 +447,13 @@ def init_db():
                     "SELECT * FROM playtime_archive WHERE 0")
         con.execute("INSERT INTO legacy_playtime_archive SELECT * FROM playtime_archive")
         con.execute("DELETE FROM playtime_archive")
-    # NAGO or Proton's OptiScaler used to be one choice for every game
-    # (Settings → Tools); now each game has its own ('+proton' in
-    # optiscaler_dll). Games that ran Proton's keep it. Guarded per row, so a
-    # crash before the config write below just redoes nothing on retry.
-    _opti_to_proton = read_config("optiscaler_manager") == "proton"
-    if _opti_to_proton:
-        for _t in ("games", "playtime_archive"):
-            con.execute(f"UPDATE {_t} SET optiscaler_dll = optiscaler_dll || '+proton' "
-                        "WHERE optiscaler_dll != '' AND optiscaler_dll NOT LIKE '%+proton%'")
     from .prefix_install import recover_prefix_moves
     con.execute("""CREATE TABLE IF NOT EXISTS prefix_moves (
         game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
         source TEXT NOT NULL, target TEXT NOT NULL,
         device TEXT NOT NULL, inode TEXT NOT NULL
     )""")
-    if old_schema and (con.total_changes or _opti_to_proton or
+    if old_schema and (con.total_changes or
                        con.execute("PRAGMA schema_version").fetchone()[0] != old_schema):
         from .recovery import snapshot
         try:
@@ -477,8 +467,6 @@ def init_db():
     # (the module isn't tracking the transaction; we opened it with BEGIN).
     con.execute("COMMIT")
     con.close()
-    if _opti_to_proton:
-        merge_save_config({"optiscaler_manager": "nago"})
     _finish_pending_wipes()
 
     # Clean up orphaned temp covers (slug_0.png) left by crashes during Add/Edit Game.

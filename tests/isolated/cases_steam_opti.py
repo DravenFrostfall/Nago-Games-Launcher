@@ -18,15 +18,13 @@ class SteamOptiTests(DialogCase):
                          (json.dumps({"opti_dll": "auto"}),))
         self.con.commit()
 
-    def test_existing_proton_to_managed_and_back(self):
+    def test_existing_proton_becomes_managed_then_off(self):
         def enable(d):
             d._v2_go("display")
             self.app.processEvents()
-            self.assertEqual(d._opti_mode.current(), d._OPTI_PROTON)
-            line = d._st_output.toPlainText()
-            self.assertIn("PROTON_USE_OPTISCALER=1", line)
-            self.assertNotIn("PROTON_OPTISCALER_NAME", line)
-            d._opti_mode.button(d._OPTI_NAGO).click()
+            # Proton's copy was the choice: NAGO's takes over its name.
+            self.assertEqual((d._opti_mode.current(), d._opti_dll_combo.currentData()),
+                             (d._OPTI_ON, "dxgi.dll"))
             self.assertTrue(d._opti_patcher_cb.isEnabled())
             self.assertTrue(d._opti_ini_edit_btn.isEnabled())
             combo = d._opti_dll_combo
@@ -44,12 +42,17 @@ class SteamOptiTests(DialogCase):
         def disable(d):
             self.assertTrue(d._opti_patcher_cb.isChecked())
             self.assertEqual(d._opti_dll_combo.currentData(), "asi:auto")
-            d._opti_mode.button(d._OPTI_PROTON).click()
+            d._opti_mode.button(d._OPTI_OFF).click()
             self.assertFalse(d._opti_patcher_cb.isEnabled())
             self.assertNotIn("steam_opti.py", d._st_output.toPlainText())
-            d._opti_mode.button(d._OPTI_OFF).click()
-            self.assertNotIn("OPTISCALER", d._st_output.toPlainText())
         self.assertFalse(json.loads(self.edit(disable)["steam_opts"])["opti_nago"])
+
+    def test_old_proton_choice_keeps_its_name(self):
+        for saved, want in ((dict(opti_dll="winmm.dll"), "winmm.dll"), (dict(opti_dll="auto"), "dxgi.dll"),
+                            (dict(opti_dll="winmm.dll", opti_nago="dxgi.dll"), "dxgi.dll"), ({}, "")):
+            options = steam_options.load_options(json.dumps(saved))[0]
+            self.assertEqual(options["opti_nago"], want)
+            self.assertNotIn("opti_dll", options)
 
     def fixture(self):
         self.home = self.root / "nago-launcher"
@@ -184,7 +187,7 @@ sys.exit(17)
         for token in ("gamescope", "mangohud", "steam_opti.py", "dxgi,", "WINEDLLOVERRIDES="):
             self.assertEqual(rebuilt.count(token), 1, rebuilt)
         self.assertEqual(steam_options.with_loader("dxgi=;foo=b", "dxgi"), ("dxgi=;foo=b", ""))
-        proton = dict(opts, opti_nago="", opti_dll="auto")
+        proton = dict(opts, opti_nago="")
         pasted = steam_options.build_line(proton, lambda: [])
         env, args = steam_options.split_paste(pasted, "", in_env=True)
         self.assertEqual(steam_options.build_line(dict(proton, env=env, args=args), lambda: []).count("gamescope"), 1)

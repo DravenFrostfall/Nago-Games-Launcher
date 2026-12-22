@@ -107,13 +107,11 @@ def _prepare(gid, appid, command):
         return None
     options = json.loads(rows[0][0] or "{}")
     setting = options.get("opti_nago")
-    if setting and (options.get("opti_dll") or opti.parse_opti_setting(setting)["proton"]):
-        setting = ""
     shade = options.get("reshade")
     if not setting and not shade:
-        _log(appid, "NAGO mode disabled")
+        _log(appid, "OptiScaler and ReShade are off")
         return None
-    if setting and os.getenv("PROTON_USE_OPTISCALER", "").strip().lower() not in ("", "0", "false", "no", "off"):
+    if setting and opti.proton_optiscaler_name(os.environ):
         _log(appid, "Skipped: Proton OptiScaler enabled")
         setting = ""
         if not shade:

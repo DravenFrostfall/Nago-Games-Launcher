@@ -594,16 +594,8 @@ FSR4 = ("Use the latest FSR 4 version your Proton build provides in games that s
         "3.1 or newer.\n\n"
         "Requires GE-Proton or Proton-CachyOS. To request a specific version, add a "
         "variable such as `PROTON_FSR4_UPGRADE=4.0.0`.")
-OPTISCALER = ("Use OptiScaler to replace the game’s built-in upscaler. Press Insert while "
-              "playing to open its menu.\n\n"
-              "NAGO: NAGO's copy goes beside the game while it runs, with this game's own "
-              "settings. Supports ASI loading and OptiPatcher. Stable or nightly is picked "
-              "in Settings → Tools.\n\n"
-              "Proton: Proton's own copy, installed in the prefix, so launchers load it too. "
-              "Needs GE-Proton 11 or newer or Proton-CachyOS, and only offers `dxgi`, "
-              "`d3d12`, `dbghelp` and `winmm`.\n\n"
-              "If NAGO's copy isn't downloaded, Proton's is used.\n\n"
-              "Enable FSR4 Upgrade to use FSR 4 through OptiScaler.")
+OPTISCALER = ("Replaces the game's built-in upscaler. Press Insert in-game to open its menu.\n\n"
+              "Turn on FSR4 Upgrade to use FSR 4 through it.")
 OPTI_METHOD = ("Choose how the game loads OptiScaler.\n\n"
                "In DLL mode, NAGO gives OptiScaler the DLL name you choose. In ASI mode, a "
                "separate loader opens `OptiScaler.asi`.\n\n"
@@ -725,11 +717,9 @@ ST_JP = ("Runs the game with a Japanese locale, for Japanese games that show gar
          "`HOST_LC_ALL`: it starts Wine with `LC_ALL=C`, which ignores a plain "
          "`LANG`.\n\n"
          "Your system needs the ja_JP.UTF-8 locale installed.")
-ST_OPTI = ("For compatible Windows games running through Steam Proton. Avoid games "
-           "with anti-cheat. Save and copy the generated line to Steam Launch Options.\n\n"
-           "NAGO uses a launch wrapper to add the files temporarily, with support for "
-           "ASI loaders, OptiPatcher and this game's INI. Keep NAGO installed at this path.\n\n"
-           "Proton uses the copy supplied by a compatible build. Select the build in Steam.")
+ST_OPTI = ("Replaces the game's built-in upscaler. Press Insert in-game to open its menu. "
+           "Avoid games with anti-cheat.\n\n"
+           "Paste the generated line into the game's Launch Options in Steam.")
 # The ban risk shows under the row when Add-on is picked, so it isn't repeated here.
 RESHADE = ("Visual effects for the game. Press Home in-game to open the menu.\n\n"
            "Add-on also runs mods like RenoDX.")
@@ -840,7 +830,7 @@ NWJS_RUNTIME = ("Select the `nw` executable from the Linux version of NW.js at n
                 "capitalization, switch it back to Proton.")
 NWJS_PICK = "Select the file called “nw” (no extension) inside the extracted NW.js folder."
 NWJS_UNSET = "Not set: RPG Maker games run through Proton."
-OPTI_CHANNEL = ("Which OptiScaler NAGO downloads for games set to NAGO.\n\n"
+OPTI_CHANNEL = ("Which OptiScaler NAGO downloads.\n\n"
                 "Stable: the latest release.\n\n"
                 "Nightly: the newest daily build. It gets fixes first and can break things.\n\n"
                 "Each channel keeps its own copy. Click Install to download a missing "
@@ -855,7 +845,7 @@ RESHADE_TOOL = ("Turn it on per game in Edit → Game.\n\n"
                 "Every game shares them. To add your own effects, right-click the button → "
                 "Open effects folder.")
 PATCHER_TOOL = ("Turn it on per game in Edit → Display.\n\n"
-                "Needs the game's OptiScaler set to NAGO (Edit → Display).")
+                "Needs OptiScaler on for that game.")
 WT_FETCH = "Fetch NAGO's own Winetricks (a system one was found)"
 
 

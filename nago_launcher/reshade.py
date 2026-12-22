@@ -428,7 +428,7 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
         plan["blocker"] = ("the game folder already has "
                            + opti.named_file(own[plan["dll"].casefold()]))
     elif plan["dll"] == proton_opti and not plan["via"]:
-        plan["blocker"] = f"Proton's OptiScaler uses {proton_opti}. Set OptiScaler to NAGO"
+        plan["blocker"] = f"Proton's OptiScaler uses {proton_opti}"
     return plan
 
 
