@@ -42,7 +42,7 @@ def build_launch_fields(dialog):
     # Environment variables — KEY=VALUE pairs, space-separated
     dialog.env_vars_input = EnvField(dialog.game.get("env_vars", "") if dialog.game else "")
     dialog.env_vars_input.setObjectName("dlgInputMono")
-    dialog.env_vars_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps MANGOHUD=1")
+    dialog.env_vars_input.setPlaceholderText("e.g. PROTON_USE_OPTISCALER=1 DXVK_HUD=fps MANGOHUD=1")
     dialog.env_vars_input.setToolTip(tips.ENV_VARS)
     dialog.env_vars_input.setParent(dialog._park)
 

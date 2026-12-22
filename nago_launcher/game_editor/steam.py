@@ -157,7 +157,7 @@ class SteamControls:
         # ── The generated line ────────────────────────────────────────────────
         self._st_env_input = EnvField()
         self._st_env_input.setObjectName("dlgInputMono")
-        self._st_env_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps")
+        self._st_env_input.setPlaceholderText("e.g. PROTON_USE_OPTISCALER=1 DXVK_HUD=fps")
         self._st_env_input.setToolTip(tips.ST_ENV)
         self._st_args_input = QLineEdit()
         self._st_args_input.setObjectName("dlgInputMono")

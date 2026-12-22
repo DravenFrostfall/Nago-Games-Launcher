@@ -67,9 +67,8 @@ class EditDialogTests(cases_dialog.DialogCase):
         d.show()
         self.app.processEvents()
 
-    def test_selector_lines_up_with_the_fps_selector(self):
-        # Overlay switch + Frame limiter (two segments) span OptiScaler's
-        # selector: outer edges and height match.
+    def test_switches_and_dropdowns_line_up(self):
+        # The switches share a left edge, the dropdowns a column.
         def check(d):
             # The real height: a shorter dialog shows a scrollbar, which takes
             # 14 px of the width this row needs. And the real font: Inter is
@@ -84,11 +83,10 @@ class EditDialogTests(cases_dialog.DialogCase):
             d._v2_go("display")
             d.show()
             self.app.processEvents()
-            fps, sw, opti = d._fps_limiter, d._overlay_cb, d._opti_mode
+            fps, sw, opti = d._fps_limiter, d._overlay_cb, d._opti_cb
             x = lambda w: w.mapTo(d, w.rect().topLeft()).x()
             self.assertEqual(x(sw), x(opti))
-            self.assertEqual(fps.height(), opti.height())
-            self.assertEqual(x(fps) + fps.width(), x(opti) + opti.width())
+            self.assertGreaterEqual(opti.width(), opti.sizeHint().width())
             # The switch comes first, then the bar.
             self.assertLess(x(sw) + sw.width(), x(fps))
             # Switch and bar share a vertical middle.
@@ -116,8 +114,8 @@ class EditDialogTests(cases_dialog.DialogCase):
 
         def check(d):
             self.show_display(d)
-            self.assertEqual((d._opti_mode.current(), d._opti_dll_combo.currentData()),
-                             (d._OPTI_ON, "winmm.dll"))
+            self.assertEqual((d._opti_cb.isChecked(), d._opti_dll_combo.currentData()),
+                             (True, "winmm.dll"))
         self.assertEqual(self.edit(check)["optiscaler_dll"], "winmm.dll")
 
     def test_not_installed_and_protons_own_are_pointed_out(self):
@@ -126,7 +124,7 @@ class EditDialogTests(cases_dialog.DialogCase):
 
         def check(d):
             self.show_display(d)
-            d._opti_mode.button(d._OPTI_ON).click()
+            d._opti_cb.setChecked(True)
             self.assertEqual(d._opti_warn_lbl.text(), "Install OptiScaler in Settings → Tools first.")
             self.assertFalse(d._opti_loads())
             with patch.object(graphics, "optiscaler_installed_dir", return_value="x"):
@@ -213,7 +211,7 @@ class EditDialogTests(cases_dialog.DialogCase):
             self.assertIsInstance(pane, QScrollArea)
             configure = d._upscale_config_btn
             controls = [d._hdr_cb, d._gamescope_cb, d._fsr4_cb, d._overlay_cb,
-                        d._fps_limiter, d._fps_limit_combo, d._opti_mode,
+                        d._fps_limiter, d._fps_limit_combo, d._opti_cb,
                         d._opti_dll_combo, d._opti_patcher_cb, d._opti_ini_edit_btn,
                         d._opti_ini_reset_btn, d._upscale_cb, configure, footer]
 
@@ -270,8 +268,8 @@ class EditDialogTests(cases_dialog.DialogCase):
         self.con.commit()
 
         def off(d):
-            self.assertEqual(d._opti_mode.current(), d._OPTI_ON)
-            d._opti_mode.button(d._OPTI_OFF).click()
+            self.assertTrue(d._opti_cb.isChecked())
+            d._opti_cb.setChecked(False)
         self.assertEqual(self.edit(off)["optiscaler_dll"], "")
 
 

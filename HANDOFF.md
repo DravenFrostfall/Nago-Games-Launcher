@@ -452,9 +452,10 @@ or replacing working implementations.
   becomes uncapped MangoHud.
 - **rt-upscaler.** Hide the game's HUD, show the upscaler's and keep both
   caps. Force X11/XWayland for capture, including SDL and both Proton flags.
-- **OptiScaler.** Off/On, NAGO's copy only. The owner had Proton's removed on
+- **OptiScaler.** A plain switch (owner), NAGO's copy only. The owner had Proton's removed on
   23 Dec: don't bring it back. An old `+proton` in optiscaler_dll is ignored on
   purpose. A typed PROTON_USE_OPTISCALER=1 still works and keeps NAGO's out.
+  Both Environment variables placeholders show it as the example (owner).
   Stable uses versions/ and Nightly uses nightly/ under tools/optiscaler/.
   Fall back with a warning if only the other channel exists. Keep OptiPatcher
   in `<game>\OptiScaler\plugins` with [Plugins] Path set there.

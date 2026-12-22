@@ -584,7 +584,7 @@ class EditRowTests(DialogCase):
         self.assertIn("already has dxgi.dll", d.reshade.hint._full)
         # OptiScaler loads ReShade from its own file name.
         d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("winmm.dll"))
-        d._opti_mode.button(d._OPTI_ON).click()
+        d._opti_cb.setChecked(True)
         self.app.processEvents()
         self.assertEqual(d.reshade.hint._full, tips.RESHADE_VIA_OPTI)
         self.pick(d.reshade.edition, "addon")
@@ -627,10 +627,10 @@ class EditRowTests(DialogCase):
                 self.pick(d.reshade.load_as, "d3d9.dll")
                 self.assertEqual(shown(), before | {"d3d9", "d3dcompiler_47"})
                 d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("version.dll"))
-                d._opti_mode.button(d._OPTI_ON).click()       # it loads ReShade itself
+                d._opti_cb.setChecked(True)       # it loads ReShade itself
                 self.assertEqual(shown(), before | {"version", "d3dcompiler_47"})
                 self.assertEqual(field.own_text(), own)
-                d._opti_mode.button(d._OPTI_OFF).click()
+                d._opti_cb.setChecked(False)
                 self.assertEqual(shown(), before | {"d3d9", "d3dcompiler_47"})  # their pick is back
                 self.pick(d.reshade.load_as, "auto")
                 self.pick(d.reshade.edition, "")
@@ -721,11 +721,11 @@ class EditRowTests(DialogCase):
                 self.addCleanup(d.close)
                 shown = lambda: (d.reshade.load_as.currentData(), d.reshade.load_as.isEnabled())
                 self.assertEqual(shown(), ("d3d11.dll", True))
-                d._opti_mode.button(d._OPTI_ON).click()
+                d._opti_cb.setChecked(True)
                 self.app.processEvents()
                 self.assertEqual(shown(), ("auto", False))
                 self.assertEqual(d.reshade.value(), "standard:d3d11.dll")   # still saved
-                d._opti_mode.button(d._OPTI_OFF).click()
+                d._opti_cb.setChecked(False)
                 self.app.processEvents()
                 self.assertEqual(shown(), ("d3d11.dll", True))
 
@@ -735,10 +735,10 @@ class EditRowTests(DialogCase):
         self.addCleanup(d.close)
         self.pick(d.reshade.edition, "standard")
         self.assertEqual(d.reshade.hint._full, "")
-        d._opti_mode.button(d._OPTI_ON).click()
+        d._opti_cb.setChecked(True)
         self.app.processEvents()
         self.assertEqual(d.reshade.hint._full, tips.RESHADE_VIA_OPTI)
-        d._opti_mode.button(d._OPTI_OFF).click()
+        d._opti_cb.setChecked(False)
         self.app.processEvents()
         self.assertEqual(d.reshade.hint._full, "")
 

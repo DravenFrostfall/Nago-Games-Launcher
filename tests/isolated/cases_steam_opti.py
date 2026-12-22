@@ -23,8 +23,8 @@ class SteamOptiTests(DialogCase):
             d._v2_go("display")
             self.app.processEvents()
             # Proton's copy was the choice: NAGO's takes over its name.
-            self.assertEqual((d._opti_mode.current(), d._opti_dll_combo.currentData()),
-                             (d._OPTI_ON, "dxgi.dll"))
+            self.assertEqual((d._opti_cb.isChecked(), d._opti_dll_combo.currentData()),
+                             (True, "dxgi.dll"))
             self.assertTrue(d._opti_patcher_cb.isEnabled())
             self.assertTrue(d._opti_ini_edit_btn.isEnabled())
             combo = d._opti_dll_combo
@@ -42,7 +42,7 @@ class SteamOptiTests(DialogCase):
         def disable(d):
             self.assertTrue(d._opti_patcher_cb.isChecked())
             self.assertEqual(d._opti_dll_combo.currentData(), "asi:auto")
-            d._opti_mode.button(d._OPTI_OFF).click()
+            d._opti_cb.setChecked(False)
             self.assertFalse(d._opti_patcher_cb.isEnabled())
             self.assertNotIn("steam_opti.py", d._st_output.toPlainText())
         self.assertFalse(json.loads(self.edit(disable)["steam_opts"])["opti_nago"])

@@ -322,8 +322,8 @@ class EditGameLayout:
         for _w in _watch_toggles:
             if _w is not None:
                 _w.toggled.connect(lambda _c=False: self._v2_refresh_status())
-        if getattr(self, "_opti_mode", None) is not None:
-            self._opti_mode.changed.connect(lambda _i=0: self._v2_refresh_status())
+        if getattr(self, "_opti_cb", None) is not None:
+            self._opti_cb.toggled.connect(lambda _on: self._v2_refresh_status())
         for _c in (self.proton_selector.combo, self._fps_limit_combo,
                    getattr(self, "_st_fsr4_combo", None),
                    getattr(self, "_st_ntsync_combo", None), getattr(self, "_st_fps_combo", None)):
@@ -477,7 +477,7 @@ class EditGameLayout:
             from .reshade import ReShadeField
             self.reshade = ReShadeField(self)
             v.addWidget(self._v2_card([self.reshade], pad, 10))
-            self.reshade.follow(self._opti_mode.changed, self._opti_dll_combo.currentIndexChanged,
+            self.reshade.follow(self._opti_cb.toggled, self._opti_dll_combo.currentIndexChanged,
                                 (self._st_env_input if is_steam else self.env_vars_input).textChanged)
             if not is_steam:
                 self.reshade.follow(
@@ -624,9 +624,7 @@ class EditGameLayout:
                 # is only the HUD (MangoHud, whichever limiter). MangoHud
                 # limiter with the overlay off still runs MangoHud hidden to
                 # enforce the cap. Switch first (owner's call), then the bar:
-                # together they span OptiScaler's selector below, so the outer
-                # edges and the dropdown column line up (the inner dividers
-                # don't). The switch is captioned "Overlay" (labelled "Show")
+                # together they fill the row up to the dropdown column. The switch is captioned "Overlay" (labelled "Show")
                 # like the bar and the dropdown have their own titles.
                 _fps_row = QWidget()
                 _fh = QHBoxLayout(_fps_row)
@@ -676,7 +674,8 @@ class EditGameLayout:
                 _oh.setContentsMargins(0, 0, 0, 0)
                 _oh.setSpacing(12)
                 _omid = Qt.AlignmentFlag.AlignVCenter
-                _oh.addWidget(self._v2_field("OptiScaler", self._opti_mode), 1, _omid)
+                self._opti_cb.setSwitch("Replaces the game's upscaler")
+                _oh.addWidget(self._opti_cb, 1, _omid)
                 self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
                 _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
                 # The divider and warning share a two-line slot. Switching
@@ -786,7 +785,7 @@ class EditGameLayout:
                            self._launch_dlls)
             self.reshade.refreshed.connect(_dh._rescan)
             self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
-            self._opti_mode.changed.connect(lambda _i: _dh._sync())
+            self._opti_cb.toggled.connect(lambda _on: _dh._sync())
             v.insertWidget(_st_env_at, self._v2_field("Environment variables",
                                                       self._st_env_input, _dh))
             # OptiScaler on or off changes what ReShade adds to the line too.
@@ -837,7 +836,7 @@ class EditGameLayout:
                     self._gog_dll_rescan = _dh._rescan
                 if getattr(self, "_install_dir_input", None) is not None:
                     self._install_dir_input.textChanged.connect(_dh._rescan)
-                self._opti_mode.changed.connect(lambda _i=0: _dh._sync())
+                self._opti_cb.toggled.connect(lambda _on: _dh._sync())
                 self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
                 # A different exe is a different game folder: re-check what
                 # OptiScaler would find there (blocker, the game's own ASI
@@ -993,7 +992,7 @@ class EditGameLayout:
                     parts.append("MangoHud")
                 if on("_fsr4_cb") and kind in ("proton", "gog"):
                     parts.append("FSR4")
-                if getattr(self, "_opti_mode", None) is not None and self._opti_on() \
+                if getattr(self, "_opti_cb", None) is not None and self._opti_on() \
                         and kind in ("proton", "gog"):
                     parts.append("OptiScaler" if self._opti_loads() else "OptiScaler unavailable")
                 if on("_upscale_cb"):

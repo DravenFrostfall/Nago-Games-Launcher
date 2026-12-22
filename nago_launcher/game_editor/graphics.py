@@ -147,12 +147,9 @@ class GameGraphics:
     def _on_overlay_toggled(self, on):
         self._display_prefs.overlay = on
 
-    # _opti_mode's segments.
-    _OPTI_OFF, _OPTI_ON = 0, 1
-
     def _opti_on(self) -> bool:
-        m = getattr(self, "_opti_mode", None)
-        return m is not None and m.isEnabled() and m.current() != self._OPTI_OFF
+        cb = getattr(self, "_opti_cb", None)
+        return cb is not None and cb.isEnabled() and cb.isChecked()
 
     def _protons_opti_name(self) -> str:
         """The name Proton's own OptiScaler takes, when the user typed its
@@ -230,9 +227,9 @@ class GameGraphics:
         if steam:
             _saved_opti = self._st_saved_opti
         _opti_opt = parse_opti_setting(_saved_opti)
-        self._opti_mode = NAGOChoiceBar(
-            ("Off", "On"), self._OPTI_ON if _saved_opti else self._OPTI_OFF)
-        self._opti_mode.setToolTip(tips.ST_OPTI if steam else tips.OPTISCALER)
+        self._opti_cb = NAGOCheckBox("OptiScaler")
+        self._opti_cb.setChecked(bool(_saved_opti))
+        self._opti_cb.setToolTip(tips.ST_OPTI if steam else tips.OPTISCALER)
 
         # How OptiScaler gets loaded: one dropdown with the same two-pane
         # popup as Proton's — DLL names on one side, ASI loader names on the
@@ -287,7 +284,7 @@ class GameGraphics:
         self._opti_warn_lbl.setWordWrap(True)
         self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
         self._opti_warn_lbl.setVisible(False)
-        for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_mode,
+        for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
                    self._opti_dll_combo,
                    self._opti_patcher_cb, self._opti_ini_edit_btn,
                    self._opti_ini_reset_btn, self._opti_warn_lbl):
@@ -296,7 +293,7 @@ class GameGraphics:
         # Upscaler line: scanned once on open, off the UI thread.
         if self.game and self.game.get("id"):
             QTimer.singleShot(0, self._run_fsr_scan)
-        self._opti_mode.changed.connect(lambda _i=0: self._refresh_opti_dll_states())
+        self._opti_cb.toggled.connect(lambda _on: self._refresh_opti_dll_states())
         (self._st_env_input if steam else self.env_vars_input).textChanged.connect(
             lambda _t: self._refresh_opti_dll_states())
         self.proton_selector.combo.currentIndexChanged.connect(
@@ -307,7 +304,7 @@ class GameGraphics:
             lambda _c: self._refresh_opti_dll_states())
 
         if steam:
-            self._opti_mode.changed.connect(self._rebuild_steam_opts)
+            self._opti_cb.toggled.connect(self._rebuild_steam_opts)
             self._opti_dll_combo.currentIndexChanged.connect(self._rebuild_steam_opts)
             self._opti_patcher_cb.toggled.connect(self._rebuild_steam_opts)
             self._rebuild_steam_opts()
@@ -659,8 +656,8 @@ class GameGraphics:
 
     def _opti_setting_from_ui(self) -> str:
         """The optiscaler_dll value the controls stand for ('' when off)."""
-        m = getattr(self, "_opti_mode", None)
-        if m is None or m.current() == self._OPTI_OFF:
+        cb = getattr(self, "_opti_cb", None)
+        if cb is None or not cb.isChecked():
             return ""
         sel = self._opti_dll_combo.currentData() or "dxgi.dll"
         patcher = self._opti_patcher_cb.isChecked()
@@ -701,10 +698,10 @@ class GameGraphics:
         replaces a game's own file, so OptiScaler would be skipped)."""
         combo = getattr(self, "_opti_dll_combo", None)
         lbl = getattr(self, "_opti_warn_lbl", None)
-        mode = getattr(self, "_opti_mode", None)
-        if combo is None or lbl is None or mode is None:
+        cb = getattr(self, "_opti_cb", None)
+        if combo is None or lbl is None or cb is None:
             return
-        on = mode.current() != self._OPTI_OFF
+        on = cb.isChecked()
         asi = (combo.currentData() or "").startswith("asi:")
         steam = self.game.get("game_type") == "steam"
         combo.setEnabled(on)

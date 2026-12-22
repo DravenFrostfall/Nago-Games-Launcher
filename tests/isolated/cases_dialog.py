@@ -514,7 +514,7 @@ class DialogTests(DialogCase):
             self.assertEqual(pane.verticalScrollBar().maximum(), 0)
             card = dialog._opti_warn_lbl.parentWidget()
             self.assertTrue(card.isAncestorOf(dialog._opti_patcher_cb))
-            self.assertTrue(card.isAncestorOf(dialog._opti_mode))
+            self.assertTrue(card.isAncestorOf(dialog._opti_cb))
 
     def test_steam_options_are_saved_separately_from_handoff(self):
         self.con.execute("UPDATE games SET game_type='steam', exe_path='123'")
