@@ -202,6 +202,14 @@ class SessionMonitor:
     # Seconds between playtime checkpoints while a game runs.
     _PT_CHECKPOINT_S = 300
 
+    def _session_seconds(self, gid: int, start: float) -> float:
+        """Time in the game itself. Falls back to the time since Play when
+        NAGO can't see the game's programs (native games, Utilities)."""
+        now = time.monotonic()
+        session = self._windows.get(gid)
+        played = session.play_seconds(now) if session else None
+        return max(0.0, now - start) if played is None else played
+
     def _flush_playtime(self, gid: int, final: bool = False) -> int:
         """Write the running session's playtime to the DB; return its minutes.
 
@@ -227,7 +235,7 @@ class SessionMonitor:
         if start is None:
             self._session_credited.pop(gid, None)
             return 0
-        secs = max(0.0, time.monotonic() - start)
+        secs = self._session_seconds(gid, start)
         mins = int((secs + 30) // 60) if final else int(secs // 60)
         credited = self._session_credited.get(gid, 0)
         if final:
@@ -531,14 +539,19 @@ class SessionMonitor:
                 _NAGOLog.launch(f"Upscaler terminated  pid={up.pid}  game_id={gid}")
 
         def records():
-            had_session = gid in self._session_starts
+            start = self._session_starts.get(gid)
+            had_session = start is not None
+            if had_session:
+                in_game = self._session_seconds(gid, start)
+                since_play = time.monotonic() - start
             mins = self._flush_playtime(gid, final=True)
             _NAGOLog.launch("-" * 64)
             _NAGOLog.launch(f"EXIT  game_id={gid}")
             hint = self._EXIT_HINTS.get(exit_code, " (non-zero)") if exit_code else ""
             _NAGOLog.launch(f"Exit code      {exit_code if exit_code is not None else '(unknown)'}{hint}")
             if had_session:
-                _NAGOLog.launch(f"Session time   {mins} min")
+                _NAGOLog.launch(f"Session time   {mins} min  (game open {in_game:.0f} s, "
+                                f"{since_play:.0f} s since Play)")
             threading.Thread(target=self._log_resolved_proton, args=(gid,),
                              name="nago-exit-proton", daemon=True).start()
             threading.Thread(target=self._report_crash_hint, args=(gid,),

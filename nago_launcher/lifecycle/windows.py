@@ -88,6 +88,11 @@ class WindowsSession:
         self.clients = set()
         self.clients_seen = False
         self.store_installed = False
+        self.launcher_folders = set()
+        # Playtime: (seconds a game was open, last sample, open at that sample).
+        # Replaced whole by the watcher thread, so Qt never reads half an update.
+        self._clock = (0.0, 0.0, False)
+        self.programs_seen = False
         self.warm = self.warm_in(before)
 
     def _host_path(self, path):
@@ -136,6 +141,50 @@ class WindowsSession:
         return any(pid in self.existing and path not in services and not is_helper(path)
                    for pid, path in rows)
 
+    def _game_open(self, rows):
+        """Is anything but a store launcher up? Decides playtime only.
+
+        Counts every program not known to belong to a launcher, instead of
+        requiring a recognised game: an odd extra program costs a few minutes
+        too many, an unrecognised game would lose the whole session."""
+        self.launcher_folders.update(
+            os.path.dirname(path.replace("\\", "/")) + "/" for _, path in rows if launcher_kind(path))
+        services = None
+        for pid, path in rows:
+            if pid in self.existing:
+                continue
+            self.programs_seen = True
+            if pid in self.bootstrap:
+                continue
+            if self._host_path(path) in self.spellings:
+                return True
+            if is_helper(path) or self._launcher_part(path):
+                continue
+            if services is None:
+                services = _prefix_service_images(self.prefix)
+            if path not in services:
+                return True
+        return False
+
+    def _launcher_part(self, path):
+        path = path.replace("\\", "/")
+        # Ubisoft and GOG install games in "games" inside their own folder.
+        return any(path.startswith(folder) and not path.startswith(folder + "games/")
+                   for folder in self.launcher_folders)
+
+    def tick(self, now, game_open):
+        played, since, was_open = self._clock
+        self._clock = (played + max(0.0, now - since) if was_open else played, now, game_open)
+
+    def play_seconds(self, now):
+        """Seconds the game was open, without launcher, sign-in and restarts.
+        None: nothing to go by (a Utility, or no program was ever visible)."""
+        if self.tool or not self.programs_seen:
+            return None
+        played, since, was_open = self._clock
+        # Monitoring that broke can't see the game close. Count on from there.
+        return played + max(0.0, now - since) if was_open or self.failed else played
+
     def observe(self, now, rows, tree, scan, roles=None):
         exact, related, helpers = roles or self.classify(rows)
         self.warm = self.warm_in(rows)
@@ -178,6 +227,7 @@ class WindowsSession:
         self.targets = tuple((pid, birth(pid)) for pid in sorted(active))
         self.excluded = frozenset(self.existing | self.bootstrap | helpers |
                                   {p for p, _ in rows if p not in candidates})
+        self.tick(now, self._game_open(rows))
         return sample
 
     def alive(self):

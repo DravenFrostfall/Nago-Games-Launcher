@@ -22,6 +22,9 @@ dropdowns, dialogs and the main window's rounded corners.
   post-exit command, Force Terminate, upscaler.
 - Proton fixes: SDL controllers with a real gamepad on GE-Proton or CachyOS,
   and Legacy DirectX off in an old game on GE-Proton 11-14 or newer.
+- Playtime with a launcher game (RDR2): the Game Log's "Session time" line shows
+  how long the game was open and the time since Play. Leave the launcher open
+  for a few minutes after quitting. The first number must not grow.
 - Run `python3 add_to_menu.py` on Fedora KDE: NAGO opens from the menu with its
   icon, no terminal window, and the bouncing cursor stops.
 - Quit NAGO while a GOG game with comet runs (achievements arrive) and while

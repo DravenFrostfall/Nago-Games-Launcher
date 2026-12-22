@@ -17,7 +17,8 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   mixed-scale moves, tray restore and a long session on KDE Wayland.
 - **Launchers** — Stage 7 hardware measurements are in progress. RDR2
   restarted after Rockstar sign-in and tracking survived the gap. Collect three
-  Play-to-menu timings and preserve runner tracking. "Open when NAGO starts"
+  Play-to-menu timings and preserve runner tracking. Playtime now follows the
+  game itself (see Windows sessions), untested with a real launcher. "Open when NAGO starts"
   for launchers was built and removed on 22 Dec at the owner's request. Don't
   prelaunch store launchers, see [why](docs/launcher-startup.md#decision).
 - **Data safety** — All six prefix stages, cross-store import, durable playtime,
@@ -449,7 +450,13 @@ or replacing working implementations.
   Never start or retain a store client for reuse. Check comet's port before
   refreshing credentials. RDR2 can load Vulkan and disappear while Rockstar
   signs in. Never finish a session while the runner is live. A verified
-  game PID may delay cleanup after runner exit. No handoff timers. Retest
+  game PID may delay cleanup after runner exit. No handoff timers.
+  Playtime is separate from the session's end: WindowsSession._game_open runs
+  the clock while anything but a known launcher part is up. It is deliberately
+  broad, because an unrecognised game must never lose its session. HDR, backups
+  and the post-exit command still wait for the runner (owner's decision, 22 Dec:
+  HDR must not flip on every game restart). The sign-in's short first copy of
+  RDR2 counts: it looks the same as a game that restarts itself later. Retest
   through the main menu and quit. Check HDR, playtime and backup timing.
   Card Force Terminate verifies Wine process identities with pidfds.
   With no identified game process (launcher or helper left open, exe not

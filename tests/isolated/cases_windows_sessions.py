@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from nago_launcher import config, gog, launch, launch_build, prefix, processes, programs, runners
-from nago_launcher.lifecycle import monitor, termination, windows
+from nago_launcher.lifecycle import monitor, termination, timeline, windows
 from nago_launcher.library_page import LibraryPage
 from profile_case import DesktopCase
 
@@ -223,12 +223,13 @@ class WindowsSessionTests(SessionCase):
         self.observe(1, [CLIENT], 1)
         self.finish.assert_called_once_with(1, "post", True, 1)
 
-    def test_shutdown_counts_playtime_through_launcher_gap(self):
+    def test_shutdown_leaves_the_launcher_gap_out_of_playtime(self):
         self.host._session_starts[1] = 1
         self.observe(2, [GAME])
-        self.observe(10, [CLIENT])
+        self.observe(62, [CLIENT])
+        self.observe(500, [CLIENT, (41, GAME[1])])
         with (patch("nago_launcher.lifecycle.monitor.db_con") as connect,
-              patch("nago_launcher.lifecycle.monitor.time.monotonic", return_value=121)):
+              patch("nago_launcher.lifecycle.monitor.time.monotonic", return_value=560)):
             self.host.shutdown()
             update = connect.return_value.execute.call_args_list[0]
             self.assertEqual(update.args[1], (2, 2, 1))
@@ -239,6 +240,102 @@ class WindowsSessionTests(SessionCase):
         self.observe(10, [])
         self.observe(200, [])
         self.finish.assert_not_called()
+
+
+class PlaytimeTests(SessionCase):
+    """Playtime follows the game, never the launcher around it."""
+
+    def played(self, now):
+        return self.session.play_seconds(now)
+
+    def test_rdr2_trace_of_19_december(self):
+        self.observe(2, [GAME])
+        self.observe(21, [CLIENT])
+        self.observe(39, [CLIENT, (41, GAME[1])])
+        self.observe(147, [CLIENT])
+        self.observe(179, [], 0)
+        # 108 s in the game and the first copy's 19 s, not 179 s.
+        self.assertEqual(self.played(179), 127)
+        self.finish.assert_called_once()
+
+    def test_launcher_left_open_for_hours_adds_nothing(self):
+        self.observe(1, [CLIENT, GAME])
+        self.observe(61, [CLIENT, SERVICE])
+        self.assertEqual(self.played(7200), 60)
+        self.finish.assert_not_called()
+
+    def test_cancelled_sign_in_is_not_playtime(self):
+        self.observe(1, [CLIENT])
+        self.observe(600, [CLIENT])
+        self.assertEqual(self.played(600), 0)
+
+    def test_unknown_game_program_still_counts(self):
+        self.observe(1, [CLIENT, (70, r"z:\elsewhere\realgame.exe")])
+        self.observe(3601, [CLIENT])
+        self.assertEqual(self.played(4000), 3600)
+
+    def test_unknown_launcher_parts_do_not_count_but_games_inside_do(self):
+        folder = "c:\\program files (x86)\\ubisoft\\ubisoft game launcher\\"
+        client, part = (30, folder + "upc.exe"), (31, folder + "newhelper.exe")
+        self.observe(1, [client, part])
+        self.observe(100, [client, part, (70, folder + "games\\ac\\bin_plus\\ac_plus.exe")])
+        self.observe(160, [client, part])
+        # The client goes first. Its helper is still not the game.
+        self.observe(200, [part])
+        self.assertEqual(self.played(900), 60)
+
+    def test_bootstrap_window_left_open_does_not_count(self):
+        self.session.base = "gamelauncher.exe"
+        self.session.exe = "/games/rdr2/gamelauncher.exe"
+        self.session.spellings = {self.session.exe}
+        boot = (60, r"z:\games\rdr2\gamelauncher.exe")
+        self.observe(0, [boot, GAME], tree={40})
+        self.observe(60, [boot])
+        self.assertEqual(self.played(500), 60)
+
+    def test_falls_back_to_time_since_play(self):
+        self.assertIsNone(self.played(50))      # nothing visible yet
+        self.session.before = self.session.existing = {GAME[0]}
+        self.observe(1, [GAME])                 # only what ran before Play
+        self.assertIsNone(self.played(50))
+        self.session.tool = True
+        self.observe(2, [OTHER])
+        self.assertIsNone(self.played(50))      # a Utility
+        with patch.object(monitor.time, "monotonic", return_value=100):
+            self.assertEqual(self.host._session_seconds(1, 40), 60)
+
+    def test_failed_monitoring_never_loses_the_rest(self):
+        self.observe(1, [GAME])
+        self.observe(61, [CLIENT])
+        self.session.failed = True
+        self.assertEqual(self.played(161), 160)
+
+    def test_watcher_keeps_counting_after_the_runner_exits(self):
+        clock, rows = [0.0], [GAME]
+        self.proc.poll.return_value = 0
+        self.replace(timeline, "_wine_procs_by_prefix",
+                     side_effect=lambda pfx, **_: {next(iter(pfx)): list(rows)})
+        self.replace(timeline, "_dx_scan_maps", self.graphics)
+        self.replace(timeline.time, "monotonic", side_effect=lambda: clock[0])
+        self.replace(windows, "birth", side_effect=lambda pid: 1 if rows else None)
+        key = windows._norm_prefix_path(self.root)
+        plan = SimpleNamespace(pfx=self.root, game=self.game, prep={"wine_before": (key, [])})
+
+        class Stop:
+            def __init__(self): self.on = False
+            def is_set(self): return self.on
+            def set(self): self.on = True
+            def wait(self, seconds):
+                clock[0] += seconds
+                if clock[0] >= 300:
+                    rows.clear()
+
+        self.replace(windows.threading, "Event", Stop)
+        self.replace(timeline.threading, "Thread", lambda target, **_: _SyncThread(target))
+        self.host._observe_timeline(plan, self.proc, 0.0, 0.0)
+        session = self.host._windows[1]
+        self.assertFalse(session.failed)
+        self.assertAlmostEqual(session.play_seconds(9999), 300, delta=2.5)
 
 
 SERVICE = (80, r"c:\program files\rockstar games\launcher\rockstarservice.exe")
