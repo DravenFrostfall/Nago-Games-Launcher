@@ -314,42 +314,54 @@ def _game_exe(game: dict, target: Path) -> Path:
                  if p.name.lower().endswith("-shipping.exe")), exe)
 
 
-def auto_name(game: dict, imports=frozenset()) -> tuple:
-    """(file name ReShade should load as, why there is none). What the game was
-    seen drawing with comes first ("Game uses:" in Edit Game), then what its
-    exe asks Windows for, then dxgi, which fits every DirectX 10 to 12 game."""
-    seen = set()
-    if (game.get("dx_key") or "").split(":")[0] == _DX_RULES:
-        seen = {k for k in (game.get("dx_last") or game.get("dx_seen") or "").split(",") if k}
+_DX10_UP = {"dxgi.dll", "d3d10.dll", "d3d10_1.dll", "d3d11.dll", "d3d12.dll"}
+
+
+def _last_apis(game: dict) -> set:
+    """What the game drew with last time ("Game uses:" in Edit Game). The user
+    may have switched it since, so this only ever suggests, never blocks."""
+    if (game.get("dx_key") or "").split(":")[0] != _DX_RULES:
+        return set()
+    return {k for k in (game.get("dx_last") or game.get("dx_seen") or "").split(",") if k}
+
+
+def unsupported_last(game: dict) -> str:
+    """"Vulkan" when all the game used last time is something ReShade can't
+    draw in, else ''."""
+    seen = _last_apis(game)
+    if seen & {"dx12", "dx11", "dx10", "dx9", "gl", "glvk"}:
+        return ""
+    return ", ".join(n for k, n in _DX_APIS if k in seen)
+
+
+def auto_name(game: dict, imports=frozenset()) -> str:
+    """File name ReShade should load as. Under any DirectX name it covers
+    DirectX 9 to 12 (its dll_main), so the name only has to be one the game
+    loads. What the exe itself asks for is always loaded, whichever API is
+    picked in the game. Vulkan last time: still goes in, it may be DirectX now."""
+    seen = _last_apis(game)
     if seen & {"dx12", "dx11", "dx10"}:
-        return "dxgi.dll", ""
+        return "dxgi.dll"
     if "dx9" in seen:
-        return "d3d9.dll", ""
+        return "dxgi.dll" if imports & _DX10_UP and "d3d9.dll" not in imports else "d3d9.dll"
     if seen & {"gl", "glvk"}:
-        return "opengl32.dll", ""
-    if seen:
-        uses = ", ".join(n for k, n in _DX_APIS if k in seen)
-        return "", f"it doesn't work with {uses}"
+        return "opengl32.dll"
     # DirectX first: plenty of DirectX 11 games import d3d9 as well.
-    if imports & {"dxgi.dll", "d3d10.dll", "d3d10_1.dll", "d3d11.dll", "d3d12.dll"}:
-        return "dxgi.dll", ""
-    for name in ("d3d9.dll", "opengl32.dll"):
-        if name in imports:
-            return name, ""
-    return "dxgi.dll", ""
+    if imports & _DX10_UP:
+        return "dxgi.dll"
+    return next((name for name in ("d3d9.dll", "opengl32.dll") if name in imports), "dxgi.dll")
 
 
 def _other_name(game: dict, imports) -> str:
     """The name to fall back to when a DirectX 10 to 12 game's dxgi.dll is
     taken, '' when nothing says which one the game would load."""
-    seen = set()
-    if (game.get("dx_key") or "").split(":")[0] == _DX_RULES:
-        seen = {k for k in (game.get("dx_last") or game.get("dx_seen") or "").split(",") if k}
-    for key in ("dx12", "dx11", "dx10"):
-        if key in seen:
-            return f"d3d{key[2:]}.dll"
-    names = imports & {"d3d11.dll", "d3d12.dll"}
-    return names.pop() if len(names) == 1 else ""
+    seen = _last_apis(game)
+    last = next((f"d3d{key[2:]}.dll" for key in ("dx12", "dx11", "dx10") if key in seen), "")
+    # Those the exe asks for are always loaded, last time's only maybe.
+    sure = sorted(imports & {"d3d11.dll", "d3d12.dll"})
+    if not sure or last in sure:
+        return last
+    return sure[0] if last or len(sure) == 1 else ""
 
 
 def describe_reshade(p: Path) -> str:
@@ -395,9 +407,7 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
         # itself, from this fixed name.
         plan.update(dll="ReShade64.dll", via=True)
     elif name == "auto":
-        plan["dll"], plan["blocker"] = auto_name(game, imports)
-        if plan["blocker"]:
-            return plan
+        plan["dll"] = auto_name(game, imports)
         other = _other_name(game, imports) if plan["dll"] == "dxgi.dll" else ""
     else:
         plan["dll"] = name

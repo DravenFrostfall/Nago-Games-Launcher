@@ -217,14 +217,22 @@ class DeployTests(ReShadeCase):
                 (64, ("OPENGL32.dll",), {}, "opengl32.dll"),
                 (64, (), {}, "dxgi.dll"),
                 (64, ("d3d9.dll",), seen("dx12"), "dxgi.dll"),
-                (32, ("d3d11.dll",), seen("dx9"), "d3d9.dll"),
-                (64, (), seen("vk"), ""),
-                (32, (), seen("dx8"), "")):
+                (32, (), seen("dx9"), "d3d9.dll"),
+                (32, ("d3d9.dll", "d3d11.dll"), seen("dx9"), "d3d9.dll"),
+                # The exe always loads this one, also after a switch to DirectX 11.
+                (32, ("d3d11.dll",), seen("dx9"), "dxgi.dll"),
+                # Last time's API may have been changed since: never a reason to stay out.
+                (64, (), seen("vk"), "dxgi.dll"),
+                (32, ("d3d9.dll",), seen("dx8"), "d3d9.dll")):
             with self.subTest(bits=bits, imports=imports, info=info):
                 self.exe.write_bytes(program(bits, imports))
                 plan = reshade.reshade_plan(dict(self.game, **info), "standard:auto")
                 self.assertEqual((plan["dll"], plan["bits"]), (dll, bits))
-                self.assertEqual(bool(plan["blocker"]), not dll)
+                self.assertEqual(plan["blocker"], "")
+        for imports, last, other in (({"d3d11.dll"}, "dx12", "d3d11.dll"), (set(), "dx12", "d3d12.dll"),
+                                     ({"d3d11.dll", "d3d12.dll"}, "dx12", "d3d12.dll"),
+                                     ({"d3d11.dll", "d3d12.dll"}, "", ""), (set(), "", "")):
+            self.assertEqual(reshade._other_name(seen(last), imports), other)
         self.exe.write_bytes(b"not a program")
         self.assertEqual(reshade.reshade_plan(self.game, "standard:auto")["bits"], 64)
         self.exe.write_bytes(program(32))
@@ -578,7 +586,10 @@ class EditRowTests(DialogCase):
         d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("winmm.dll"))
         d._opti_mode.button(d._OPTI_NAGO).click()
         self.app.processEvents()
-        self.assertEqual(d.reshade.hint._full, "")
+        self.assertEqual(d.reshade.hint._full, tips.RESHADE_VIA_OPTI)
+        self.pick(d.reshade.edition, "addon")
+        self.assertEqual(d.reshade.hint._full, tips.RESHADE_VIA_OPTI + tips.RESHADE_ADDON_SHORT)
+        self.pick(d.reshade.edition, "standard")
         # Unless OptiScaler can't go in: then ReShade starts on its own.
         d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("dxgi.dll"))
         self.app.processEvents()
@@ -661,9 +672,9 @@ class EditRowTests(DialogCase):
                              'WINEDLLOVERRIDES="winmm,dxgi,d3dcompiler_47=n,b"')
         self.assertEqual(self.edit(reopened)["env_vars"], "WINEDLLOVERRIDES=winmm=n,b")
 
-    def test_no_override_without_a_file_name(self):
+    def test_the_last_api_is_a_note_not_a_block(self):
         for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
-            for api in ("vk", "dx8"):
+            for api, name in (("vk", "Vulkan"), ("dx8", "DirectX 8")):
                 with self.subTest(kind=kind, api=api):
                     d = GameDialog(self.config, dict(self.row(), game_type=kind, exe_path=exe,
                                                      dx_seen=api, dx_last=api, dx_key=_DX_RULES + ":x"))
@@ -671,11 +682,14 @@ class EditRowTests(DialogCase):
                     field = d._st_env_input if kind == "steam" else d.env_vars_input
                     self.pick(d.reshade.edition, "standard")
                     self.app.processEvents()
-                    self.assertEqual(field.text(), "")
-                    self.assertIn("it doesn't work with", d.reshade.hint._full)
-                    self.pick(d.reshade.load_as, "dxgi.dll")
-                    self.app.processEvents()
                     self.assertIn("dxgi,d3dcompiler_47=n,b", field.text())
+                    note = tips.RESHADE_LAST_API.format(name)
+                    self.assertEqual(d.reshade.hint._full, note)
+                    self.pick(d.reshade.edition, "addon")
+                    self.assertEqual(d.reshade.hint._full, note + tips.RESHADE_ADDON_SHORT)
+                    self.pick(d.reshade.edition, "")
+                    self.app.processEvents()
+                    self.assertEqual((d.reshade.hint._full, field.text()), ("", ""))
 
     def test_steam_field_and_line(self):
         self.con.execute("UPDATE games SET game_type='steam', exe_path='123'")
@@ -696,6 +710,19 @@ class EditRowTests(DialogCase):
             self.assertIn("--nago-dll=d3d9,d3dcompiler_47 ", line())
             self.assertNotIn("dxgi", line())
         self.assertEqual(json.loads(self.edit(change)["steam_opts"])["env"], "A=1")
+
+    def test_steam_says_when_optiscaler_loads_it(self):
+        self.replace(row, "optiscaler_route", return_value=("nago", ""))
+        d = GameDialog(self.config, dict(self.row(), game_type="steam", exe_path="123"))
+        self.addCleanup(d.close)
+        self.pick(d.reshade.edition, "standard")
+        self.assertEqual(d.reshade.hint._full, "")
+        d._opti_mode.button(d._OPTI_NAGO).click()
+        self.app.processEvents()
+        self.assertEqual(d.reshade.hint._full, tips.RESHADE_VIA_OPTI)
+        d._opti_mode.button(d._OPTI_OFF).click()
+        self.app.processEvents()
+        self.assertEqual(d.reshade.hint._full, "")
 
     def test_protons_optiscaler_is_pointed_out(self):
         for kind, exe in (("proton", str(self.exe)), ("steam", "123")):

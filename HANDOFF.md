@@ -157,7 +157,8 @@ choice in steam_opts ("reshade"). Other types use the games.reshade column.
 The Steam line previews ReShade's names like OptiScaler's: --nago-dll lists what
 NAGO added, and the wrapper swaps them for the ones the real exe needs.
 The warning sits under the row, in ReShade's own card (owner). Add-on shows its
-ban risk there too, never as a popup (owner). Keep all tooltips and
+ban risk there too, never as a popup (owner). It also says when OptiScaler
+loads ReShade, since WINEDLLOVERRIDES then has no name for it (owner). Keep all tooltips and
 status text to one plain, short sentence (owner). Open → ReShade Folder exists only after a first run, so don't
 point there from the tooltip. See cases_reshade.py.
 Next to other mods: names compare case-insensitively (_own_file), and messages
@@ -173,7 +174,8 @@ greyed out (owner). It may belong to a mod: never tell the user to delete it.
 Play merges ReShade's and OptiScaler's names into WINEDLLOVERRIDES. The
 Environment variables field shows and updates them live (EnvField, owner), but
 they are never stored: save and run own_text(), not text().
-No usable file name (Auto on Vulkan or DirectX 8) means no names at all.
+The API seen last time is always one launch behind, so it never blocks ReShade
+or its names (owner): Vulkan or DirectX 8 last time is only a note in the row.
 
 **Game tab** — Cards like Display's: files, links, ReShade, footer. The program
 and the install folder are editable dropdowns (path_fields.py). The line's

@@ -12,6 +12,7 @@ from ..optiscaler import (
 )
 from ..reshade import (
     EDITIONS, LOAD_NAMES, auto_name, get_reshade_version, make_setting, parse_setting, reshade_plan,
+    unsupported_last,
 )
 from ..theme import _t
 from ..widgets_base import _ElideLabel
@@ -20,7 +21,7 @@ from ..widgets_base import _ElideLabel
 class _HintLabel(_ElideLabel):
     """Normal text, with files, versions and settings picked out (owner)."""
     _MARK = re.compile(r"[\w.-]+\.dll|ReShade \d[\d.]*\d(?: with add-on support)?"
-                       r"|Settings → Tools|NAGO|anti-cheat can ban you")
+                       r"|Settings → Tools|NAGO|Vulkan|DirectX \d+|[Aa]nti-cheat can ban you")
 
     def __init__(self):
         super().__init__()
@@ -105,15 +106,22 @@ class ReShadeField(QWidget):
 
     def refresh(self, *_):
         """Say it here when a launch would leave ReShade out. With nothing
-        wrong, Add-on shows its ban risk (a line, never a popup: owner)."""
-        self._own = False
+        wrong, say when OptiScaler loads it (WINEDLLOVERRIDES then has no name
+        for it), and Add-on shows its ban risk (a line, never a popup: owner)."""
+        self._own = self._via = False
         # What a launch adds to WINEDLLOVERRIDES, for the Launch tab's line.
         self.overrides = []
         problem = self._problem()
         # Greyed out when the game has ReShade already: no name helps.
         self.load_as.setEnabled(bool(self.edition.currentData()) and not self._own)
-        if not problem and self.edition.currentData() == "addon":
-            problem = tips.RESHADE_ADDON_RISK
+        if not problem and self.edition.currentData():
+            last = unsupported_last(self._editor.game)
+            if self._via:
+                problem = tips.RESHADE_VIA_OPTI
+            elif last:          # a note, not a block: it may have been switched since
+                problem = tips.RESHADE_LAST_API.format(last)
+            if self.edition.currentData() == "addon":
+                problem = problem + tips.RESHADE_ADDON_SHORT if problem else tips.RESHADE_ADDON_RISK
         self.hint.setText(problem)
         self.hint.setVisible(bool(problem))
         self.refreshed.emit()
@@ -130,14 +138,13 @@ class ReShadeField(QWidget):
         proton_opti = proton_optiscaler_pick(opti) if route == "proton" else ""
         if self._steam:
             # Its exe is only known once Steam starts it. The names are known now.
-            name, blocker = parse_setting(setting)[1], ""
+            name = parse_setting(setting)[1]
             if name == "auto":
-                name, blocker = auto_name(editor.game)
-            if blocker and route != "nago":
-                return f"ReShade won't load: {blocker}."
+                name = auto_name(editor.game)
             if name and name == proton_opti:
                 return f"ReShade won't load: Proton's OptiScaler uses {name}. Set OptiScaler to NAGO."
-            self._adds("" if route == "nago" else name)
+            self._via = route == "nago"
+            self._adds("" if self._via else name)
             return ""
         exe = editor._current_exe_from_ui() or (editor.game.get("exe_path") or "").strip()
         if not exe:
@@ -154,7 +161,8 @@ class ReShadeField(QWidget):
         blocker = plan["blocker"]
         if blocker:
             return f"ReShade won't load: {blocker}."
-        self._adds("" if plan["via"] else plan["dll"])
+        self._via = plan["via"]
+        self._adds("" if self._via else plan["dll"])
         return ""
 
     def _adds(self, dll: str):

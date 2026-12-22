@@ -736,6 +736,10 @@ RESHADE = ("Visual effects for the game. Press Home in-game to open the menu.\n\
 RESHADE_STEAM = RESHADE + "\n\nPaste the line below into the game's Launch Options in Steam."
 RESHADE_LOAD_AS = "Try another name if ReShade doesn't show up."
 RESHADE_ADDON_RISK = "Single-player only: anti-cheat can ban you for add-ons."
+RESHADE_VIA_OPTI = "Loaded through OptiScaler as ReShade64.dll."
+RESHADE_LAST_API = "Last used {}, where ReShade doesn't work."
+# After either of those two: both have to fit the row's single line.
+RESHADE_ADDON_SHORT = " Anti-cheat can ban you."
 ST_ENV = ("Enter extra `VAR=value` pairs separated by spaces. Your values take precedence "
           "over matching variables in the generated line.")
 ST_ARGS = ("Enter options for the game. NAGO places them after `%command%` in Steam’s "

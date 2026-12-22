@@ -71,6 +71,8 @@ More than four themes need preview tiles instead of the text bar.
 Add features incrementally with regression coverage for affected components.
 Keep the basic launch flow simple and advanced options discoverable.
 
+- [ ] Switch a game from Vulkan to DirectX in its own settings with ReShade on
+  Auto: ReShade should show on the very next launch, and Vulkan should still run.
 - [ ] ReShade for Vulkan games. Owner parked it on 22 Dec. Do it only after
   ReShade has worked in a normal DirectX game. Not tested, from Proton's and
   ReShade's source and other people's reports:
