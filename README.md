@@ -39,23 +39,17 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 
 ## Screenshots
 
-*Main library view*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/MAIN-Screenshot_20260623_220227.png" width="800"/>
+*Library*
+<img src="screenshots/library.webp" width="800"/>
 
-*Edit Game — General tab*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_214649.png" width="800"/>
+*Edit Game, Display tab*
+<img src="screenshots/edit-display.webp" width="800"/>
 
-*Edit Game — Compatibility tab*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_214717.png" width="800"/>
+*Edit Game, Save backups tab*
+<img src="screenshots/edit-save-backups.webp" width="800"/>
 
-*Add Game — Proton*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_214930.png" width="800"/>
-
-*Import Games — Steam / Heroic / Lutris*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_215039.png" width="800"/>
-
-*Settings*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/Screenshot_20260623_215137.png" width="800"/>
+*Settings, General tab*
+<img src="screenshots/settings-general.webp" width="800"/>
 
 ---
 
