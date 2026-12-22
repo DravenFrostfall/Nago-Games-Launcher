@@ -411,11 +411,6 @@ class GameControls:
         self.use_comet_chk.setToolTip(
             tips.COMET)
         self.use_comet_chk.setParent(self._park)
-        # Launcher Utilities only; shown by edit.py's Launch page.
-        self._open_with_nago_cb = NAGOCheckBox("Open when NAGO starts")
-        self._open_with_nago_cb.setChecked(bool((self.game or {}).get("open_with_nago", 0)))
-        self._open_with_nago_cb.setToolTip(tips.OPEN_WITH_NAGO)
-        self._open_with_nago_cb.setParent(self._park)
 
         # Keep the original explanations when switching back from System Wine.
         self._wine_gated_toggles = [

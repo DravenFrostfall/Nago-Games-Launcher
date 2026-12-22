@@ -196,7 +196,7 @@ class MainWindow(QMainWindow):
                 and get_setting("tray_show_on_exit", self.config)):
             return
         for _pg in (self.library_page, self.tools_page):
-            if _pg.lifecycle.tracked_ids() - _pg.lifecycle.auto_opened_ids():
+            if _pg.lifecycle.tracked_ids():
                 return
         self._tray_restore()
 
@@ -292,12 +292,8 @@ class MainWindow(QMainWindow):
         # ── Running games guard ───────────────────────────────────────────────
         # Collect names of any games and utilities currently tracked as running.
         running_names = []
-        # Launchers that opened with NAGO also close with it, without asking.
-        closing = self.tools_page.lifecycle.launchers_to_close()
         for page, noun in ((self.library_page, "Game"), (self.tools_page, "Utility")):
             for gid in page.lifecycle.tracked_ids():
-                if page is self.tools_page and gid in closing:
-                    continue
                 card = page._cards.get(gid)
                 running_names.append(card.game["name"] if card else f"{noun} #{gid}")
 
@@ -341,7 +337,6 @@ class MainWindow(QMainWindow):
             _NAGOLog.session(f"[warn] HDR restore could not be handed over: {exc}")
         # finish_comets waits for these once the window is gone.
         self._comet_reapers = [t for s in sessions for t in s.shutdown()]
-        self._comet_reapers += self.tools_page.lifecycle.close_launchers(closing)
 
         # Stop the Logs page file watcher so a late fileChanged can't fire into
         # a widget mid-teardown (same SIP use-after-free class as the workers).
@@ -1589,9 +1584,6 @@ class MainWindow(QMainWindow):
                 f"{getattr(self, '_settings_build_ms', 0)} ms (both after the "
                 f"window) · ready {_since_launch_ms()} ms after launch")
         QTimer.singleShot(50, _settings)
-        # Last: starting Wine must not slow down NAGO's own start.
-        QTimer.singleShot(1500, lambda: self.tools_page.lifecycle.open_with_nago(
-            list(self.tools_page._all_games)))
 
     def _show_settings(self, tab: str = "gen"):
         """Open Settings as a dialog over the current view. One page object
@@ -2212,7 +2204,7 @@ class MainWindow(QMainWindow):
         Steam-watched), for _ControllerKeepAwake."""
         out = []
         for page in (self.library_page, self.tools_page):
-            ids = page.lifecycle.tracked_ids() - page.lifecycle.auto_opened_ids()
+            ids = page.lifecycle.tracked_ids()
             if ids:
                 out += [g for g in getattr(page, "_all_games", []) if g.get("id") in ids]
         return out

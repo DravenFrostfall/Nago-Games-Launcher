@@ -3,7 +3,6 @@
 import os
 import signal
 import threading
-import time
 from pathlib import Path
 
 from ..prefix import _norm_prefix_path, mangohud_launchers_in_prefix
@@ -18,13 +17,6 @@ _STORE_HANDOFFS = {
     "playgtav.exe": ("gta5.exe", "gta5_enhanced.exe"),
     "playrdr2.exe": ("rdr2.exe",),
 }
-
-
-# RDR2 hands over to Rockstar and comes back (18 s later in the owner's trace).
-# With the launcher open before Play, it starts the game again outside our
-# runner, which has ended by then. Only an early exit can be that hand-off.
-RESTART_WINDOW_S = 180.0
-RESTART_WAIT_S = 60.0
 
 
 def birth(pid):
@@ -97,9 +89,6 @@ class WindowsSession:
         self.clients_seen = False
         self.store_installed = False
         self.warm = self.warm_in(before)
-        self.client_warm = self.launcher and not self.tool
-        self.runner_gone = None     # when the runner was first found ended
-        self.restarted = False      # the game was seen alive after that
 
     def _host_path(self, path):
         path = path.replace("\\", "/").lower()
@@ -208,20 +197,6 @@ class WindowsSession:
         return bool((self.launcher or self.store_installed) and not self.tool
                     and self.rendered is None and not self.targets
                     and not (self.clients_seen and not self.clients))
-
-    def awaiting_restart(self):
-        """The runner ended, but the launcher that was open before Play may
-        still start the game again. Ending the session here lost playtime,
-        HDR and the backup of the real session. Call only once it has ended."""
-        now = time.monotonic()
-        if self.runner_gone is None:
-            self.runner_gone = now
-        if self.alive():
-            self.restarted = True
-        return bool(self.client_warm and self.clients and not self.restarted
-                    and not self.failed and not self.forced
-                    and (self.started is None or self.runner_gone - self.started < RESTART_WINDOW_S)
-                    and now - self.runner_gone < RESTART_WAIT_S)
 
     def protect_services(self):
         # awaiting_client() is deliberately not here: it only lengthens the

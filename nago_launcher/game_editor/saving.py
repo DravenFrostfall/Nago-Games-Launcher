@@ -15,7 +15,6 @@ from ..widgets_base import NAGOMessageBox
 from ..prefix import _norm_prefix_path, _trash_or_delete_path, clean_game_name
 from ..prefix_install import verify_pending
 from ..prefix_paths import remap_prefix_path
-from ..programs import launcher_kind
 from ..saves import _find_install_dir
 from ..proton import _resolve_game_folder
 from ..stores import scan_install_dir_for_store
@@ -228,10 +227,6 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "use_comet":           (1 if (db_game_type == "gog"
                                       and dialog.use_comet_chk.isChecked())
                                 else 0),
-        # Known launchers only: a mod manager closed with NAGO could lose work.
-        "open_with_nago":      int(bool(dialog.game and dialog.game.get("is_tool")
-                                        and dialog._open_with_nago_cb.isChecked()
-                                        and launcher_kind(exe_value))),
         # use_nwjs: launch-path override, not a runner. Not cleared on a
         # type change like use_comet/steam_opts above — the checkbox only
         # exists for an entry whose folder has the MV/MZ layout, and

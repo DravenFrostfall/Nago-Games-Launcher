@@ -7,10 +7,15 @@ An imported game borrows its Utility's prefix and runner. NAGO does not first
 start that Utility and wait for it. A game or its starter can still open the
 store client. Starting the client separately would add a second launch path.
 
-**Update, 22 Dec:** the owner tried opening the launcher first and found the
-game starts much faster. A launcher Utility can now open together with NAGO
-("Open when NAGO starts"). It is off by default and leaves the launch path of
-the game itself unchanged. No timings were recorded yet.
+**Tried and removed, 22 Dec:** opening the launcher together with NAGO. The
+owner found the start much faster with the launcher already open. But RDR2
+closes during sign-in and the launcher starts it again, so the copy you play
+should inherit the launcher's environment, not the game's (HDR, overlay, FPS
+limit, OptiScaler, fixes). This follows from how processes inherit and was not
+measured. Giving the launcher one game's environment would leak it into other
+games started from it. The runner has also ended by then, so NAGO can't tell
+the restart from quitting. Opening the launcher Utility by hand before Play
+has the same limits.
 
 ## Rockstar evidence
 
@@ -68,7 +73,7 @@ the actual store clients.
   enable write-copy emulation for `ea`, `ubisoft` and `battlenet`.
   Inferring STORE from an installed client could affect unrelated games in a
   shared prefix. There is no measured startup benefit here.
-- Session reuse is limited to launchers the owner switched on. A process disappearing or loading
+- Leave launcher session reuse deferred. A process disappearing or loading
   Vulkan during login must never trigger backups, terminate a program or
   restore HDR.
 

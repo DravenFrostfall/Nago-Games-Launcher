@@ -689,10 +689,6 @@ SHADER_CACHE_PER_GAME = ("Give each game its own shader cache.\n\n"
                          "shared cache may be enough.")
 SHADERS_CLEAR = ("Delete this game’s cached shaders. The game may stutter at first while it "
                  "rebuilds them.")
-OPEN_WITH_NAGO = ("Opens this launcher together with NAGO, so it's already signed in when you "
-                  "press Play. Its window appears once; minimize it, don't close it.\n\n"
-                  "It closes when you quit NAGO, unless a game is still using it. Don't quit "
-                  "NAGO while the launcher is downloading.")
 COMET = ("Use comet for GOG features such as achievements, friends and online lobbies.\n\n"
          "Install comet and sign in to GOG in Settings → Tools. NAGO starts comet with the "
          "game. If comet or your sign-in is missing, the game can still run without those "
