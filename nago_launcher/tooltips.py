@@ -673,6 +673,10 @@ def dll_hint_bad(group: str) -> str:
             "empty to turn the DLL off.")
 
 
+DLL_HINT_ADDS = ("NAGO adds this to `WINEDLLOVERRIDES` when the game starts, together with "
+                 "anything you typed. You don't need to enter it.")
+DLL_HINT_STOPPED = ("What you typed tells Wine to skip the file in the game folder. NAGO never "
+                    "changes your own entries.")
 ADD_OVERRIDES = ("Add these DLLs to `WINEDLLOVERRIDES`. The `n,b` setting tells Wine to try "
                  "the game’s copy first and fall back to its own.")
 GAME_USES = ("NAGO estimates which graphics API the game uses from its running processes. "

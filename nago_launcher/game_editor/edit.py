@@ -729,6 +729,15 @@ class EditGameLayout:
                 v.addWidget(self._support_card)
             _add("display", "monitor", "Display", pg)
 
+    def _launch_dlls(self) -> tuple:
+        """What Play adds to WINEDLLOVERRIDES: (OptiScaler's names, ReShade's)."""
+        opti = []
+        if self._opti_on() and optiscaler_route(self._opti_setting_from_ui())[0] == "nago" \
+                and not (self._opti_plan_from_ui() or {}).get("blocker"):
+            opti = [n.lower() for n in [self._opti_override_name()] if n]
+        shade = getattr(self, "reshade", None)
+        return opti, list(shade.overrides) if shade is not None else []
+
     def _build_launch_page(self, _add, cur, is_steam, is_tool):
         # ── Launch ──────────────────────────────────────────────────────────
         pg, v = section_page()
@@ -774,7 +783,9 @@ class EditGameLayout:
             _idir = (self.game.get("install_dir") or "").strip()
 
             _dh = dll_hint(self._st_env_input, lambda: game_bin_folders(_idir),
-                           lambda: self._opti_override_name() if self._opti_on() else "")
+                           lambda: self._opti_override_name() if self._opti_on() else "",
+                           self._launch_dlls)
+            self.reshade.refreshed.connect(_dh._rescan)
             self._opti_dll_combo.currentIndexChanged.connect(_dh._sync)
             self._opti_mode.changed.connect(lambda _i: _dh._sync())
             v.insertWidget(_st_env_at, self._v2_field("Environment variables",
@@ -816,7 +827,9 @@ class EditGameLayout:
                         return ""       # Proton's own OptiScaler, not NAGO's files
                     _pl = self._opti_plan_from_ui() or {}
                     return (self._opti_override_name(), bool(_pl.get("blocker")))
-                _dh = dll_hint(self.env_vars_input, _exe_dir, _opti)
+                _dh = dll_hint(self.env_vars_input, _exe_dir, _opti, self._launch_dlls)
+                if getattr(self, "reshade", None) is not None:
+                    self.reshade.refreshed.connect(_dh._rescan)
                 self._active_exe_input().textChanged.connect(_dh._rescan)
                 if cur == "gog":
                     self.gog_exe_input.textChanged.connect(_dh._rescan)

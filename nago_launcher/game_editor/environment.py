@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QPushButton, Q
 from ..launch_options import parse_env_vars
 from .. import tooltips as tips
 from ..icons import ph_icon
-from ..prefix import add_dll_overrides, find_proxy_dlls, parse_dll_overrides
+from ..prefix import add_dll_overrides, builtin_overrides, find_proxy_dlls, parse_dll_overrides
 from ..theme import _accent_text, _t
 from ..widgets import _tight_btn
 from ..widgets_base import _ElideLabel, NAGOCheckBox
@@ -69,7 +69,8 @@ def build_launch_fields(dialog):
     dialog.store_url_input.setParent(dialog._park)
 
 
-def dll_hint(env_input: QLineEdit, folders, opti=lambda: "") -> QWidget:
+def dll_hint(env_input: QLineEdit, folders, opti=lambda: "",
+             adds=lambda: ([], [])) -> QWidget:
     """One line under an Environment variables field, for Wine entries:
     mod-loader DLLs in the game folder that WINEDLLOVERRIDES doesn't list
     yet (+ Add overrides, which writes them into the field as n,b), or a
@@ -79,8 +80,13 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "") -> QWidget:
     `opti` returns OptiScaler's injection name (no ".dll") while it's on,
     else "". That name is never offered: NAGO puts OptiScaler in the game
     folder under it at launch, and won't replace a game's own file of
-    that name — the line says so instead."""
+    that name — the line says so instead.
+
+    `adds` returns the names a launch adds itself, (OptiScaler's, ReShade's).
+    They are shown, never written into the field: Auto can pick another name
+    next time, and turning the mod off would leave them behind."""
     row = QWidget()
+    row.setMinimumHeight(26)    # same as the label it replaces, with or without the button
     h = QHBoxLayout(row)
     h.setContentsMargins(0, 0, 0, 0)
     h.setSpacing(12)
@@ -126,6 +132,10 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "") -> QWidget:
         _op = (_op or "").lower()
         clash = _op if (_blocked and _op in st["found"]) else ""
         st["missing"] = [d for d in st["found"] if d not in covered and d != _op]
+        _names = adds()
+        _stopped = next(((n, who) for names, who in zip(_names, ("OptiScaler", "ReShade"))
+                         for n in builtin_overrides(val, names) if n != "d3dcompiler_47"), None)
+        _adding = [n for names in _names for n in names if n not in covered]
         _has = ("Custom DLLs: " + ", ".join(st["missing"])
                 if st["missing"] else "")
         if problems:
@@ -140,11 +150,19 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "") -> QWidget:
             lbl.setToolTip(text + (". Pick another name in Display." if isinstance(_o, tuple) else ".")
                            + ("\n\nAlso in the game folder: "
                               + ", ".join(f"{d}.dll" for d in st["missing"]) if st["missing"] else ""))
+        elif _stopped:
+            lbl.setStyleSheet(f"color: {_warn};")
+            lbl.setText(f"{_stopped[1]} won't load: remove {_stopped[0]} from WINEDLLOVERRIDES")
+            lbl.setToolTip(tips.DLL_HINT_STOPPED)
         elif _has:
             lbl.setStyleSheet(f"color: {_hint};")
             lbl.setText(_has)
             lbl.setToolTip(tips.dll_hint_found(st["missing"]))
-        show = bool(problems or clash or st["missing"])
+        elif _adding:
+            lbl.setStyleSheet("")
+            lbl.setText(f"Environment variables (Play adds {','.join(_adding)}=n,b)")
+            lbl.setToolTip(tips.DLL_HINT_ADDS)
+        show = bool(problems or clash or _stopped or st["missing"] or _adding)
         row.setVisible(show)
         btn.setVisible(bool(st["missing"]))
         fl = getattr(row, "_field_label", None)

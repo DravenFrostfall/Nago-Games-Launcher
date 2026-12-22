@@ -7,7 +7,9 @@ import struct
 from unittest.mock import Mock, patch
 import zipfile
 
-from PyQt6.QtWidgets import QScrollArea
+from PyQt6.QtCore import QEvent
+from PyQt6.QtWidgets import QLabel, QScrollArea
+from nago_launcher.widgets_base import _ElideLabel
 
 from nago_launcher import (
     config as profile, launch_build, optiscaler, reshade, steam_options,
@@ -274,6 +276,9 @@ class DeployTests(ReShadeCase):
         for setting in ("standard:auto", "standard:d3d11.dll"):
             self.assertEqual(self.plan(setting)["blocker"],
                              "the game folder already has its own ReShade (dxgi.dll)")
+        own.unlink()
+        own = self.versioned("dinput8.dll", "ReShade")
+        self.assertEqual(self.plan()["own"], "dinput8.dll")
         own.unlink()
         # Next to an OptiScaler of the user's, Auto doesn't pick another name.
         self.versioned("dxgi.dll", "OptiScaler")
@@ -565,6 +570,47 @@ class EditRowTests(DialogCase):
         self.app.processEvents()
         self.assertIn("already has dxgi.dll", d.reshade.hint._full)
 
+    def test_the_users_own_reshade_and_deleting_it(self):
+        own = self.root / "dxgi.dll"
+        own.write_bytes(b"MZ" + "ProductName\0\0ReShade\0".encode("utf-16-le"))
+        d = GameDialog(self.config, dict(self.row(), reshade="standard:opengl32.dll"))
+        self.addCleanup(d.close)
+        self.assertIn("Delete dxgi.dll", d.reshade.hint._full)
+        self.assertFalse(d.reshade.load_as.isEnabled())
+        own.unlink()                                # in a file manager, then back to NAGO
+        self.app.sendEvent(d, QEvent(QEvent.Type.WindowActivate))
+        self.app.processEvents()
+        self.assertEqual(d.reshade.hint._full, "")
+        self.assertTrue(d.reshade.load_as.isEnabled())
+        self.assertEqual(d.reshade.value(), "standard:opengl32.dll")
+
+    def test_the_launch_tab_shows_what_play_adds(self):
+        def line(d):
+            self.app.processEvents()
+            return [w._full for w in d.findChildren(_ElideLabel)
+                    if "Play adds" in w._full or "WINEDLLOVERRIDES" in w._full]
+        for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
+            with self.subTest(kind=kind):
+                d = GameDialog(self.config, dict(self.row(), game_type=kind, exe_path=exe))
+                self.addCleanup(d.close)
+                field = d._st_env_input if kind == "steam" else d.env_vars_input
+                self.assertEqual(line(d), [])
+                self.pick(d.reshade.edition, "standard")
+                self.assertEqual(line(d), [
+                    "Environment variables (Play adds dxgi,d3dcompiler_47=n,b)"])
+                self.pick(d.reshade.load_as, "d3d9.dll")
+                self.assertIn("d3d9,", line(d)[0])
+                self.assertEqual(field.text(), "")          # shown, never typed in
+                field.setText('WINEDLLOVERRIDES="d3d9=b"')
+                self.assertEqual(line(d), ["ReShade won't load: remove d3d9 from WINEDLLOVERRIDES"])
+                field.setText('WINEDLLOVERRIDES="d3d9=n,b"')
+                self.assertEqual(line(d), ["Environment variables (Play adds d3dcompiler_47=n,b)"])
+                self.pick(d.reshade.edition, "")
+                field.setText("")
+                self.app.processEvents()
+                self.assertFalse([w for w in d.findChildren(_ElideLabel)
+                                  if "Play adds" in w._full and not w.parentWidget().isHidden()])
+
     def test_protons_optiscaler_is_pointed_out(self):
         for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
             with self.subTest(kind=kind):
@@ -579,6 +625,16 @@ class EditRowTests(DialogCase):
                 d._opti_mode.button(d._OPTI_OFF).click()
                 self.app.processEvents()
                 self.assertEqual(d.reshade.hint._full, "")
+
+    def test_the_api_card_is_always_there(self):
+        for change, text in ((dict(dx_seen=""), "not known yet"),
+                             (dict(dx_seen="dx11", dx_key="r1:x"), "not known yet"),
+                             (dict(dx_seen="dx11", dx_key=_DX_RULES + ":x"), "DirectX 11")):
+            with self.subTest(change=change):
+                d = GameDialog(self.config, dict(self.row(), **change))
+                self.addCleanup(d.close)
+                shown = [w.text() for w in d.findChildren(QLabel) if "Game uses:" in w.text()]
+                self.assertEqual([text in t for t in shown], [True])
 
     def test_utilities_and_native_games_have_no_row(self):
         for change in (dict(is_tool=1), dict(game_type="native")):

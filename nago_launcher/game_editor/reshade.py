@@ -1,5 +1,5 @@
 """The ReShade row in Edit Game → Game."""
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QEvent, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import steam_options, tooltips as tips
@@ -15,6 +15,7 @@ from ..widgets_base import _ElideLabel
 
 class ReShadeField(QWidget):
     """Off / Standard / Add-on, and the file name the game loads it under."""
+    refreshed = pyqtSignal()
 
     def __init__(self, editor):
         super().__init__()
@@ -59,7 +60,15 @@ class ReShadeField(QWidget):
         self._soon = QTimer(self, singleShot=True, interval=0, timeout=self.refresh)
         self.edition.currentIndexChanged.connect(self._changed)
         self.load_as.currentIndexChanged.connect(self._changed)
+        editor.installEventFilter(self)
         self.refresh()
+
+    def eventFilter(self, obj, event):
+        # Back from a file manager: files may have come or gone.
+        if event.type() == QEvent.Type.WindowActivate and obj is self._editor:
+            self._soon.start()
+            obj._refresh_opti_dll_states()
+        return super().eventFilter(obj, event)
 
     def value(self) -> str:
         return make_setting(self.edition.currentData(), self.load_as.currentData())
@@ -72,12 +81,17 @@ class ReShadeField(QWidget):
     def refresh(self, *_):
         """Say it here when a launch would leave ReShade out. With nothing
         wrong, Add-on shows its ban risk (a line, never a popup: owner)."""
-        self.load_as.setEnabled(bool(self.edition.currentData()))
+        self._own = False
+        # What a launch adds to WINEDLLOVERRIDES, for the Launch tab's line.
+        self.overrides = []
         problem = self._problem()
+        # Greyed out next to a ReShade of the user's: no other name helps.
+        self.load_as.setEnabled(bool(self.edition.currentData()) and not self._own)
         if not problem and self.edition.currentData() == "addon":
             problem = tips.RESHADE_ADDON_RISK
         self.hint.setText(problem)
         self.hint.setVisible(bool(problem))
+        self.refreshed.emit()
 
     def _problem(self) -> str:
         setting = self.value()
@@ -94,8 +108,10 @@ class ReShadeField(QWidget):
             name = parse_setting(setting)[1]
             if name == "auto":
                 name = auto_name(editor.game)[0]
-            return (f"ReShade won't load: Proton's OptiScaler uses {name}. Set OptiScaler to NAGO."
-                    if name and name == proton_opti else "")
+            if name and name == proton_opti:
+                return f"ReShade won't load: Proton's OptiScaler uses {name}. Set OptiScaler to NAGO."
+            self._adds("" if route == "nago" else name)
+            return ""
         exe = editor._current_exe_from_ui() or (editor.game.get("exe_path") or "").strip()
         if not exe:
             return ""
@@ -104,9 +120,19 @@ class ReShadeField(QWidget):
         with_opti = route == "nago" and not optiscaler_blocker(game, opti)
         if proton_opti and proton_supports_optiscaler(editor._opti_proton_build()) is False:
             proton_opti = ""        # that Proton ignores the setting
-        blocker = reshade_plan(game, setting, with_optiscaler=with_opti,
-                               proton_opti=proton_opti)["blocker"]
-        return f"ReShade won't load: {blocker}." if blocker else ""
+        plan = reshade_plan(game, setting, with_optiscaler=with_opti, proton_opti=proton_opti)
+        if plan["own"]:
+            self._own = True
+            return f"This game has its own ReShade. Delete {plan['own']} to use NAGO's."
+        blocker = plan["blocker"]
+        if blocker:
+            return f"ReShade won't load: {blocker}."
+        self._adds("" if plan["via"] else plan["dll"])
+        return ""
+
+    def _adds(self, dll: str):
+        """Same names as reshade_deploy: OptiScaler loads ReShade without one."""
+        self.overrides = ([dll[:-4]] if dll else []) + ["d3dcompiler_47"]
 
     def follow(self, *signals):
         """Look again once the change behind these signals is done."""

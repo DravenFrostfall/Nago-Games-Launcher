@@ -443,17 +443,18 @@ class GameGraphics:
     def _dx_hint_label(self, is_tool: bool) -> "QLabel | None":
         """"Game uses: DirectX 12 | Vulkan" — every graphics API the running
         game was seen rendering with (LaunchController._dx_arm), in grey, with the
-        one from its last session in colour. None when there's nothing to
-        show: tools, native games, nothing seen yet, or a list built by older
-        detection rules (it starts over on the next run)."""
+        one from its last session in colour. Says it isn't known while nothing
+        was seen yet, or the list was built by older detection rules (it
+        starts over on the next run): a card that comes and goes looked
+        broken (owner). None for tools and native games."""
         import html
         g = self.game or {}
         seen = [k for k in (g.get("dx_seen") or "").split(",") if k]
-        if (is_tool or not seen or
+        if (is_tool or
                 (g.get("game_type") or "").lower() not in ("proton", "gog", "steam")):
             return None
         if (g.get("dx_key") or "").split(":")[0] != _DX_RULES:
-            return None
+            seen = []
         # A list from before dx_last existed is one session's answer — so it
         # IS the last one.
         last = {k for k in (g.get("dx_last") or "").split(",") if k} or set(seen)
@@ -474,7 +475,7 @@ class GameGraphics:
             f'<span style="color:{colour[k] if k in last else _grey};">{html.escape(n)}</span>'
             for k, n in _DX_APIS if k in seen)
         if not body:
-            return None
+            body = f'<span style="color:{_grey};">not known yet, play it once</span>'
         lbl = QLabel()
         lbl.setObjectName("fieldHint")
         lbl.setTextFormat(Qt.TextFormat.RichText)

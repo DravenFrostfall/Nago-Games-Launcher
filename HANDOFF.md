@@ -166,6 +166,11 @@ OptiScaler. Proton's OptiScaler keeps its name (proton_opti). _free_folder stops
 two entries sharing a folder from cleaning up each other's links. ReShade failing
 halfway takes out only its part (_take_back). [NAGO] AddonPath in ReShade.ini is
 what NAGO set, so a folder the user picked is left alone.
+The row checks the folder again when Edit Game gets focus back. With the user's
+own ReShade there, Load as is greyed out on purpose: no name helps.
+Play merges ReShade's and OptiScaler's names into WINEDLLOVERRIDES. The Launch
+tab's label line shows them (dll_hint's adds), and they are never written into
+the field: Auto can change names, and turning a mod off would leave them behind.
 
 **Game tab** — Cards like Display's: files, links, ReShade, footer. The program
 and the install folder are editable dropdowns (path_fields.py). The line's
@@ -181,7 +186,7 @@ about 885 px high (Steam, warning showing) or 845 px (others). See cases_path_fi
 including uninstalled games. Use Open → Game Folder from the card. Keep
 “Managed by Steam” beside Install folder. Omit the Steam store URL field.
 Open → Store Page uses the App ID. Leave room for the companion dropdown
-and optional graphics API footer. See cases_dialog.py.
+and graphics API footer (always shown, "not known yet" until a run). See cases_dialog.py.
 
 **Companion apps** — Edit Game → Game lists Link first for mod managers.
 Link runs the original on the game filesystem so hardlink deployment works.

@@ -40,6 +40,9 @@ from .threads import _NAGOThread
 # The names ReShade can be loaded under. Vulkan games need a Vulkan layer
 # instead, which Proton's own vulkan-1.dll ignores. See TODO.md for the way in.
 LOAD_NAMES = ("dxgi.dll", "d3d9.dll", "d3d10.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll")
+# It also runs under these. Not offered, but a ReShade the user installed may
+# use one (reshade_plan looks for it).
+_RARE_NAMES = ("dinput8.dll", "dinput.dll", "ddraw.dll", "d3d10_1.dll", "d2d1.dll")
 EDITIONS = {"standard": "Standard", "addon": "Add-on"}
 
 # The tag list is what ReShade's own installer checks for updates. The files
@@ -363,9 +366,10 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
     """What a launch would do, without touching the game folder:
     {'target', 'dll' (name it goes in as), 'bits', 'via' (OptiScaler loads
     it), 'blocker' (why it can't go in, or ''. Reads on from "ReShade won't
-    load:")}. proton_opti: the name Proton's own OptiScaler loads under."""
+    load:"), 'own' (file of a ReShade the user put there themselves: no name
+    helps then)}. proton_opti: the name Proton's own OptiScaler loads under."""
     edition, name = parse_setting(setting)
-    plan = {"target": None, "dll": "", "bits": 64, "via": False, "blocker": ""}
+    plan = {"target": None, "dll": "", "bits": 64, "via": False, "blocker": "", "own": ""}
     target = opti.optiscaler_target_dir(game) if edition else None
     if target is None:
         return plan
@@ -384,10 +388,11 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
     else:
         plan["dll"] = name
     own = _own_files(target)
-    products = {n: opti.file_product(own[n]) for n in LOAD_NAMES if n in own}
+    products = {n: opti.file_product(own[n]) for n in LOAD_NAMES + _RARE_NAMES if n in own}
     mine = next((n for n, product in products.items() if product == "ReShade"), "")
     if mine:                    # two in one game crash or fight over the menu
-        plan["blocker"] = f"the game folder already has its own ReShade ({own[mine].name})"
+        plan["own"] = own[mine].name
+        plan["blocker"] = f"the game folder already has its own ReShade ({plan['own']})"
         return plan
     # Auto steps aside for another mod, but not for an OptiScaler NAGO didn't
     # add: the two only work together when OptiScaler loads ReShade.
