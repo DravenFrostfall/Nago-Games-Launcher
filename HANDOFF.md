@@ -157,8 +157,8 @@ choice in steam_opts ("reshade"). Other types use the games.reshade column.
 The Steam line previews ReShade's names like OptiScaler's: --nago-dll lists what
 NAGO added, and the wrapper swaps them for the ones the real exe needs.
 The warning sits under the row, in ReShade's own card (owner). Add-on shows its
-ban risk there too, never as a popup (owner). Keep its tooltip
-short (owner). Open → ReShade Folder exists only after a first run, so don't
+ban risk there too, never as a popup (owner). Keep all tooltips and
+status text to one plain, short sentence (owner). Open → ReShade Folder exists only after a first run, so don't
 point there from the tooltip. See cases_reshade.py.
 Next to other mods: names compare case-insensitively (_own_file), and messages
 name the file as it is on disk plus its ProductName. Auto moves from a taken
@@ -187,7 +187,7 @@ about 885 px high (Steam, warning showing) or 845 px (others). See cases_path_fi
 including uninstalled games. Use Open → Game Folder from the card. Keep
 “Managed by Steam” beside Install folder. Omit the Steam store URL field.
 Open → Store Page uses the App ID. Leave room for the companion dropdown
-and graphics API footer (always shown, "not known yet" until a run). See cases_dialog.py.
+and graphics API footer (always shown, "Unknown API" until a run). See cases_dialog.py.
 
 **Companion apps** — Edit Game → Game lists Link first for mod managers.
 Link runs the original on the game filesystem so hardlink deployment works.

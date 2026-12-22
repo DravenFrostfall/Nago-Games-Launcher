@@ -692,8 +692,8 @@ class EditRowTests(DialogCase):
                 self.assertEqual(d.reshade.hint._full, "")
 
     def test_the_api_card_is_always_there(self):
-        for change, text in ((dict(dx_seen=""), "not known yet"),
-                             (dict(dx_seen="dx11", dx_key="r1:x"), "not known yet"),
+        for change, text in ((dict(dx_seen=""), "Unknown API"),
+                             (dict(dx_seen="dx11", dx_key="r1:x"), "Unknown API"),
                              (dict(dx_seen="dx11", dx_key=_DX_RULES + ":x"), "DirectX 11")):
             with self.subTest(change=change):
                 d = GameDialog(self.config, dict(self.row(), **change))

@@ -651,8 +651,7 @@ LAUNCH_ARGS = ("Enter extra options to pass to the game when it starts. For Stea
 ENV_VARS = ("Set variables for this game, such as `DXVK_HUD=fps`. Put quotes around values "
             "that contain spaces.\n\n"
             "Game settings override matching global variables. NAGO manages some variables "
-            "itself, including `WINEPREFIX`. With OptiScaler or ReShade on, it keeps their "
-            "names in `WINEDLLOVERRIDES`.")
+            "itself, including `WINEPREFIX`.")
 PRE_LAUNCH = "A command that runs once before the game starts."
 POST_EXIT = "A command that runs once after the game closes."
 def dll_hint_found(dlls: list) -> str:
@@ -674,12 +673,10 @@ def dll_hint_bad(group: str) -> str:
             "empty to turn the DLL off.")
 
 
-DLL_HINT_STOPPED = ("What you typed tells Wine to skip the file in the game folder. NAGO never "
-                    "changes your own entries.")
+DLL_HINT_STOPPED = "Your entry makes Wine skip that file."
 ADD_OVERRIDES = ("Add these DLLs to `WINEDLLOVERRIDES`. The `n,b` setting tells Wine to try "
                  "the game’s copy first and fall back to its own.")
-GAME_USES = ("NAGO estimates which graphics API the game uses from its running processes. "
-             "The highlight shows the most recent result.")
+GAME_USES = "Checked while the game runs. The last one used is highlighted."
 GAME_USES_DX7 = ("2D DirectDraw, or Direct3D 3 to 7.\n\n"
                  "Run the game once with Legacy DirectX on to find out which.")
 GAME_USES_DD2D = "Legacy DirectX doesn't help 2D games."
@@ -737,9 +734,7 @@ ST_OPTI = ("For compatible Windows games running through Steam Proton. Avoid gam
 RESHADE = ("Visual effects for the game. Press Home in-game to open the menu.\n\n"
            "Add-on also runs mods like RenoDX.")
 RESHADE_STEAM = RESHADE + "\n\nPaste the line below into the game's Launch Options in Steam."
-RESHADE_LOAD_AS = ("The file name the game loads ReShade under. Auto picks it from what the "
-                   "game draws with. Try another if ReShade doesn't show up.\n\n"
-                   "Not used together with NAGO's OptiScaler, which loads ReShade itself.")
+RESHADE_LOAD_AS = "Try another name if ReShade doesn't show up."
 RESHADE_ADDON_RISK = "Single-player only: anti-cheat can ban you for add-ons."
 ST_ENV = ("Enter extra `VAR=value` pairs separated by spaces. Your values take precedence "
           "over matching variables in the generated line.")

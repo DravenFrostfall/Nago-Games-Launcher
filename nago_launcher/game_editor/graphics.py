@@ -443,7 +443,7 @@ class GameGraphics:
     def _dx_hint_label(self, is_tool: bool) -> "QLabel | None":
         """"Game uses: DirectX 12 | Vulkan" — every graphics API the running
         game was seen rendering with (LaunchController._dx_arm), in grey, with the
-        one from its last session in colour. Says it isn't known while nothing
+        one from its last session in colour. "Unknown API" while nothing
         was seen yet, or the list was built by older detection rules (it
         starts over on the next run): a card that comes and goes looked
         broken (owner). None for tools and native games."""
@@ -475,7 +475,7 @@ class GameGraphics:
             f'<span style="color:{colour[k] if k in last else _grey};">{html.escape(n)}</span>'
             for k, n in _DX_APIS if k in seen)
         if not body:
-            body = f'<span style="color:{_grey};">not known yet, play it once</span>'
+            body = f'<span style="color:{_grey};">Unknown API</span>'
         lbl = QLabel()
         lbl.setObjectName("fieldHint")
         lbl.setTextFormat(Qt.TextFormat.RichText)
