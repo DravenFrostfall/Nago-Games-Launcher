@@ -15,7 +15,7 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 
 - **ReShade, 22 Dec** — Built for Proton, GOG and Steam, see "ReShade" below.
   The download was run against the real reshade.me (6.9.1). No game has run
-  with it yet: see TODO.md.
+  with it yet: see TODO.md. Vulkan support is planned there, parked by the owner.
 - **Performance** — [Idle CPU and memory improvements](docs/performance-phase4.md#step-6--idle-cpu-and-memory) are in place. Keep the production grid. Test fast scrolling, 200% artwork,
   mixed-scale moves, tray restore and a long session on KDE Wayland.
 - **Launchers** — Stage 7 hardware measurements are in progress. RDR2

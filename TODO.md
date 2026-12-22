@@ -74,3 +74,20 @@ More than four themes need preview tiles instead of the text bar.
 
 Add features incrementally with regression coverage for affected components.
 Keep the basic launch flow simple and advanced options discoverable.
+
+- [ ] ReShade for Vulkan games. Owner parked it on 22 Dec. Do it only after
+  ReShade has worked in a normal DirectX game. Not tested, from Proton's and
+  ReShade's source and other people's reports:
+  - ReShade is a Vulkan layer (`ReShade64.json` in its setup file). Proton's own
+    `vulkan-1.dll` ignores layers. The official Windows one (Khronos loader)
+    reads them and finds Wine's driver through `winevulkan.json`.
+  - At Play: link the official `vulkan-1.dll` next to the exe with
+    `vulkan-1=n`, and register the manifest in the prefix under
+    `HKLM\Software\Khronos\Vulkan\ImplicitLayers` (32-bit: `Wow6432Node`).
+    HKCU and `VK_ADD_IMPLICIT_LAYER_PATH` are reported not to work, because
+    Wine programs run elevated. The entry does nothing without that DLL.
+  - Find an official download for the DLL first. LunarG's Vulkan Runtime is
+    the likely one, not checked. No random DLL sites.
+  - Add "Vulkan" to "Load as", and let Auto pick it once the game was seen
+    using Vulkan. No new row, so no window changes size.
+  - Check a `vulkan-1.dll` the game ships itself, OptiScaler on too, and Steam.

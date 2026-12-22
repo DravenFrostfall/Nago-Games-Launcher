@@ -37,7 +37,7 @@ from .processes import _DX_APIS, _DX_RULES
 from .threads import _NAGOThread
 
 # The names ReShade can be loaded under. Vulkan games need a Vulkan layer
-# instead, which Wine doesn't load, so there is none for them.
+# instead, which Proton's own vulkan-1.dll ignores. See TODO.md for the way in.
 LOAD_NAMES = ("dxgi.dll", "d3d9.dll", "d3d10.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll")
 EDITIONS = {"standard": "Standard", "addon": "Add-on"}
 
