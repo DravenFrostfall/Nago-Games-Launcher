@@ -278,15 +278,42 @@ class DeployTests(ReShadeCase):
         optiscaler._undeploy("7")
         self.assertEqual(self.names(), {"game.exe"})
 
-    def test_removing_the_game_keeps_presets(self):
-        for keep in (False, True):
+    def test_removing_the_game_trashes_its_folder(self):
+        from nago_launcher import removal
+        trash = self.root / "trash"
+        trash.mkdir()
+
+        def move(path):
+            path.rename(trash / path.name)
+            return True
+        folder = reshade.reshade_game_dir(7)
+        for works in (False, True):
             self.deploy()
             optiscaler._undeploy("7")
-            folder = reshade.reshade_game_dir(7)
-            if keep:
-                (folder / "ReShadePreset.ini").write_text("mine")
-            reshade.reshade_forget_game(7)
-            self.assertEqual(folder.is_dir(), keep)
+            (folder / "ReShadePreset.ini").write_text("mine")
+            with patch.object(removal, "_move_to_trash", side_effect=move if works else None,
+                              return_value=False):
+                reshade.reshade_forget_game(7, "My Game: II")
+            self.assertEqual(folder.is_dir(), not works)
+        self.assertEqual(list(folder.parent.iterdir()), [])
+        self.assertEqual((trash / "My_Game_II_ReShade_7/ReShadePreset.ini").read_text(), "mine")
+
+    def test_every_way_out_of_the_library_forgets_reshade(self):
+        from unittest.mock import Mock
+        from nago_launcher import library_page
+        opti = self.replace(library_page, "optiscaler_forget_game")
+        shade = self.replace(library_page, "reshade_forget_game")
+        self.replace(library_page, "_wipe_entry_data")
+        for kind, to_history, drops_opti in (("proton", False, True), ("proton", True, True),
+                                             ("steam", False, True), ("steam", True, False)):
+            with self.subTest(kind=kind, to_history=to_history):
+                opti.reset_mock()
+                shade.reset_mock()
+                page = Mock(_all_games=[], _cards={})
+                library_page.LibraryPage._drop_entry(
+                    page, dict(id=9, game_type=kind, steam_opti_id=4, name="G"), to_history=to_history)
+                shade.assert_called_once_with(4 if kind == "steam" else 9, "G")
+                self.assertEqual(opti.called, drops_opti)
 
     def test_not_installed_is_only_a_warning(self):
         profile.merge_save_config({"reshade_version": "../../x"})

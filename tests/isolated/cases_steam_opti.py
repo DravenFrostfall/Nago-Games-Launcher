@@ -260,6 +260,28 @@ steam_opti._prepare('1','123',['proton','waitforexitandrun',sys.argv[1]])
         shutil.copy2(self.root / "games.db", self.home / "games.db")
         self.assertEqual(self.launch_wrapper(), ["foo=b;dinput8=n,b", True, True, True])
 
+    def test_removing_from_history_drops_optiscaler_settings(self):
+        from unittest.mock import Mock
+        from nago_launcher import optiscaler, pages, removal, db
+        self.fixture()
+        for shared in (True, False):
+            with self.subTest(shared=shared):
+                with db.db_con() as con:
+                    con.execute("DELETE FROM history")
+                hid = removal.history_add(self.row())
+                with db.db_con() as con:
+                    if not shared:
+                        con.execute("DELETE FROM games")
+                    con.commit()
+                page = Mock(_rows=removal.history_rows())
+                box = self.replace(pages, "NAGOMessageBox").return_value
+                box.result_label.return_value = "Remove"
+                box.checkbox_checked.return_value = False
+                forget = self.replace(optiscaler, "optiscaler_forget_game")
+                pages.HistoryPage._remove(page, hid)
+                self.assertEqual(removal.history_rows(), [])
+                self.assertEqual(forget.called, not shared)
+
     def test_auto_uses_actual_free_loader(self):
         self.fixture()
         busy = self.folder / "dinput8.dll"

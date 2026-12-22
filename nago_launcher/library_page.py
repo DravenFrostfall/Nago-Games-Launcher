@@ -656,10 +656,10 @@ class LibraryPage(QWidget, LibraryThumbnails):
         gid = game["id"]
         _wipe_entry_data(game)
         steam = game.get("game_type") == "steam"
-        if not (steam and to_history):
-            files_id = (game.get("steam_opti_id") or gid) if steam else gid
+        files_id = (game.get("steam_opti_id") or gid) if steam else gid
+        if not (steam and to_history):      # HistoryPage._remove drops these
             optiscaler_forget_game(files_id)
-            reshade_forget_game(files_id)
+        reshade_forget_game(files_id, game.get("name") or "")
         self.lifecycle.forget(gid)
         self._all_games = [g for g in self._all_games if g["id"] != gid]
         self._game_cats.pop(gid, None)

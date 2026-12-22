@@ -33,6 +33,7 @@ from . import optiscaler as opti
 from .common import RESHADE_GAMES, RESHADE_HOME, _requests
 from .config import merge_save_config, read_config
 from .logs import _NAGOLog
+from .prefix import slugify
 from .processes import _DX_APIS, _DX_RULES
 from .threads import _NAGOThread
 
@@ -407,16 +408,22 @@ def _prepare_game_dir(gid, target: Path) -> Path:
     return folder
 
 
-def reshade_forget_game(gid) -> None:
-    """The entry left NAGO. Its folder goes only if it holds nothing the user
-    made: presets and screenshots stay."""
+def reshade_forget_game(gid, name: str = "") -> None:
+    """The game left the library, to History or for good: its folder goes to the
+    Trash, presets included. The owner wants nothing left behind."""
+    from .removal import _move_to_trash     # late: removal is a heavy import
     try:
         folder = reshade_game_dir(gid)
-        if folder.is_dir() and all(p.name == "ReShade.ini" or p.name.startswith("ReShade.log")
-                                   for p in folder.iterdir()):
-            shutil.rmtree(folder, ignore_errors=True)
-    except (OSError, ValueError):
-        pass
+        if not folder.is_dir():
+            return
+        # In the Trash a bare "12" would say nothing.
+        named = folder.with_name(f"{slugify(name)}_ReShade_{gid}")
+        folder.rename(named)
+        if not _move_to_trash(named):
+            named.rename(folder)
+            _NAGOLog.session(f"[warn] reshade: couldn't move {folder} to the Trash")
+    except (OSError, ValueError) as exc:
+        _NAGOLog.session(f"[warn] reshade: {gid}'s folder is still there: {exc}")
 
 
 # ── Into the game folder ──────────────────────────────────────────────────────

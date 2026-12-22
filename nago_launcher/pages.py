@@ -638,12 +638,21 @@ class HistoryPage(QWidget):
             if con.execute("DELETE FROM history WHERE id=?", (hid,)).rowcount != 1:
                 con.close()
                 return
+            # History kept a Steam game's OptiScaler settings for a restore.
+            opti_id = int(row.get("steam_opti_id") or 0)
+            if opti_id and con.execute(
+                    "SELECT 1 FROM games WHERE id=? OR steam_opti_id=? UNION ALL "
+                    "SELECT 1 FROM history WHERE steam_opti_id=?", (opti_id,) * 3).fetchone():
+                opti_id = 0                 # another entry still uses them
             con.commit()
             con.close()
         except Exception as e:
             _NAGOLog.session(f"[history] remove {hid}: {e}")
             NAGOMessageBox.critical(self, "Remove from History", str(e))
             return
+        if opti_id:
+            from .optiscaler import optiscaler_forget_game
+            optiscaler_forget_game(opti_id)
         self.prefixes_changed.emit()
         _hi = (row.get("icon_path") or "").strip()
         if _hi and Path(_hi).resolve().is_relative_to(ART_PATH.resolve()):

@@ -130,7 +130,8 @@ See cases_dialog.py for the rendered height check.
 the full generated line to Steam. WINEDLLOVERRIDES previews the loader and
 --nago-dll marks only NAGO's addition so the wrapper can adjust ASI Auto or
 skip deployment. History keeps steam_opts and steam_opti_id for the same
-App ID so old Steam lines and per-game INIs still work. Keep the Steam handoff
+App ID so old Steam lines and per-game INIs still work. Removing the History
+row drops the INI, unless another entry uses that id. Keep the Steam handoff
 unchanged. Require a unique game executable, preserve existing overrides
 and skip conflicting files or symlinks. Never nest the wrapper or hardcode a
 list of loader DLLs. Deployment journals exact links before creation and retains offline
@@ -144,8 +145,9 @@ OptiScaler's deployed.json, so there is one cleanup for both: never give
 ReShade its own journal. With NAGO's OptiScaler on (reshade_deploy's opti_gen)
 it joins that record as ReShade64.dll with LoadReshade=true for that run only,
 since both want dxgi.dll. RESHADE_BASE_PATH_OVERRIDE keeps ini, presets and log
-in tools/reshade/games/<id>, never in the game folder. That folder is kept on
-removal if it holds presets. effects/ is the user's apart from the two _PACKS.
+in tools/reshade/games/<id>, never in the game folder. That folder goes to
+the Trash when the game is deleted or moved to History (owner: nothing may be
+left behind, presets included). effects/ is the user's apart from the two _PACKS.
 The setup exe is only read as a zip, never run. The version comes from GitHub
 tags. The files exist only on reshade.me, without published checksums.
 d3dcompiler_47 is pinned to a mozilla/fxc2 commit and hash. Steam keeps the

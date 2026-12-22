@@ -218,7 +218,7 @@ runs the original command. A sandboxed Steam client must be able to access
 NAGO, its Python interpreter, data and game directories.
 
 Moving a Steam game to History and restoring the same App ID preserves its
-Steam settings and per-game INI. After a crash, NAGO retries cleanup on startup,
+Steam settings and OptiScaler INI, until you remove it from History too. After a crash, NAGO retries cleanup on startup,
 when saving Steam settings, or on the next managed launch. If the library drive
 was offline, reconnect it first. You can check the deployment and cleanup
 messages in `logs/steam-optiscaler-<appid>.log` under NAGO's data folder.
@@ -244,8 +244,8 @@ ReShade. With NAGO's OptiScaler on, OptiScaler loads ReShade. It works with
 DirectX 9 to 12 and OpenGL, not with Vulkan games.
 
 Presets and screenshots stay in a folder per game: right-click the game →
-**Open → ReShade Folder** (after its first run). Removing a game keeps that
-folder if it has presets or screenshots in it. To add effects for all games,
+**Open → ReShade Folder** (after its first run). Deleting a
+game or moving it to History sends that folder to the Trash. To add effects for all games,
 right-click ReShade's button in Settings → Tools → **Open effects folder** and
 give yours their own subfolder. Updates replace only *Standard effects* and
 *SweetFX*.
