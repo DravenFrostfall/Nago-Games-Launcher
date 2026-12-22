@@ -52,12 +52,6 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 *Settings, General tab*
 <img src="screenshots/settings-general.webp" width="800"/>
 
-*Edit Game, Proton tab*
-<img src="screenshots/edit-proton.png" width="500"/>
-
-*Add Game*
-<img src="screenshots/add-game.png" width="500"/>
-
 ---
 
 ## Requirements

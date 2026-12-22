@@ -43,7 +43,7 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   other widths.
   requirements.txt holds the tested version range: raise the upper bound only
   after the suite passes. README screenshots (.webp) are the owner's own from
-  22 Dec. edit-proton.png and add-game.png are offscreen renders.
+  22 Dec.
 - **Menu shortcut** — add_to_menu.py writes nago-launcher.desktop and replaced
   the hand-edited template. It checks that the chosen Python can import NAGO's
   packages, since Terminal=false hides that error. An older shortcut is kept
