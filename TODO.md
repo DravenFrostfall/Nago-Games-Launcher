@@ -54,11 +54,6 @@ dropdowns, dialogs and the main window's rounded corners.
   considering rollout, resolve its scrolling cost and test live selection,
   drag ordering and launch targeting against the production grid.
 
-## README
-
-- [ ] Replace the June library screenshot (`screenshots/MAIN-…png`) with a
-  current one from the owner's library. Its caption says it is older.
-
 ## Theme ideas
 
 Shown to the owner as mockups on 22 Dec, not approved yet. Colours are

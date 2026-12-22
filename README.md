@@ -40,17 +40,23 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 
 ## Screenshots
 
-*Main library view (June 2026, slightly older interface)*
-<img src="https://raw.githubusercontent.com/DravenFrostfall/Nago-Games-Launcher/099427f93701dc87deb40537847e2564d6bf0291/screenshots/MAIN-Screenshot_20260623_220227.png" width="800"/>
+*Library*
+<img src="screenshots/library.webp" width="800"/>
+
+*Edit Game, Display tab*
+<img src="screenshots/edit-display.webp" width="800"/>
+
+*Edit Game, Save backups tab*
+<img src="screenshots/edit-save-backups.webp" width="800"/>
+
+*Settings, General tab*
+<img src="screenshots/settings-general.webp" width="800"/>
 
 *Edit Game, Proton tab*
 <img src="screenshots/edit-proton.png" width="500"/>
 
 *Add Game*
 <img src="screenshots/add-game.png" width="500"/>
-
-*Settings, General tab*
-<img src="screenshots/settings-general.png" width="500"/>
 
 ---
 
