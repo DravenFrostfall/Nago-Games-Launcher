@@ -267,6 +267,7 @@ class SteamControls:
         # Older Steam entries only supported Proton. Auto omits the DLL variable.
         self._st_saved_opti = d.get("opti_nago") if isinstance(d.get("opti_nago"), str) else ""
         self._st_auto = d.get("opti_dll") == "auto"
+        self._st_saved_reshade = d["reshade"] if isinstance(d["reshade"], str) else ""
         if not self._st_saved_opti and d.get("opti_dll"):
             self._st_saved_opti = ("dxgi.dll" if self._st_auto else str(d["opti_dll"])) + "+proton"
 
@@ -347,6 +348,9 @@ class SteamControls:
             "fsr4_ver":  self._st_fsr4_combo.currentData() or "",
             "opti_dll":  ("auto" if self._st_auto else setting.split("+")[0]) if proton else "",
             "opti_nago": setting if not proton else "",
+            # The row is built after these controls. Until then: as saved.
+            "reshade":   (self.reshade.value() if getattr(self, "reshade", None)
+                          else self._st_saved_reshade),
             "env":       self._st_env_input.text().strip(),
             "args":      self._st_args_input.text().strip(),
         }

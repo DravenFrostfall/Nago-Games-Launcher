@@ -35,6 +35,10 @@ All rules live in this file. `CLAUDE.md` only points here.
   the user removes them manually. Preserve shortcuts through History.
 - Keep artwork sharp. Prepare covers for their exact display area at the
   window's pixel ratio. Avoid a second resize when painting cached images.
+- No window grows without the owner's say-so, ever. Tell them clearly first.
+  Before proposing or adding a control, render the real window at its normal
+  size and measure its height and scrolling before and after. Make room by
+  compacting what is there. Never shrink text for it.
 - No tiny text. The owner has asked for this many times. Nothing anywhere
   is smaller than 13px (`MIN_TEXT_PX` in common.py; tests/test_text_floor.py
   fails on any literal size below it, and computed sizes must clamp to it).

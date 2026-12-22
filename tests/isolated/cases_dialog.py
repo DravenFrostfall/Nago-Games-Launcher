@@ -501,6 +501,9 @@ class DialogTests(DialogCase):
         dialog.show()
         for key in ("game", "display", "game", "display"):
             dialog._v2_go(key)
+            # Twice: the first pass after show() still has the height of the
+            # 800 px test screen.
+            self.app.processEvents()
             self.app.processEvents()
             pane = dialog._v2_pages[key]
             if key == "game":

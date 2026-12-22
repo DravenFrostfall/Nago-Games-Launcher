@@ -18,7 +18,7 @@ DEFAULTS = {
     "mangohud": 0, "fps_limit": 0,
     "gamescope": 0, "gs_w": "", "gs_h": "", "gs_r": "", "gs_probed": "",
     "hdr": 0,
-    "fsr4_ver": "", "opti_dll": "", "opti_nago": "",
+    "fsr4_ver": "", "opti_dll": "", "opti_nago": "", "reshade": "",
     "env": "", "args": "",
 }
 
@@ -281,10 +281,10 @@ def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
     # the same slip.
     if _extra:
         _extra = re.sub(r"(?i)\s*%command%\s*", " ", _extra).strip()
-    managed = opts.get("opti_nago") and str(game_id).isdigit() and str(appid).isdigit()
+    managed = (opts.get("opti_nago") or opts.get("reshade")) and str(game_id).isdigit() and str(appid).isdigit()
     added = ""
     if managed:
-        name = loader_name(opts["opti_nago"])
+        name = loader_name(opts["opti_nago"] or "")
         if name:
             _extra, added = _line_overrides(_extra, name)
     if _gs_on:

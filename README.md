@@ -27,6 +27,7 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 - **Per-game fixes** — ntsync and fsync, Wayland, wined3d, wow64, SDL controllers, Vulkan for old DirectX games, and Japanese locale. NAGO checks what your Proton build supports
 - **FSR 4 / OptiScaler** — FSR 4 upgrade per game, and NAGO-managed [OptiScaler](https://github.com/optiscaler/OptiScaler): installed and updated from Settings → Tools, placed next to the game's exe only while it runs, so store launchers (Rockstar, EA, Ubisoft) never load it. Loads as a DLL name or as `OptiScaler.asi` through an ASI loader (NAGO's Ultimate ASI Loader, or one a mod already installed), with optional [OptiPatcher](https://github.com/optiscaler/OptiPatcher)
 - **MangoHud** — per game, kept off store launcher windows
+- **ReShade** — downloaded once from Settings → Tools, turned on per game, and linked next to the game's exe only while it runs. See [ReShade](#reshade)
 - **Custom launch options** — pre/post launch commands, environment variable overrides
 - **Categories** — organize your library with custom categories
 - **Drag and drop** — reorder game cards by dragging
@@ -107,6 +108,7 @@ You choose when to install an update. If you use system
 Winetricks, right-click its button to fetch a separate NAGO copy.
 
 - [OptiScaler](https://github.com/optiscaler/OptiScaler) — upscaler swap (DLSS/FSR/XeSS). Its releases are `.7z` archives, so unpacking needs **7-Zip** (`sudo dnf install 7zip` on Fedora, `sudo pacman -S 7zip` on Arch) or `bsdtar`. Install Ultimate ASI Loader and [OptiPatcher](https://github.com/optiscaler/OptiPatcher) separately if needed. Choose Stable or Nightly here and select NAGO or Proton per game in Edit → Display.
+- [ReShade](https://reshade.me) — post-processing effects, with the Standard and SweetFX effect packs. See [ReShade](#reshade)
 - [comet](https://github.com/imLinguin/comet) — GOG achievements and online features
 
 ### Proton
@@ -221,6 +223,38 @@ when saving Steam settings, or on the next managed launch. If the library drive
 was offline, reconnect it first. You can check the deployment and cleanup
 messages in `logs/steam-optiscaler-<appid>.log` under NAGO's data folder.
 
+## ReShade
+
+Install it once in **Settings → Tools**. That downloads the standard and add-on
+versions from reshade.me, two effect packs and Microsoft's shader compiler. All
+games share them.
+
+Then turn it on in **Edit Game → Game**:
+
+- **Standard** has the effects. Some anti-cheat systems object to it too.
+- **Add-on** also loads mods made for ReShade, such as RenoDX. Put those next
+  to the game's exe. Single-player games only: anti-cheat can ban you for it.
+- **Load as** is the file name the game loads. Auto picks it from what the game
+  draws with. Try another name if ReShade doesn't appear.
+
+Press **Home** in the game to open ReShade's menu. NAGO links the files into the
+game folder at Play and removes the links after you quit. If the game already
+has its own file under that name, NAGO leaves it alone and starts without
+ReShade. With NAGO's OptiScaler on, OptiScaler loads ReShade. It works with
+DirectX 9 to 12 and OpenGL, not with Vulkan games.
+
+Presets and screenshots stay in a folder per game: right-click the game →
+**Open → ReShade Folder** (after its first run). Removing a game keeps that
+folder if it has presets or screenshots in it. To add effects for all games,
+right-click ReShade's button in Settings → Tools → **Open effects folder** and
+give yours their own subfolder. Updates replace only *Standard effects* and
+*SweetFX*.
+
+For a Steam game, copy the generated line into its Launch Options after turning
+ReShade on, as described under [Steam OptiScaler](#steam-optiscaler). Changing
+the version or the file name later needs only a save in NAGO. An old line still
+starts the game normally after you turn ReShade off.
+
 ## Companion apps
 
 In **Edit Game → Game**, open **Companion app** to choose a native Linux tool
@@ -297,6 +331,8 @@ Tools NAGO downloads and runs for you (each from its own official source):
 | [OptiScaler](https://github.com/optiscaler/OptiScaler) | Swaps DLSS, FSR and XeSS | GPL-3.0 |
 | [OptiPatcher](https://github.com/optiscaler/OptiPatcher) | OptiScaler plugin | MIT |
 | [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) | Loads OptiScaler in ASI mode | MIT |
+| [ReShade](https://github.com/crosire/reshade) | Effects in games | BSD-3-Clause |
+| [SweetFX](https://github.com/CeeJayDK/SweetFX) | Effect pack for ReShade | MIT |
 | [comet](https://github.com/imLinguin/comet) | GOG achievements, friends, lobbies | Apache-2.0 |
 
 Tools NAGO works with that you install yourself:

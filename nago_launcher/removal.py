@@ -104,7 +104,7 @@ _ARCHIVE_PROCESS_COLS = (
     "mangohud_enabled", "fps_limit", "upscale_crop",
 )
 _ARCHIVE_RUNTIME_COLS = (
-    "launch_args", "env_vars", "fsr4_upgrade", "optiscaler_dll",
+    "launch_args", "env_vars", "fsr4_upgrade", "optiscaler_dll", "reshade",
     "use_wined3d", "use_wow64", "use_wayland", "no_esync", "no_fsync",
     "no_ntsync", "legacy_mediaconv", "video_decode_mode", "vn_jp_locale",
     "legacy_dx", "sdl_input",

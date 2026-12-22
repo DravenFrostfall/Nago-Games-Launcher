@@ -140,7 +140,7 @@ VERSION  = "1.1.0"
 # tests/test_text_floor.py fails on any literal size below it.
 MIN_TEXT_PX = 13
 
-BUILD    = "22-12-2026 09:01"
+BUILD    = "22-12-2026 19:49"
 
 def build_display(build: str = None) -> str:
     """BUILD for people: "08-11-2026 07:40" → "08 Nov 2026 07:40". The month
@@ -224,6 +224,10 @@ NAGO_MANUAL_BACKUPS     = NAGO_SAVE_BACKUPS / "manual"     # raw-copy fallback w
 # OptiPatcher's) live in OPTISCALER_GAMES/<game id>, inside the tool's folder.
 OPTISCALER_HOME  = TOOLS_HOME / "optiscaler"
 OPTISCALER_GAMES = OPTISCALER_HOME / "games"
+# ReShade, the same way (reshade.py). RESHADE_GAMES/<game id> holds a game's
+# ReShade.ini, presets and log.
+RESHADE_HOME     = TOOLS_HOME / "reshade"
+RESHADE_GAMES    = RESHADE_HOME / "games"
 OPTISCALER_GAMES_OLD = NAGO_HOME / "optiscaler"     # before 10-12-2026; moved at start
 
 

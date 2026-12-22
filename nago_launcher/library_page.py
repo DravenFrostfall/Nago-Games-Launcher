@@ -30,6 +30,7 @@ from .prefix import (
     prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix, slugify,
 )
 from .optiscaler import optiscaler_forget_game, reconcile_steam
+from .reshade import reshade_forget_game
 from .tools import SteamPlaytimeWorker
 from . import backup_engine as _engine
 from .backup_ui import run_job
@@ -656,7 +657,9 @@ class LibraryPage(QWidget, LibraryThumbnails):
         _wipe_entry_data(game)
         steam = game.get("game_type") == "steam"
         if not (steam and to_history):
-            optiscaler_forget_game((game.get("steam_opti_id") or gid) if steam else gid)
+            files_id = (game.get("steam_opti_id") or gid) if steam else gid
+            optiscaler_forget_game(files_id)
+            reshade_forget_game(files_id)
         self.lifecycle.forget(gid)
         self._all_games = [g for g in self._all_games if g["id"] != gid]
         self._game_cats.pop(gid, None)

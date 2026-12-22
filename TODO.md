@@ -27,6 +27,10 @@ dropdowns, dialogs and the main window's rounded corners.
   for a few minutes after quitting. The first number must not grow.
 - Import from GOG Galaxy: Baldur's Gate 3, Skyrim SE and Witcher 3 show and
   start the game's exe instead of its launcher.
+- ReShade: a DirectX 11 or 12 game and an old DirectX 9 one. Home opens the menu,
+  effects compile, and a preset is still there on the next run. Then one game with
+  OptiScaler on too, and one through Steam. The Game Log says whether it loaded,
+  and the game folder is clean after quitting.
 - Run `python3 add_to_menu.py` on Fedora KDE: NAGO opens from the menu with its
   icon, no terminal window, and the bouncing cursor stops.
 - Quit NAGO while a GOG game with comet runs (achievements arrive) and while

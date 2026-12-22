@@ -114,20 +114,23 @@ class UpdateTests(DesktopCase):
         self.replace(extensions, "get_asi_loader_version", return_value="v10.1.2")
         self.replace(extensions, "get_optipatcher_version", return_value="2026-12-10-abcdef12")
         self.replace(extensions, "get_optiscaler_version", return_value="v1.0")
+        self.replace(extensions, "get_reshade_version", return_value="6.9.1")
         install = self.replace(settings_page.SettingsPage, "_install_winetricks")
         refresh = self.replace(settings_page.SettingsPage, "_refresh_ludusavi_db_quietly")
         page = self.page()
         self.open_tools(page)
-        self.assertEqual(self.factory.call_count, 7)
+        self.assertEqual(self.factory.call_count, 8)
         refresh.assert_not_called()
         self.assertEqual(page._wt_install_btn.text(), "Check")
         for key, result in {"asi": "v10.1.3", "patcher": "2026-12-14-123abcde",
                             "umu": "v1.1", "wt": "changed:20260125-next", "lud": "v1.0",
-                            "opti:stable": "v1.0", "comet": ""}.items():
+                            "opti:stable": "v1.0", "comet": "",
+                            "reshade": "6.10.0"}.items():
             page._tool_checks[key].complete(result)
         for name in updates.NAMES:
             btn = getattr(page, f"_{name}_install_btn")
-            self.assertEqual(btn.text(), "Update" if name in ("asi", "patcher", "umu", "wt") else "Check")
+            self.assertEqual(btn.text(), "Update" if name in ("asi", "patcher", "umu", "wt", "reshade")
+                             else "Check")
         install.assert_not_called()
         page._wt_install_btn.click()
         install.assert_called_once()

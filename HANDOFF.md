@@ -13,6 +13,9 @@ is only on `develop`, as are the fixes from the 22 Dec whole-app review.
 Continue there. Check Git for
 later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 
+- **ReShade, 22 Dec** — Built for Proton, GOG and Steam, see "ReShade" below.
+  The download was run against the real reshade.me (6.9.1). No game has run
+  with it yet: see TODO.md.
 - **Performance** — [Idle CPU and memory improvements](docs/performance-phase4.md#step-6--idle-cpu-and-memory) are in place. Keep the production grid. Test fast scrolling, 200% artwork,
   mixed-scale moves, tray restore and a long session on KDE Wayland.
 - **Launchers** — Stage 7 hardware measurements are in progress. RDR2
@@ -136,6 +139,21 @@ See logs/steam-optiscaler-<appid>.log and cases_steam_opti.py. Still verify
 real Steam Proton, pressure-vessel visibility, Insert, plugin loading, INI save,
 handoff, normal exit and Steam Stop.
 
+**ReShade** — reshade.py downloads it and puts it in place. The links go into
+OptiScaler's deployed.json, so there is one cleanup for both: never give
+ReShade its own journal. With NAGO's OptiScaler on (reshade_deploy's opti_gen)
+it joins that record as ReShade64.dll with LoadReshade=true for that run only,
+since both want dxgi.dll. RESHADE_BASE_PATH_OVERRIDE keeps ini, presets and log
+in tools/reshade/games/<id>, never in the game folder. That folder is kept on
+removal if it holds presets. effects/ is the user's apart from the two _PACKS.
+The setup exe is only read as a zip, never run. The version comes from GitHub
+tags. The files exist only on reshade.me, without published checksums.
+d3dcompiler_47 is pinned to a mozilla/fxc2 commit and hash. Steam keeps the
+choice in steam_opts ("reshade"). Other types use the games.reshade column.
+The Steam line has no ReShade preview because the wrapper picks the name at launch.
+The row's warning sits beside "Game uses:". Under the row it made the tab scroll.
+On screens under about 890 px high the Game tab scrolls. See cases_reshade.py.
+
 **Steam Edit Game** — Keep the title and App ID in one read-only field,
 including uninstalled games. Use Open → Game Folder from the card. Keep
 “Managed by Steam” beside Install folder. Omit the Steam store URL field.
@@ -245,7 +263,7 @@ Dark tool tiles and painted game cards share DARK_CARD_BG.
 The owner asked for it lighter on 22 Dec: `#242529` on screen, just above the
 panel (`#212328`) and still below buttons and disabled fields.
 
-Settings → Tools uses two columns with full-width OptiScaler and GOG comet
+Settings → Tools uses two columns with full-width OptiScaler, ReShade and GOG comet
 tiles. Keep action widths fixed. Only opening Tools or selecting an installed
 OptiScaler channel triggers automatic release checks, once per 30 days per
 tool/channel. tool-updates.json keeps attempts separate from successful
@@ -255,10 +273,12 @@ bypass the cooldown. Winetricks checks compare script contents even when
 the version string is unchanged. Fetching a managed copy alongside system
 Winetricks is a separate right-click action. See cases_updates.py.
 Install only on explicit click, including after a channel change. NW.js stays local.
-The GOG comet header shows the sign-in link only while signed out. It
-opens the browser and arms clipboard detection for two minutes.
-Hide the idle GOG note once comet is installed. Keep progress and errors
-visible. NAGO skips comet when the saved player name is blank.
+The GOG comet card is one line and shows only the current step (_show_gog_step):
+sign-in link, then paste box, then player name and Sign out. The link opens the
+browser and arms clipboard detection for two minutes. Messages use one elided
+line under it, full text on hover. The Settings window must stay 749 px high at
+every step (cases_settings.py): the next full row would make it jump by 80.
+NAGO skips comet when the saved player name is blank.
 Stage 4 skips worker pools for cached Gamescope support and fresh GOG
 credentials. Overlap only a due refresh with display setup, never a user
 hook. Keep the final credential and port checks. Test real GOG launches

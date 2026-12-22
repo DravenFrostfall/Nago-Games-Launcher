@@ -18,49 +18,41 @@ class GogTools:
     def _refresh_comet_status(self):
         ver = get_comet_version()
         self._show_tool("comet", ver)
+        self._comet_ready = bool(ver)
         self._refresh_gog_login_state()
-        self._sync_gog_block(bool(ver))
-
-    def _sync_gog_block(self, installed: bool):
-        """The GOG sign-in and player name only matter to comet: greyed out
-        until it's installed. Sign out stays usable, so a leftover sign-in can
-        always be removed."""
-        for w in (self._gog_login_link, self._gog_code_input, self._gog_submit_btn,
-                  self.comet_username_input):
-            w.setEnabled(installed)
-        # Rich-text links keep their active colour even on a disabled QLabel.
-        self._gog_login_link.setText(
-            '<a href="login">Sign in on gog.com</a>' if installed else "Sign in on gog.com")
-        self._comet_ready = installed
-        self._gog_note.setText("" if installed else "Install comet to sign in to GOG")
-        self._gog_note.setVisible(not installed)
 
     def _refresh_gog_login_state(self):
-        """Show sign-in vs signed-in. gog_is_logged_in() only checks that a
-        refresh token is on disk — it deliberately does not call GOG, so this
-        stays free to run on every Settings open."""
-        logged_in = gog_is_logged_in()
-        for w in (self._gog_code_input,
-                  self._gog_login_link, self._gog_submit_btn):
-            w.setVisible(not logged_in)
-        self._gog_logout_btn.setVisible(logged_in)
-        # The whole sign-in row folds away once signed in (not just its
-        # buttons), so it leaves no empty gap.
-        self._gog_signin_row.setVisible(not logged_in)
-        if logged_in:
-            name = self.comet_username_input.text().strip()
-            self._gog_status(f"Signed in as {name}." if name else "Signed in.")
+        """Back to the step this sign-in is at, without a message.
+        gog_is_logged_in() only checks that a refresh token is on disk — it
+        deliberately does not call GOG, so this stays free to run on every
+        Settings open."""
+        if gog_is_logged_in():
+            self._show_gog_step("in")
         else:
-            self._gog_status("Not signed in.")
+            self._show_gog_step("out" if self._comet_ready else "")
+        self._gog_note.hide()
 
-    def _gog_status(self, text: str, full: str = ""):
-        """Show transient progress or errors in the visible GOG note."""
+    def _show_gog_step(self, step: str):
+        """The card is one line, so it shows only what this step needs: "out"
+        the sign-in link, "paste" the box for the address, "in" the player
+        name and Sign out. Nothing until comet is installed. A leftover
+        sign-in still shows "in" then, so it can be removed."""
+        self._gog_step = step
+        for shown_at, widgets in (
+                ("out", (self._gog_login_link,)),
+                ("paste", (self._gog_code_input, self._gog_submit_btn)),
+                ("in", (self.comet_username_input, self._gog_logout_btn))):
+            for w in widgets:
+                w.setVisible(step == shown_at)
+        self._gog_login_link.setText('<a href="login">Sign in on gog.com</a>')
+        self.comet_username_input.setEnabled(self._comet_ready)
+
+    def _gog_status(self, text: str):
+        """Progress or an error, in the line under the card."""
         try:
-            if text.startswith("Signed in") or text == "Not signed in.":
-                self._sync_gog_block(getattr(self, "_comet_ready", True))
-            else:
-                self._gog_note.setText(full or text)
-                self._gog_note.show()
+            # One line, whatever the error looks like.
+            self._gog_note.setText(" ".join(text.split()))
+            self._gog_note.setVisible(bool(text))
         except RuntimeError:
             pass
 
@@ -108,10 +100,9 @@ class GogTools:
         """
         QDesktopServices.openUrl(QUrl(GOG_LOGIN_URL))
         self._arm_gog_clipboard()
+        self._show_gog_step("paste")
         self._gog_status(
-            "Watching clipboard…",
-            "Copy the full address after signing in. NAGO watches for it for 2 minutes."
-        )
+            "Copy the full address after signing in. NAGO watches for it for 2 minutes.")
         self._gog_code_input.setFocus()
 
     def _arm_gog_clipboard(self):
@@ -146,13 +137,23 @@ class GogTools:
         if t is not None:
             t.stop()
 
+    def _leave_gog_signin(self):
+        """Tools is no longer on screen: stop watching the clipboard, and start
+        from the link next time instead of an empty paste box."""
+        self._disarm_gog_clipboard()
+        if self._gog_step == "paste" and self._gog_submit_btn.isEnabled():
+            self._gog_code_input.clear()
+            self._refresh_gog_login_state()
+
     def _on_gog_clip_timeout(self):
         self._disarm_gog_clipboard()
         try:
             if not gog_is_logged_in():
-                self._gog_status(
-                    "Stopped watching.",
-                    "Clipboard check ended. Paste the URL or use the sign-in link again.")
+                if self._gog_code_input.text().strip():
+                    self._gog_status("Clipboard check ended. Press Sign in to use the pasted URL.")
+                else:
+                    self._show_gog_step("out")
+                    self._gog_status("Clipboard check ended. Use the link to try again.")
         except RuntimeError:
             pass
 
@@ -175,9 +176,7 @@ class GogTools:
     def _on_gog_submit_code(self):
         code = gog_extract_code(self._gog_code_input.text())
         if not code:
-            self._gog_status(
-                "Not a GOG code.",
-                "That doesn't look like a GOG redirect URL or code.")
+            self._gog_status("That doesn't look like a GOG redirect URL or code.")
             return
         self._gog_code_input.setEnabled(False)
         self._gog_submit_btn.setEnabled(False)
@@ -199,6 +198,10 @@ class GogTools:
             self._gog_submit_btn.setEnabled(True)
             self._gog_code_input.clear()   # code is spent; never keep it around
             self._refresh_gog_login_state()
+            if not self.comet_username_input.text().strip():
+                self._gog_status("Signed in. Enter the player name games should show, "
+                                 "then Save.")
+                self.comet_username_input.setFocus()
         except RuntimeError:
             return
 
@@ -208,8 +211,8 @@ class GogTools:
             self._gog_code_input.setEnabled(True)
             self._gog_submit_btn.setEnabled(True)
             self._gog_code_input.clear()   # codes are single-use; a retry needs a new one
-            self._gog_status("Sign-in failed.",
-                             msg + " Get a fresh code and try again.")
+            self._show_gog_step("out")     # a fresh code starts at the link
+            self._gog_status(f"Sign-in failed. {msg} Use the link to try again.")
         except RuntimeError:
             return
 

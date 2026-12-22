@@ -36,7 +36,8 @@ from .optiscaler import (
     parse_opti_setting, PROTON_OPTISCALER_ENV, PROTON_OPTISCALER_NAMES,
     proton_supports_optiscaler,
 )
-from .common import OPTISCALER_HOME
+from .common import OPTISCALER_HOME, RESHADE_HOME
+from .reshade import reshade_deploy
 from .prefix_paths import wine_data_root
 from .prefix import (
     mangohud_add_launcher_blacklist, mangohud_fps_cycle,
@@ -393,6 +394,7 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
     (prefix-wide) when that route is chosen."""
     game, env = plan.game, plan.env
     dll = (game.get("optiscaler_dll") or "").strip()
+    gen = None
     windows = plan.gtype in ("proton", "gog") and plan.runner.kind != "nwjs"
     if dll and windows:
         route, why = optiscaler_route(dll, system_wine=plan.runner.kind == "wine")
@@ -401,7 +403,9 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
         elif route == "proton":
             _optiscaler_proton(plan, dll, why)
         elif env.get("WINEPREFIX"):
-            _optiscaler_nago(plan, dll)
+            gen = _optiscaler_nago(plan, dll)
+    if windows and not game.get("is_tool") and env.get("WINEPREFIX"):
+        _reshade(plan, gen)
     if plan.pfx:            # Proton or System Wine ran it
         no_wine_menu_entries(env)
     report_env(plan)
@@ -436,17 +440,13 @@ def _optiscaler_proton(plan: LaunchPlan, dll: str, why: str) -> None:
                         + ", ".join(skipped) + " — skipped.")
 
 
-def _optiscaler_nago(plan: LaunchPlan, dll: str) -> None:
-    env, game = plan.env, plan.game
-    res = optiscaler_deploy(game, dll, env["WINEPREFIX"])
-    if res is None:
-        return
-    # Its DLL name (or the ASI loader's) joins your first n,b group
-    # ("dinput8=n,b" → "dinput8,winmm=n,b"), else a new group. Names your
-    # own WINEDLLOVERRIDES already covers stay as you set them.
+def _add_overrides(env: dict, names: list) -> None:
+    """The names join your first n,b group ("dinput8=n,b" →
+    "dinput8,winmm=n,b"), else a new group. Names your own WINEDLLOVERRIDES
+    already covers stay as you set them."""
     wdo = env.get("WINEDLLOVERRIDES", "").strip()
     covered, _ = parse_dll_overrides(wdo)
-    add = [n for n in res["overrides"] if n.lower() not in covered]
+    add = [n for n in names if n.lower() not in covered]
     if add:
         groups = [g.strip() for g in wdo.split(";") if g.strip()]
         for i, g in enumerate(groups):
@@ -457,11 +457,37 @@ def _optiscaler_nago(plan: LaunchPlan, dll: str) -> None:
         else:
             groups.append(",".join(add) + "=n,b")
         env["WINEDLLOVERRIDES"] = ";".join(groups)
+
+
+def _reshade(plan: LaunchPlan, opti_gen) -> None:
+    """ReShade, linked in for this run (reshade.py). With NAGO's OptiScaler on
+    it joins that run's files (opti_gen) and its cleanup."""
+    env, game = plan.env, plan.game
+    res = reshade_deploy(game, game.get("reshade") or "", env["WINEPREFIX"], opti_gen)
+    if res is None:
+        return
+    _add_overrides(env, res["overrides"])
+    for key, value in res["env"].items():
+        env.setdefault(key, value)
+    _NAGOLog.launch(f"reshade        WINEDLLOVERRIDES={env['WINEDLLOVERRIDES']}")
+    _share_path(env, str(RESHADE_HOME))
+    if opti_gen is None:
+        optiscaler_cleanup_when_idle(game["id"], env["WINEPREFIX"], res["gen"])
+
+
+def _optiscaler_nago(plan: LaunchPlan, dll: str) -> "int | None":
+    """The run's number in the deployment record, None when nothing went in."""
+    env, game = plan.env, plan.game
+    res = optiscaler_deploy(game, dll, env["WINEPREFIX"])
+    if res is None:
+        return None
+    _add_overrides(env, res["overrides"])
     _NAGOLog.launch(f"optiscaler     WINEDLLOVERRIDES={env['WINEDLLOVERRIDES']}")
     _share_path(env, str(OPTISCALER_HOME))
     # Waits for the prefix to go idle, so a failed start, a launcher
     # hand-off and a normal exit all end the same way.
     optiscaler_cleanup_when_idle(game["id"], env["WINEPREFIX"], res["gen"])
+    return res["gen"]
 
 
 def apply_overlays(plan: LaunchPlan) -> None:

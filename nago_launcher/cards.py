@@ -30,6 +30,7 @@ from .menus import _make_menu_row, _make_submenu_row, _menu_stylesheet, _MenuHov
 from .prefix import PrefixLookupError, resolve_prefix
 from .saves_ui import _db_load_game, _ludusavi_sanitize_title, raw_source
 from .proton import _resolve_game_folder
+from .reshade import reshade_game_dir
 from .processes import _count_wineprefix_processes
 from . import theme  # live settings: read as theme.NAME so changes are seen
 
@@ -1617,6 +1618,13 @@ class GameCard(QFrame):
             companion_folder_act, _ = _make_menu_row(
                 open_sub, "folder-open", "Companion Folder", hover_sync=False)
             open_sub.addAction(companion_folder_act)
+        # Presets you download go in here. It exists once the game has run with
+        # ReShade on.
+        _shade_dir = reshade_game_dir(self.game.get("steam_opti_id") or self.game["id"])
+        shade_act = None
+        if _shade_dir.is_dir():
+            shade_act, _ = _make_menu_row(open_sub, "palette", "ReShade Folder", hover_sync=False)
+            open_sub.addAction(shade_act)
         if _bk_folder:
             open_bk_act, _ = _make_menu_row(open_sub, "floppy-disk", "Saves Backup", hover_sync=False)
             open_sub.addAction(open_bk_act)
@@ -1719,6 +1727,8 @@ class GameCard(QFrame):
 
         if action == launch_act and not _running:
             self.launch_requested.emit(self.game)
+        elif shade_act and action == shade_act:
+            subprocess.Popen(["xdg-open", str(_shade_dir)])
         elif companion and action in (companion_act, companion_folder_act):
             import html
             from . import companions

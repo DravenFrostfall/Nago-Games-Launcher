@@ -26,6 +26,7 @@ def _tools() -> list:
     from .common import LUDUSAVI_BIN, UMU_BIN, WINETRICKS_BIN
     from .gog import COMET_BIN
     from .optiscaler import asi_loader_file, optipatcher_file, optiscaler_installed_dir
+    from .reshade import get_reshade_version
     return [
         ("umu-launcher.txt", lambda: UMU_BIN.is_file(),
          _RAW + "Open-Wine-Components/umu-launcher/main/LICENSE"),
@@ -37,6 +38,10 @@ def _tools() -> list:
          _RAW + "optiscaler/OptiScaler/master/LICENSE"),
         ("OptiPatcher.txt", lambda: optipatcher_file() is not None,
          _RAW + "optiscaler/OptiPatcher/main/LICENSE"),
+        ("ReShade.txt", lambda: bool(get_reshade_version()),
+         _RAW + "crosire/reshade/main/LICENSE.md"),
+        ("SweetFX.txt", lambda: bool(get_reshade_version()),
+         _RAW + "CeeJayDK/SweetFX/master/LICENSE"),
         ("Ultimate-ASI-Loader.txt", lambda: asi_loader_file() is not None,
          _RAW + "ThirteenAG/Ultimate-ASI-Loader/master/license"),
         ("comet.txt", lambda: COMET_BIN.is_file(),

@@ -357,7 +357,7 @@ class MainWindow(QMainWindow):
             "_umu_ver_worker", "_wt_worker", "_lud_worker",
             "_upscaler_worker", "_winetricks_worker", "_run_in_prefix_worker",
             "_comet_worker", "_gog_worker",
-            "_opti_worker", "_patcher_worker", "_asi_worker",
+            "_opti_worker", "_patcher_worker", "_asi_worker", "_reshade_worker",
         )
         for owner in (getattr(self, "_settings_page_obj", None), self.library_page, self.tools_page,
                       self.library_page.lifecycle, self.tools_page.lifecycle):

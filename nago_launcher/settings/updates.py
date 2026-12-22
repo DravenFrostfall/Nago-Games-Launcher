@@ -5,16 +5,17 @@ import re
 import time
 
 from PyQt6 import sip
-from PyQt6.QtCore import QIODevice, QSaveFile, QTimer, Qt
+from PyQt6.QtCore import QIODevice, QSaveFile, QTimer, QUrl, Qt
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QMenu
 
-from .. import config, optiscaler, tools, tooltips as tips
+from .. import config, optiscaler, reshade, tools, tooltips as tips
 from ..logs import _NAGOLog
 
 INTERVAL = 30 * 86400
 NAMES = {"umu": "umu-launcher", "wt": "Winetricks", "lud": "Ludusavi",
          "comet": "comet", "opti": "OptiScaler", "patcher": "OptiPatcher",
-         "asi": "Ultimate ASI Loader"}
+         "asi": "Ultimate ASI Loader", "reshade": "ReShade"}
 
 
 def _read_checks():
@@ -46,6 +47,7 @@ def _worker(key):
     return {"umu": tools.UmuLatestVersionWorker, "wt": tools.WinetricksLatestVersionWorker,
             "lud": tools.LudusaviLatestVersionWorker, "comet": tools.CometLatestVersionWorker,
             "asi": optiscaler.ASILoaderLatestVersionWorker,
+            "reshade": reshade.ReShadeLatestVersionWorker,
             "patcher": optiscaler.OptiPatcherLatestVersionWorker}[key]()
 
 
@@ -107,6 +109,9 @@ class ToolUpdates:
                 menu.addAction("Check again", lambda: self._check_tool(name, manual=True))
             if name == "wt" and tools.winetricks_install_kind() == "system":
                 menu.addAction(tips.WT_FETCH, install)
+            if name == "reshade" and reshade.EFFECTS_DIR.is_dir():
+                menu.addAction("Open effects folder", lambda: QDesktopServices.openUrl(
+                    QUrl.fromLocalFile(str(reshade.EFFECTS_DIR))))
             if not menu.isEmpty():
                 menu.exec(button.mapToGlobal(pos))
             menu.deleteLater()

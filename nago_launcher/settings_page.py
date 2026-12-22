@@ -69,6 +69,8 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._patcher_ver_pill, self._patcher_install_btn = tool("patcher", lambda: self._xt_btn("patcher"))
         self._asi_ver_pill, self._asi_install_btn = tool("asi", lambda: self._xt_btn("asi"))
 
+        self._reshade_ver_pill, self._reshade_install_btn = tool("reshade", lambda: self._xt_btn("reshade"))
+
         # Which OptiScaler NAGO downloads and games use. Each channel keeps
         # its own copy, so switching back costs no download. 190 px: the
         # width that fits both labels at 1x and 2x.
@@ -80,6 +82,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         self._refresh_opti_status()
         self._xt_refresh("patcher")
         self._xt_refresh("asi")
+        self._xt_refresh("reshade")
         self._refresh_umu_status()
         self._refresh_winetricks_status()
         self._refresh_ludusavi_status()
@@ -153,7 +156,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         if self._v2_cur == "tools" and key != "tools":
             # The clipboard watcher must never outlive the tab that armed it.
             try:
-                self._disarm_gog_clipboard()
+                self._leave_gog_signin()
             except Exception:
                 pass
         self._v2_cur = key
@@ -187,7 +190,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         Saving disarms too (see _save).
         """
         try:
-            self._disarm_gog_clipboard()
+            self._leave_gog_signin()
         except Exception:
             pass
         super().hideEvent(event)

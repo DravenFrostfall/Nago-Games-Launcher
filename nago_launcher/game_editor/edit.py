@@ -490,17 +490,36 @@ class EditGameLayout:
             from .companion import CompanionField
             self.companion = CompanionField(self)
             v.addWidget(self._v2_field("Companion app", self.companion))
+        if not is_tool and cur in ("proton", "gog", "steam"):
+            from .reshade import ReShadeField
+            self.reshade = ReShadeField(self)
+            v.addWidget(self.reshade)
+            if not is_steam:
+                self.reshade.follow(
+                    self._active_exe_input().textChanged, self.gog_exe_input.textChanged,
+                    self.gog_combo.currentIndexChanged, self._opti_mode.changed)
         # Graphics API hint, pinned to the card's bottom-left corner the way
         # "Game supports:" is on the Display tab. Stretch and label share one
         # container so the page's row spacing isn't added above the label.
         _dx_lbl = self._dx_hint_label(is_tool)
-        if _dx_lbl is not None:
+        _shade = getattr(self, "reshade", None)
+        if _dx_lbl is not None or _shade is not None:
             _tail = QWidget()
             _tl = QVBoxLayout(_tail)
             _tl.setContentsMargins(0, 0, 0, 0)
             _tl.setSpacing(0)
             _tl.addStretch(1)
-            _tl.addWidget(_dx_lbl)
+            _foot = QHBoxLayout()
+            _foot.setSpacing(16)
+            if _dx_lbl is not None:
+                # Beside another label a wrapping one takes two lines, and the
+                # tab has no height to spare. Four or more APIs may still wrap.
+                if _shade is not None and _dx_lbl.text().count(" | ") < 3:
+                    _dx_lbl.setWordWrap(False)
+                _foot.addWidget(_dx_lbl)
+            if _shade is not None:
+                _foot.addWidget(_shade.hint, 1)
+            _tl.addLayout(_foot)
             v.addWidget(_tail, 1)
         else:
             v.addStretch(1)

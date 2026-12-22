@@ -291,6 +291,10 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "optiscaler_dll":      "" if db_game_type == "steam" else (
                                dialog._opti_setting_from_ui()
                                if hasattr(dialog, "_opti_dll_combo") else ""),
+        # Steam's is in steam_opts. No row (Utilities, native): kept as it was.
+        "reshade":             "" if db_game_type == "steam" else (
+                               dialog.reshade.value() if getattr(dialog, "reshade", None)
+                               else dialog.game.get("reshade") or ""),
         "gog_id": gog_id,
         "tmp_prefix_identity": dialog._tmp_prefix_identity,
         "tmp_prefix_path":     str(dialog._tmp_prefix_path) if dialog._tmp_prefix_path else "",

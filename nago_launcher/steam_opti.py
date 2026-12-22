@@ -79,7 +79,7 @@ def _log(appid, message):
 
 def _prepare(gid, appid, command):
     from nago_launcher.common import DB_PATH
-    from nago_launcher import optiscaler as opti
+    from nago_launcher import optiscaler as opti, reshade
 
     if not (gid.isascii() and gid.isdecimal() and appid.isascii() and appid.isdecimal()):
         return None
@@ -98,7 +98,7 @@ def _prepare(gid, appid, command):
             _log(appid, "Cleanup pending, verify that the original drive is available")
             return None
     with closing(sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-        rows = db.execute("SELECT steam_opts FROM games WHERE game_type='steam' "
+        rows = db.execute("SELECT steam_opts, dx_seen, dx_last, dx_key FROM games WHERE game_type='steam' "
                           "AND exe_path=? AND is_tool=0 AND "
                           "CASE WHEN steam_opti_id>0 THEN steam_opti_id ELSE id END = CAST(? AS INTEGER)",
                           (appid, gid)).fetchall()
@@ -107,20 +107,39 @@ def _prepare(gid, appid, command):
         return None
     options = json.loads(rows[0][0] or "{}")
     setting = options.get("opti_nago")
-    if not setting or options.get("opti_dll") or opti.parse_opti_setting(setting)["proton"]:
+    if setting and (options.get("opti_dll") or opti.parse_opti_setting(setting)["proton"]):
+        setting = ""
+    shade = options.get("reshade")
+    if not setting and not shade:
         _log(appid, "NAGO mode disabled")
         return None
-    if os.getenv("PROTON_USE_OPTISCALER", "").strip().lower() not in ("", "0", "false", "no", "off"):
+    if setting and os.getenv("PROTON_USE_OPTISCALER", "").strip().lower() not in ("", "0", "false", "no", "off"):
         _log(appid, "Skipped: Proton OptiScaler enabled")
-        return None
+        setting = ""
+        if not shade:
+            return None
     target = _target(command, appid)
     if not target:
         _log(appid, "Skipped: launcher, native game or unverified executable")
         return None
     exe, prefix = target
     game = dict(id=gid, game_type="steam", exe_path=str(exe), _steam_target=exe.parent,
-                _steam_appid=appid)
-    result = opti.optiscaler_deploy(game, setting, prefix)
+                _steam_appid=appid, dx_seen=rows[0][1], dx_last=rows[0][2], dx_key=rows[0][3])
+    result = opti.optiscaler_deploy(game, setting, prefix) if setting else None
+    if result:
+        result.update(opti=True, env={})
+    if shade:
+        # OptiScaler is in already: a ReShade problem must not take it back out.
+        try:
+            extra = reshade.reshade_deploy(game, shade, prefix, result and result["gen"])
+        except Exception as exc:
+            _log(appid, f"ReShade unavailable ({type(exc).__name__}: {exc})")
+            extra = None
+        if extra and result:
+            result["overrides"] += extra["overrides"]
+            result["env"] = extra["env"]
+        else:
+            result = result or extra
     for line in opti._NAGOLog._launch_lines:
         _log(appid, line)
     if not result:
@@ -143,7 +162,7 @@ def run(gid, appid, command):
     try:
         result = _prepare(gid, appid, command)
     except Exception as exc:
-        _log(appid, f"OptiScaler unavailable ({type(exc).__name__}: {exc})")
+        _log(appid, f"OptiScaler and ReShade unavailable ({type(exc).__name__}: {exc})")
         result = None
     if not result:
         os.execvpe(command[0], command, os.environ)
@@ -151,12 +170,15 @@ def run(gid, appid, command):
     from nago_launcher import optiscaler as opti
     try:
         env = os.environ.copy()
-        env.pop("PROTON_USE_OPTISCALER", None)
+        if result.get("opti"):
+            env.pop("PROTON_USE_OPTISCALER", None)
+        for name, value in result["env"].items():
+            env.setdefault(name, value)
         for name in result["overrides"]:
             env["WINEDLLOVERRIDES"], _ = with_loader(env.get("WINEDLLOVERRIDES", ""), name)
         paths = env.get("STEAM_COMPAT_LIBRARY_PATHS", "").split(":")
-        if str(opti.OPTISCALER_HOME) not in paths:
-            env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(filter(None, paths + [str(opti.OPTISCALER_HOME)]))
+        paths += [str(p) for p in (opti.OPTISCALER_HOME, opti.RESHADE_HOME) if str(p) not in paths]
+        env["STEAM_COMPAT_LIBRARY_PATHS"] = ":".join(filter(None, paths))
         return subprocess.call(command, env=env)
     finally:
         try:

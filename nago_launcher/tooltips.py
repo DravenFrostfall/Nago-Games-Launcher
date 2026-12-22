@@ -730,6 +730,21 @@ ST_OPTI = ("For compatible Windows games running through Steam Proton. Avoid gam
            "NAGO uses a launch wrapper to add the files temporarily, with support for "
            "ASI loaders, OptiPatcher and this game's INI. Keep NAGO installed at this path.\n\n"
            "Proton uses the copy supplied by a compatible build. Select the build in Steam.")
+RESHADE = ("Colour, sharpening and other effects on top of the game. Press Home in the "
+           "game to open its menu.\n\n"
+           "NAGO adds it when the game starts and takes it out when you quit. Your presets "
+           "are kept per game: right-click the game → Open → ReShade Folder.\n\n"
+           "Add-on also loads mods made for ReShade, like RenoDX. Single-player games only. "
+           "Anti-cheat can ban you for it, and may object to Standard too.")
+RESHADE_STEAM = RESHADE + ("\n\nAfter turning it on, copy the line below into the game's "
+                           "Launch Options in Steam and save here.")
+RESHADE_LOAD_AS = ("The file name the game loads ReShade under. Auto picks it from what the "
+                   "game draws with. Try another if ReShade doesn't show up.\n\n"
+                   "Not used together with NAGO's OptiScaler, which loads ReShade itself.")
+RESHADE_ADDON_WARNING = (
+    "Use this in single-player games only. Add-ons can read the game's depth and memory, and "
+    "anti-cheat can ban you online for it.\n\n"
+    "For anything with multiplayer, pick Standard, and only if the game allows ReShade.")
 ST_ENV = ("Enter extra `VAR=value` pairs separated by spaces. Your values take precedence "
           "over matching variables in the generated line.")
 ST_ARGS = ("Enter options for the game. NAGO places them after `%command%` in Steam’s "
@@ -840,6 +855,10 @@ ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
             "Only needed for games set to load OptiScaler through an ASI loader "
             "(Edit → Display → OptiScaler → Load as). NAGO puts it next to the "
             "game's exe under the name you pick, while the game runs.")
+RESHADE_TOOL = ("Turn it on per game in Edit → Game.\n\n"
+                "Downloads the standard and add-on versions with ReShade's default effects. "
+                "Every game shares them. To add your own effects, right-click the button → "
+                "Open effects folder.")
 PATCHER_TOOL = ("Turn it on per game in Edit → Display.\n\n"
                 "Needs the game's OptiScaler set to NAGO (Edit → Display).")
 WT_FETCH = "Fetch NAGO's own Winetricks (a system one was found)"

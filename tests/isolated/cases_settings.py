@@ -479,7 +479,7 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         for _ in range(4):
             self.app.processEvents()
         tiles = pane.findChildren(QFrame, "toolTile")
-        self.assertEqual(len(tiles), 8)
+        self.assertEqual(len(tiles), 9)
         labels = {w.text() for w in pane.findChildren(QLabel)}
         self.assertIn("GOG comet", labels)
         self.assertFalse(labels.intersection({"GRAPHICS", "GOG"}))
@@ -487,7 +487,8 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         right = page._wt_install_btn.parentWidget()
         self.assertLess(left.geometry().right(), right.x())
         self.assertEqual(left.y(), right.y())
-        for wide in (page._opti_install_btn.parentWidget(), page._comet_install_btn.parentWidget()):
+        for wide in (page._opti_install_btn.parentWidget(), page._reshade_install_btn.parentWidget(),
+                     page._comet_install_btn.parentWidget()):
             self.assertEqual(wide.x(), left.x())
             self.assertEqual(wide.geometry().right(), right.geometry().right())
         button = page._umu_install_btn
@@ -516,26 +517,34 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         page.resize(580, 700)
         page.show()
         self.app.processEvents()
-        link = page._gog_login_link
-        self.assertFalse(link.isEnabled())
-        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
-        browser.assert_not_called()
-        page._sync_gog_block(True)
-        self.app.processEvents()
-        field = page._gog_code_input
+        link, field = page._gog_login_link, page._gog_code_input
         action = page._comet_install_btn
+        self.assertFalse(link.isVisible())
+        self.assertFalse(field.isVisible())
+        self.replace(gog, "get_comet_version", return_value="1.0")
+        page._refresh_comet_status()
+        self.app.processEvents()
+        self.assertTrue(link.isVisible())
+        self.assertFalse(field.isVisible())
         self.assertIs(link.parentWidget(), action.parentWidget())
         self.assertLess(page._comet_ver_pill.geometry().right(), link.x())
         self.assertLess(link.geometry().right(), action.x())
         self.assertLessEqual(abs(link.geometry().center().y() - action.geometry().center().y()), 1)
-        self.assertGreater(field.width(), page._gog_signin_row.width() * 0.7)
-        self.assertLess(link.mapTo(page, link.rect().bottomLeft()).y(),
-                        field.mapTo(page, field.rect().topLeft()).y())
         QTest.mouseClick(link, Qt.MouseButton.LeftButton)
         browser.assert_called_once_with(QUrl(gog.GOG_LOGIN_URL))
         self.assertTrue(page._gog_clip_armed)
+        self.app.processEvents()
+        # The paste box takes the link's place, on the same line.
+        self.assertFalse(link.isVisible())
+        self.assertTrue(field.isVisible())
+        self.assertLess(field.geometry().right(), page._gog_submit_btn.x())
+        self.assertLess(page._gog_submit_btn.geometry().right(), action.x())
+        self.assertIn("2 minutes", page._gog_note._full)
         page._v2_go("gen")
         self.assertFalse(page._gog_clip_armed)
+        page._v2_go("tools")
+        self.assertTrue(link.isVisible())
+        self.assertTrue(page._gog_note.isHidden())
 
     def test_tools_status_and_gog_signin_visibility(self):
         self.replace(gog, "get_comet_version", return_value="1.0")
@@ -548,7 +557,7 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.app.processEvents()
         action = page._comet_install_btn
         position = action.mapTo(page, action.rect().topLeft())
-        self.assertTrue(page._gog_signin_row.isHidden())
+        self.assertTrue(page._gog_code_input.isHidden())
         self.assertTrue(page._gog_login_link.isHidden())
         self.assertFalse(page._gog_logout_btn.isHidden())
         self.assertTrue(page.comet_username_input.isEnabled())
@@ -558,14 +567,55 @@ assert page._collect_global_env() == 'NAGO_FLAG=value=1'
         self.app.processEvents()
         self.assertTrue(page._gog_login_link.isVisible())
         self.assertEqual(action.mapTo(page, action.rect().topLeft()), position)
-        self.assertFalse(page._gog_signin_row.isHidden())
+        self.assertTrue(page._gog_code_input.isHidden())
+        self.assertTrue(page.comet_username_input.isHidden())
         self.assertTrue(page._gog_logout_btn.isHidden())
         self.assertTrue(page._gog_note.isHidden())
-        page._gog_status("Error", "Full message")
+        page._gog_status("Full message")
         self.assertTrue(page._gog_note.isVisible())
         self.assertEqual(page._gog_note.text(), "Full message")
         page._refresh_gog_login_state()
         self.assertTrue(page._gog_note.isHidden())
+
+    def test_settings_window_keeps_its_height_at_every_gog_step(self):
+        # The owner's rule: no window grows without their say-so (AGENTS.md).
+        from PyQt6.QtWidgets import QScrollArea
+        from nago_launcher import pages, theme
+        if self.app.primaryScreen().availableGeometry().height() < 800:
+            self.skipTest("the window is capped to this small screen")
+        theme._apply_stylesheet(self.app, profile.load_config())
+        self.addCleanup(self.app.setStyleSheet, "")
+        self.replace(gog.QDesktopServices, "openUrl", return_value=True)
+        version = self.replace(gog, "get_comet_version", return_value="1.0")
+        login = self.replace(gog, "gog_is_logged_in", return_value=False)
+        steps = {
+            "not installed": lambda p: None,
+            "signed out": lambda p: None,
+            "pasting": lambda p: p._on_gog_open_login(),
+            "failed": lambda p: p._on_gog_login_failed("A very long\nerror message. " * 20),
+            "signed in, no name": lambda p: p._on_gog_login_ok(),
+        }
+        for step, go in steps.items():
+            with self.subTest(step=step):
+                version.return_value = "" if step == "not installed" else "1.0"
+                login.return_value = step.startswith("signed in")
+                page = settings_page.SettingsPage(profile.load_config())
+                self.replace(page, "_tools_opened")
+                window = pages.SettingsDialog(page, None)
+                self.addCleanup(window.close)
+                window.show()
+                page._v2_go("tools")
+                go(page)
+                for _ in range(4):
+                    self.app.processEvents()
+                self.assertEqual(window.height(), 749)
+                self.assertFalse([a for a in window.findChildren(QScrollArea)
+                                  if a.isVisible() and a.verticalScrollBar().maximum()])
+                shown = [w for w in (page._gog_login_link, page._gog_code_input, page._gog_submit_btn,
+                                     page.comet_username_input, page._gog_logout_btn,
+                                     page._comet_install_btn) if w.isVisible()]
+                for left, right in zip(shown, shown[1:]):
+                    self.assertLess(left.geometry().right(), right.x())
 
     def test_tab_navigation_disarms_gog_and_revert_rebuilds_env_once(self):
         page = settings_page.SettingsPage(dict(profile.load_config(), global_env="X=a=b\nY=2"))

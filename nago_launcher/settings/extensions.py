@@ -12,6 +12,7 @@ from ..optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, get_asi_loader_version,
     ASILoaderInstallWorker, get_optipatcher_version, OptiPatcherInstallWorker,
 )
+from ..reshade import get_reshade_version, ReShadeInstallWorker
 from .. import tooltips as tips
 
 
@@ -179,14 +180,18 @@ class ExtensionTools:
         except RuntimeError:
             return
 
-    # ── OptiPatcher and Ultimate ASI Loader ───────────────────────────────────
-    # Two small add-ons from their own GitHub projects, each with its own row:
+    # ── OptiPatcher, Ultimate ASI Loader and ReShade ──────────────────────────
+    # Separate projects, each with its own row:
     # same pill + Check/Install button, same flow, so one set of handlers.
     def _xt(self, kind: str) -> dict:
         if kind == "asi":
             return {"pill": self._asi_ver_pill, "btn": self._asi_install_btn,
                     "ver": get_asi_loader_version, "inst": ASILoaderInstallWorker,
                     "name": "Ultimate ASI Loader"}
+        if kind == "reshade":
+            return {"pill": self._reshade_ver_pill, "btn": self._reshade_install_btn,
+                    "ver": get_reshade_version, "inst": ReShadeInstallWorker,
+                    "name": "ReShade"}
         return {"pill": self._patcher_ver_pill, "btn": self._patcher_install_btn,
                 "ver": get_optipatcher_version, "inst": OptiPatcherInstallWorker,
                 "name": "OptiPatcher"}

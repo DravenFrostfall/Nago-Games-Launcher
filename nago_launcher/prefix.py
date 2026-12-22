@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from .config import get_setting, merge_save_config, read_config
-from .common import OPTISCALER_HOME, PREFIXES_PATH, UMU_BIN, UMU_HOME
+from .common import OPTISCALER_HOME, RESHADE_HOME, PREFIXES_PATH, UMU_BIN, UMU_HOME
 from .logs import _NAGOLog
 from .db import db_con
 from .programs import MANGOHUD_LAUNCHER_BLACKLIST, _MH_LAUNCHER_GROUPS, _MH_WEBVIEWS, launcher_kind
@@ -825,12 +825,13 @@ def add_dll_overrides(raw: str, dlls) -> str:
     return raw[:m.start()] + f'WINEDLLOVERRIDES="{";".join(groups)}"' + raw[m.end():]
 
 
-def _is_nago_optiscaler_link(path) -> bool:
-    """True for a link NAGO put in a game folder while OptiScaler runs there.
+def _is_nago_link(path) -> bool:
+    """True for a link NAGO put in a game folder for OptiScaler or ReShade.
     Those are NAGO's own, not a mod the game folder ships."""
     try:
         return (os.path.islink(path)
-                and os.readlink(path).startswith(str(OPTISCALER_HOME) + os.sep))
+                and os.readlink(path).startswith(
+                    (str(OPTISCALER_HOME) + os.sep, str(RESHADE_HOME) + os.sep)))
     except OSError:
         return False
 
@@ -846,7 +847,7 @@ def find_proxy_dlls(folders) -> list:
             with os.scandir(f) as it:
                 for e in it:
                     n = e.name.lower()
-                    if n.endswith(".dll") and e.is_file() and not _is_nago_optiscaler_link(e.path):
+                    if n.endswith(".dll") and e.is_file() and not _is_nago_link(e.path):
                         here.add(n[:-4])
         except OSError:
             continue

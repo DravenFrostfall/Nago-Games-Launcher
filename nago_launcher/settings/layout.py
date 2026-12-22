@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
 
 from ..theme import _t
 from ..icons import ON_ACCENT, ph_icon
+from ..widgets_base import _ElideLabel
 from ..widgets import (
     _tight_btn, NAGOChoiceBar, section_divider, section_page, section_title,
 )
@@ -313,19 +314,18 @@ class SettingsLayout:
              self._patcher_ver_pill, self._patcher_install_btn, tip=tips.PATCHER_TOOL)
         tile(3, 1, "stack", "Ultimate ASI Loader", "Loads OptiScaler.asi in ASI mode",
              self._asi_ver_pill, self._asi_install_btn, tip=tips.ASI_TOOL)
-        # Route activation through the existing OAuth and clipboard flow.
+        tile(4, 0, "palette", "ReShade", "Colour and sharpening effects in games",
+             self._reshade_ver_pill, self._reshade_install_btn, wide=True, tip=tips.RESHADE_TOOL)
+        # One line, showing only what the current step needs (_show_gog_step):
+        # the sign-in link, then the paste box, then the player name. A second
+        # line would make the whole window taller.
         self._gog_login_link = QLabel()
         self._gog_login_link.setTextInteractionFlags(
             Qt.TextInteractionFlag.LinksAccessibleByMouse |
             Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
         self._gog_login_link.setToolTip(tips.GOG_OPEN)
+        # Route activation through the existing OAuth and clipboard flow.
         self._gog_login_link.linkActivated.connect(self._on_gog_open_login)
-        comet = tile(4, 0, "shooting-star", "GOG comet", "GOG achievements, friends, lobbies",
-                     self._comet_ver_pill, self._gog_login_link, self._comet_install_btn, wide=True)
-        self._gog_block = QWidget()
-        _gbv = QVBoxLayout(self._gog_block)
-        _gbv.setContentsMargins(0, 0, 0, 0)
-        _gbv.setSpacing(6)
         self._gog_submit_btn.setText("Sign in")
         self._gog_submit_btn.setIcon(QIcon())
         self._gog_logout_btn.setText("  Sign out")
@@ -334,31 +334,28 @@ class SettingsLayout:
             _b.setMinimumWidth(0)
             _b.setMaximumWidth(16777215)
             _tight_btn(_b, 32)
-        self._gog_code_input.setMinimumWidth(0)
-        self._gog_code_input.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                           QSizePolicy.Policy.Fixed)
-        self._gog_code_input.setPlaceholderText("Paste the redirect URL here")
-        self._gog_signin_row = self._row(None, self._gog_code_input, self._gog_submit_btn)
-        _gbv.addWidget(self._gog_signin_row)
-        self._gog_logout_btn.setSizePolicy(QSizePolicy.Policy.Maximum,
-                                           QSizePolicy.Policy.Fixed)
-        self.comet_username_input.setPlaceholderText("Display name required for comet")
-        _gbv.addWidget(self._row("Player name", self.comet_username_input, self._gog_logout_btn))
-        self._gog_note = QLabel("")
+        self._gog_code_input.setFixedWidth(210)
+        self._gog_code_input.setPlaceholderText("Paste the redirect URL")
+        self.comet_username_input.setFixedWidth(180)
+        self.comet_username_input.setPlaceholderText("Player name")
+        comet = tile(5, 0, "shooting-star", "GOG comet", "GOG achievements, friends, lobbies",
+                     self._comet_ver_pill, self._gog_login_link, self._gog_code_input,
+                     self._gog_submit_btn, self.comet_username_input, self._gog_logout_btn,
+                     self._comet_install_btn, wide=True)
+        self._gog_note = _ElideLabel()     # one line; the rest of a long error on hover
         self._gog_note.setObjectName("fieldHint")
-        self._gog_note.setWordWrap(True)
-        _gbv.addWidget(self._gog_note)
-        comet.layout().addWidget(self._gog_block)
+        self._gog_note.hide()
+        comet.layout().addWidget(self._gog_note)
         self._refresh_comet_status()
         # Keep the action column still through Check → Update → Install.
         for button in (self._umu_install_btn, self._wt_install_btn, self._lud_install_btn,
                        self._comet_install_btn, self._opti_install_btn, self._patcher_install_btn,
-                       self._asi_install_btn, self._nw_browse_btn):
+                       self._asi_install_btn, self._reshade_install_btn, self._nw_browse_btn):
             button.setStyleSheet("padding: 0 4px; font-size: 13px;")
             button.setFixedWidth(76)
             if isinstance(button, ToolActionButton):
                 self._v2_restylers.append(button.refresh_icon)
-        for row in range(4):
+        for row in range(6):
             grid.setRowMinimumHeight(row, 72)
         v.addStretch(1)
         return pg

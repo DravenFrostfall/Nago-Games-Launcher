@@ -14,7 +14,8 @@ Layout:
   OPTISCALER_HOME/asi-loader/<tag>/ Ultimate ASI Loader (dinput8.dll), for the
                                     OptiScaler.asi load method
   OPTISCALER_HOME/optipatcher/<id>/ OptiPatcher.asi (an OptiScaler plugin)
-  OPTISCALER_HOME/deployed.json     what is currently linked into which folder
+  OPTISCALER_HOME/deployed.json     what is currently linked into which folder,
+                                    ReShade's links included (reshade.py)
   OPTISCALER_GAMES/<game id>/       that game's OptiScaler.ini and last logs
 """
 import json
@@ -34,7 +35,7 @@ from pathlib import Path
 from PyQt6.QtCore import pyqtSignal
 
 from .config import get_setting, merge_save_config, read_config
-from .common import OPTISCALER_GAMES, OPTISCALER_HOME, _requests
+from .common import OPTISCALER_GAMES, OPTISCALER_HOME, RESHADE_HOME, _requests
 from .logs import _NAGOLog
 from .threads import _NAGOThread
 from .prefix import _norm_prefix_path, iter_wine_prefixes
@@ -659,9 +660,10 @@ def optiscaler_target_dir(game: dict) -> "Path | None":
 
 
 def _is_ours(path: Path) -> bool:
-    """A link NAGO made, pointing into its OptiScaler folder."""
+    """A link NAGO made, pointing into its OptiScaler or ReShade folder."""
     try:
-        return path.is_symlink() and os.readlink(path).startswith(str(OPTISCALER_HOME) + os.sep)
+        return path.is_symlink() and os.readlink(path).startswith(
+            (str(OPTISCALER_HOME) + os.sep, str(RESHADE_HOME) + os.sep))
     except OSError:
         return False
 
@@ -841,6 +843,35 @@ def _save_state(state: dict) -> None:
     tmp.replace(_STATE)
 
 
+def _clear_previous(gid: str, previous: dict) -> bool:
+    """Take out what an earlier run left. False while that run is still going,
+    or when its files can't be reached: its record must stay as it is."""
+    if _steam_active(previous) or (previous.get("steam_pid") and
+                                   steam_activity(previous.get("pfx", "")) != "idle"):
+        return False
+    _undeploy_locked(gid)
+    return gid not in _load_state()
+
+
+def _steam_target_free(game: dict, target: Path) -> bool:
+    """Only the wrapper supplies this resolved, manifest-checked folder."""
+    return target == game.get("_steam_target") and not any(
+        r.get("dir") == str(target) for r in _load_state().values() if isinstance(r, dict))
+
+
+def _new_record(state: dict, game: dict, target: Path, wineprefix: str) -> dict:
+    """What cleanup needs to know about this run, before anything is linked."""
+    gen = state["_gen"] = int(state.get("_gen", 0)) + 1
+    rec = {"dir": str(target), "created": [], "dirs": [], "ini": False,
+           "pfx": wineprefix, "gen": gen,
+           "pre_runtime": [n for n in _RUNTIME_FILES if os.path.lexists(target / n)],
+           "started": time.time(), "tweaks": [], "extras": []}
+    if game.get("game_type") == "steam":
+        rec.update(steam_pid=os.getpid(), pid_start=_pid_start(os.getpid()),
+                   dir_inode=target.stat().st_ino, links={}, appid=game.get("_steam_appid"))
+    return rec
+
+
 def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None":
     """Link OptiScaler into the game's exe folder for this run.
 
@@ -865,12 +896,8 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
                         "Settings → Tools → OptiScaler, press update")
     with _deployment_lock():
         previous = _load_state().get(gid)
-        if previous:
-            if _steam_active(previous) or (previous.get("steam_pid") and steam_activity(previous.get("pfx", "")) != "idle"):
-                return None
-            _undeploy_locked(gid)
-            if gid in _load_state():
-                return None  # Offline or incomplete cleanup. Never replace the journal.
+        if previous and not _clear_previous(gid, previous):
+            return None
         plan = optiscaler_plan(game, setting)
         target = plan["target"]
         if target is None:
@@ -886,9 +913,7 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
             return None
         steam = game.get("game_type") == "steam"
         if steam:
-            # Only the wrapper supplies this resolved, manifest-checked folder.
-            if target != game.get("_steam_target") or any(
-                    r.get("dir") == str(target) for r in _load_state().values() if isinstance(r, dict)):
+            if not _steam_target_free(game, target):
                 return None
             # Wine treats names case-insensitively. Refuse dangling links too.
             reserved = {"optiscaler.ini", plan["dll"].lower()}
@@ -908,17 +933,10 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
                         return None
                 if folder.exists() and any(p.name.lower() == _PATCHER_ASSET.lower() for p in folder.iterdir()):
                     return None
-        pre_runtime = [n for n in _RUNTIME_FILES if os.path.lexists(target / n)]
         state = _load_state()
-        gen = int(state.get("_gen", 0)) + 1
-        rec = {"dir": str(target), "created": [], "dirs": [], "ini": False,
-               "pfx": wineprefix, "gen": gen, "version": src.name,
-               "pre_runtime": pre_runtime, "started": time.time(), "tweaks": [],
-               "extras": [], "method": opt["method"]}
-        if steam:
-            rec.update(steam_pid=os.getpid(), pid_start=_pid_start(os.getpid()),
-                       dir_inode=target.stat().st_ino, links={}, appid=game.get("_steam_appid"))
-        state["_gen"] = gen
+        rec = _new_record(state, game, target, wineprefix)
+        rec.update(version=src.name, method=opt["method"])
+        gen = rec["gen"]
         state[gid] = rec
         _save_state(state)          # written first, so a crash mid-way is still cleaned up
         kept = []
@@ -1111,7 +1129,9 @@ def _undeploy_locked(gid: str) -> None:
             return
         state.pop(gid, None)
         _save_state(state)
-    _NAGOLog.launch(f"optiscaler     removed from {d}")
+    what = "reshade        " if rec.get("method") == "reshade" else "optiscaler     "
+    _NAGOLog.launch(f"{what}removed from {d}")
+    _report_reshade(rec)
     if any(t[1] == "LogFileName" for t in rec.get("tweaks", [])) or \
             (rec.get("log_tweaks") or {}).get("LogFileName"):
         log = data / "OptiScaler.log"
@@ -1129,6 +1149,25 @@ def _undeploy_locked(gid: str) -> None:
                     "or try OptiScaler.asi.")
             _NAGOLog.launch("[warn] optiscaler    it did NOT load this run (no log written). "
                             + hint + " OptiScaler's wiki page for the game lists what works.")
+
+
+def _report_reshade(rec: dict) -> None:
+    """ReShade starts a new log each time it loads."""
+    rs = rec.get("reshade")
+    if not rs:
+        return
+    try:
+        loaded = Path(rs["log"]).stat().st_mtime >= rs["started"] - 1
+    except OSError:
+        loaded = False
+    if loaded:
+        _NAGOLog.launch(f"reshade        it loaded this run — log: {rs['log']}")
+    elif rs["dll"] == "ReShade64.dll":
+        _NAGOLog.launch("[warn] reshade       it did NOT load this run. OptiScaler loads it, "
+                        "so check that OptiScaler itself loaded.")
+    else:
+        _NAGOLog.launch(f"[warn] reshade       it did NOT load this run as {rs['dll']}. "
+                        "Pick another name in Edit → Game → Load as.")
 
 
 def steam_cleanup(gid, gen, *, owner=False, background=False):
