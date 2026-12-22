@@ -697,6 +697,14 @@ class DialogTests(DialogCase):
         self.assertEqual(d._v2a_source(), value)
         rows = pick(d, "The Witcher 3: Wild Hunt")
         self.assertEqual(d._v2a_list.item(rows["Red Dead Redemption 2"]).flags(), Qt.ItemFlag.NoItemFlags)
+        # A game imported earlier through its own launcher is still in the library.
+        folder = pfx / "drive_c/GOG Games/Witcher 3"
+        d._v2a_append_games(value, [{"name": "Older import", "source": "witcher3.exe",
+                                     "exe_path": str(folder / "bin/x64/witcher3.exe"),
+                                     "registered_exe": "/old/REDprelauncher.exe"}],
+                            (set(), {"/old/REDprelauncher.exe"}, set()), False)
+        older = d._v2a_list.takeItem(d._v2a_list.count() - 1)
+        self.assertEqual(older.flags(), Qt.ItemFlag.NoItemFlags)
         d._save()
         self.add_dialog(d)
         row = self.row()

@@ -25,6 +25,8 @@ dropdowns, dialogs and the main window's rounded corners.
 - Playtime with a launcher game (RDR2): the Game Log's "Session time" line shows
   how long the game was open and the time since Play. Leave the launcher open
   for a few minutes after quitting. The first number must not grow.
+- Import from GOG Galaxy: Baldur's Gate 3, Skyrim SE and Witcher 3 show and
+  start the game's exe instead of its launcher.
 - Run `python3 add_to_menu.py` on Fedora KDE: NAGO opens from the menu with its
   icon, no terminal window, and the bouncing cursor stops.
 - Quit NAGO while a GOG game with comet runs (achievements arrive) and while

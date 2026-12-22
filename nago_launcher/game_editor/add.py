@@ -621,7 +621,7 @@ class AddGameLayout:
                 if exe and not Path(exe).is_file():
                     continue
                 folder = str(game.get("install_dir") or game.get("install_path") or "").rstrip("/")
-                in_lib = exe in exes if exe else folder in folders
+                in_lib = (exe in exes or game.get("registered_exe") in exes) if exe else folder in folders
                 unavailable = not exe
                 hint = game.get("source", "")
             item = QListWidgetItem(game["name"].strip())

@@ -10,6 +10,7 @@ Epic is left out on purpose. Many Epic games need login tokens that only the
 launcher passes in, so starting their exe directly fails; Heroic handles Epic.
 """
 
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -50,6 +51,11 @@ _UNINSTALL = "\\uninstall\\"
 
 # GTA V's big GTA5.exe expects to be started through PlayGTAV.exe.
 _PREFERRED_EXES = ("playgtav.exe",)
+# Some stores register the game's own settings launcher (LariLauncher.exe,
+# SkyrimSELauncher.exe, REDprelauncher.exe) as the thing to start. NAGO wants
+# the game itself. These games ship two builds: use the one their launcher
+# starts by default (BG3: Vulkan, not DX11. Witcher 3: DX12, not DX11).
+_DEFAULT_BUILDS = ("bin/bg3.exe", "bin/x64_dx12/witcher3.exe")
 # Folders deeper than this aren't searched for the game's exe (Unreal puts it
 # at Game/Binaries/Win64, three below the install folder).
 _EXE_DEPTH = 3
@@ -162,8 +168,60 @@ def _exe_ok(path: Path, folder: Path) -> bool:
             and not _is_junk_installed_exe(rel) and path.is_file())
 
 
+def _game_behind_launcher(folder: Path, launcher: Path) -> str:
+    """The game's own exe when `launcher` only starts it, or '' if unsure.
+
+    The known default builds, then another game entry in the GOG manifest,
+    then the biggest exe that isn't a launcher. That last one must be bigger
+    than the launcher, otherwise it's probably a small tool."""
+    def usable(p):
+        return "launcher" not in p.name.lower() and _exe_ok(p, folder)
+
+    for rel in _DEFAULT_BUILDS:
+        if usable(folder / rel):
+            return str(folder / rel)
+    for info in sorted(folder.glob("goggame-*.info")):
+        try:
+            data = json.loads(info.read_text(encoding="utf-8-sig", errors="replace"))
+            if str(data.get("gameId")) != str(data.get("rootGameId")):
+                continue    # DLC
+            for task in data.get("playTasks") or []:
+                if task.get("type") == "FileTask" and task.get("category") == "game":
+                    p = folder / str(task.get("path") or "").replace("\\", "/").lstrip("/")
+                    if usable(p):
+                        return str(p)
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    best = None
+    try:
+        best = (launcher.stat().st_size, "")
+        for root, dirs, files in os.walk(folder):
+            if len(Path(root).relative_to(folder).parts) >= _EXE_DEPTH:
+                dirs[:] = []
+            dirs.sort()
+            for f in sorted(files):
+                p = Path(root) / f
+                if usable(p) and p.stat().st_size > best[0]:
+                    best = (p.stat().st_size, str(p))
+    except OSError:
+        pass
+    return best[1] if best else ""
+
+
 def pick_game_exe(install_dir: str, exe_hint: str = "", pfx=None) -> str:
-    """The game's exe in its install folder, or ''.
+    """The exe to start: the registered one, or the game behind it when
+    that is only the game's own launcher."""
+    return _skip_launcher(install_dir, _registered_exe(install_dir, exe_hint, pfx))
+
+
+def _skip_launcher(install_dir: str, exe: str) -> str:
+    if exe and "launcher" in Path(exe).name.lower():
+        return _game_behind_launcher(Path(install_dir), Path(exe)) or exe
+    return exe
+
+
+def _registered_exe(install_dir: str, exe_hint: str = "", pfx=None) -> str:
+    """The exe the store would start, or ''.
 
     1. A GOG manifest's primary task.
     2. The registry's own exe (GOG exe value, uninstall DisplayIcon) if it's
@@ -249,10 +307,14 @@ def find_launcher_games(util: dict) -> list:
     drive_identity = _identity(root / "drive_c")
     launcher_identity = _identity(util.get("exe_path"))
     for c in _candidates(util["prefix"], util.get("exe_path", "")):
-        exe = pick_game_exe(c["install_dir"], c["exe_hint"], util["prefix"])
+        registered = _registered_exe(c["install_dir"], c["exe_hint"], util["prefix"])
+        exe = _skip_launcher(c["install_dir"], registered)
         gog = c["gog_id"] or bool(_resolve_gog_info(c["install_dir"])[0])
         games.append({
-            "name": c["name"], "exe_path": exe, "install_dir": c["install_dir"],
+            "name": c["name"], "exe_path": exe,
+            # Imports made before NAGO skipped launchers saved this one.
+            "registered_exe": registered,
+            "install_dir": c["install_dir"],
             "source": Path(exe).name if exe else "exe not found",
             # GOG games keep NAGO's GOG type (direct launch, comet); the rest
             # run as Proton games in the launcher's prefix.

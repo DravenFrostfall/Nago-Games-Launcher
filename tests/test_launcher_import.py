@@ -1,4 +1,5 @@
 """Importing games from store launchers installed as Utilities (launcher_import.py)."""
+import json
 import os
 import sys
 import tempfile
@@ -117,6 +118,50 @@ class LauncherImportTests(unittest.TestCase):
         self.assertNotIn("Red Dead Redemption 2", self.games())
         reg.unlink()
         self.assertEqual(self.games(), {})
+
+    def _game(self, exes, primary, tasks=()):
+        """A GOG install of {path: size} whose manifest starts `primary`."""
+        folder = self.pfx / "drive_c/GOG Games" / Path(primary).stem
+        for rel, size in exes.items():
+            p = folder / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"\0" * size)
+        play = [{"type": "FileTask", "category": "game", "isPrimary": True, "path": primary}]
+        play += [{"type": "FileTask", "category": c, "path": p} for c, p in tasks]
+        (folder / "goggame-1.info").write_text(json.dumps(
+            {"gameId": "1", "rootGameId": "1", "name": "G", "playTasks": play}))
+        exe = li.pick_game_exe(str(folder), "", str(self.pfx))
+        return str(Path(exe).relative_to(folder))
+
+    def test_the_game_is_picked_not_its_own_launcher(self):
+        # Baldur's Gate 3: Vulkan is its launcher's default, even if DX11 is bigger.
+        self.assertEqual(self._game({"Launcher/LariLauncher.exe": 50, "bin/bg3.exe": 900,
+                                     "bin/bg3_dx11.exe": 950}, "Launcher\\LariLauncher.exe"),
+                         "bin/bg3.exe")
+        self.assertEqual(self._game({"REDprelauncher.exe": 50, "bin/x64/witcher3.exe": 950,
+                                     "bin/x64_dx12/witcher3.exe": 900}, "REDprelauncher.exe"),
+                         "bin/x64_dx12/witcher3.exe")
+        self.assertEqual(self._game({"SkyrimSELauncher.exe": 50, "SkyrimSE.exe": 900,
+                                     "unins000.exe": 990}, "SkyrimSELauncher.exe"),
+                         "SkyrimSE.exe")
+
+    def test_manifest_game_entry_beats_the_biggest_exe(self):
+        self.assertEqual(self._game({"FooLauncher.exe": 50, "Foo.exe": 10, "Editor.exe": 900},
+                                    "FooLauncher.exe", [("tool", "Editor.exe"), ("game", "Foo.exe")]),
+                         "Foo.exe")
+
+    def test_launcher_stays_when_no_game_is_found(self):
+        self.assertEqual(self._game({"BarLauncher.exe": 50, "config.exe": 10}, "BarLauncher.exe"),
+                         "BarLauncher.exe")
+
+    def test_registered_launcher_is_reported_for_older_imports(self):
+        folder = self.pfx / "drive_c/GOG Games/Witcher 3"
+        (folder / "REDprelauncher.exe").write_bytes(b"x")
+        reg = self.pfx / "system.reg"
+        reg.write_text(reg.read_text().replace("bin\\\\x64\\\\witcher3.exe", "REDprelauncher.exe"))
+        game = self.games()["The Witcher 3: Wild Hunt"]
+        self.assertTrue(game["exe_path"].endswith("bin/x64/witcher3.exe"))
+        self.assertEqual(game["registered_exe"], str(folder / "REDprelauncher.exe"))
 
     def test_no_exe_is_reported_not_guessed(self):
         for exe in (self.pfx / "drive_c/Program Files/Rockstar Games/Red Dead Redemption 2").glob("*.exe"):

@@ -439,7 +439,11 @@ or replacing working implementations.
   directly. Games borrow the Utility's prefix (_prefix_dropdown_choice) and
   its Proton. Galaxy games save as GOG, others as Proton. Exe pick: GOG
   manifest, registry exe, PlayGTAV.exe, then the biggest exe in the
-  shallowest folder. Save only visible picks. Recheck Utility, prefix,
+  shallowest folder. If that exe is the game's own launcher ("launcher" in its
+  name: LariLauncher, REDprelauncher, SkyrimSELauncher), pick_game_exe swaps
+  in the game: _DEFAULT_BUILDS, another manifest game entry, then the biggest
+  non-launcher exe. registered_exe keeps older imports marked "In library".
+  Save only visible picks. Recheck Utility, prefix,
   drive_c and exe identities before insertion. Keep base GOG IDs. Non-GOG
   Lutris Wine games use Proton. History remaps custom drive_c paths across
   flat/nested prefixes and restores auto-backup for valid configurations.
