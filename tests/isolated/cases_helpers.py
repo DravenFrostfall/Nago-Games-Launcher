@@ -28,6 +28,25 @@ class SharedHelpers(DesktopCase):
         con.commit()
         self.assertEqual(db.db_get_game(game_id), dict(row, name="Edited", playtime_minutes=42))
 
+    def test_old_esync_switch_moves_to_the_env_field_once(self):
+        con = self.connect()
+        data = dict(name="Test", exe_path="demo.exe", game_type="proton",
+                    proton_path="", umu_enabled=1, umu_gameid="", umu_store="",
+                    launch_args="", env_vars="", pre_launch_cmd="", post_exit_cmd="")
+        cases = {
+            db.db_insert_game(con, dict(data, exe_path=f"{i}.exe", no_esync=off, env_vars=env), ""): want
+            for i, (off, env, want) in enumerate((
+                (1, "", "PROTON_NO_ESYNC=1"),
+                (1, "A=1", "A=1 PROTON_NO_ESYNC=1"),
+                (1, "PROTON_NO_ESYNC=0", "PROTON_NO_ESYNC=0"),
+                (0, "A=1", "A=1")))}
+        con.commit()
+        for _ in range(2):          # runs on every start, changes a game once
+            db.init_db()
+            for game_id, want in cases.items():
+                row = db.db_get_game(game_id)
+                self.assertEqual((row["env_vars"], row["no_esync"]), (want, 0))
+
     def test_browse_folder_merges_newer_profile_values(self):
         config = profile.load_config()
         profile.merge_save_config({"other": 12})

@@ -117,6 +117,9 @@ class SteamOptionsTests(unittest.TestCase):
         self.assertTrue(saved)
         self.assertEqual(options["ntsync"], "off")
         self.assertEqual(options["fsr4_ver"], "1")
+        options, _ = steam_options.load_options('{"no_esync":1,"env":"A=1"}')
+        self.assertEqual(options["env"], "A=1 PROTON_NO_ESYNC=1")
+        self.assertNotIn("no_esync", options)
         options, _ = steam_options.load_options('{"no_ntsync":1,"ntsync":"on"}')
         self.assertEqual(options["ntsync"], "on")
         for value in ("", "[]", "null", "{"):

@@ -476,15 +476,28 @@ RUN_IN_PREFIX = ("Run another Windows program in this game’s Wine prefix.\n\n"
 STOP_INSTALLER = "Force-close this installer."
 STOP_RUN = "Force-close this program."
 WINE_ONLY_PROTON = "Choose a Proton build to use this option. System Wine doesn’t support it."
-GSTREAMER = ("Try this if videos played in Proton 9 but stopped working after an upgrade.\n\n"
-             "Uses GStreamer for video playback on Proton-CachyOS. Sets "
-             "`PROTON_MEDIA_FORCE_GST=1`.")
+GSTREAMER = ("Try this if videos in the game are black or broken.\n\n"
+             "Plays them through GStreamer instead of Proton's newer video code. For "
+             "Proton-CachyOS and GE-Proton 10. Sets `PROTON_MEDIA_FORCE_GST=1`.")
+GSTREAMER_MISSING = ("This Proton build can't switch to GStreamer. GE-Proton removed it in "
+                     "version 11.\n\n"
+                     "If videos don't play, try Proton-CachyOS. Your choice here is kept.")
+SDL = ("Try this if the game doesn't see your controller or mixes up its buttons.\n\n"
+       "Proton then reads controllers through SDL. A PlayStation controller may lose "
+       "extras like adaptive triggers. Sets `PROTON_USE_SDL=1`.")
+SDL_MISSING = ("This Proton build doesn't have this setting. GE-Proton and Proton-CachyOS "
+               "do.\n\n"
+               "Your choice here is kept.")
 WINED3D = ("Try this if a DirectX 10 or 11 game crashes or shows a black screen.\n\n"
            "Wine will use OpenGL in place of DXVK’s Vulkan renderer. Sets "
            "`PROTON_USE_WINED3D=1`.")
 LEGACY_DX = ("Try this if an older game stutters or shows visual glitches.\n\n"
-             "Uses Vulkan through DXVK and D7VK for Direct3D 7, Direct3D 8 and DirectDraw. "
-             "Requires GE-Proton or Proton Wineland.")
+             "Uses Vulkan through DXVK and D7VK for Direct3D 8 and older. Works on "
+             "GE-Proton, Proton-CachyOS and Proton Wineland.")
+LEGACY_DX_DEFAULT = ("This GE-Proton build runs Direct3D 8 and older through Vulkan by "
+                     "itself.\n\n"
+                     "Turn it off if an old game crashes or shows glitches. Sets "
+                     "`PROTON_NO_D8VK=1` and `PROTON_NO_D7VK=1`.")
 WOW64 = ("Runs 32-bit games through Wine's newer wow64 mode.\n\n"
          "Sets `PROTON_USE_WOW64=1`.")
 WAYLAND = ("Run the game directly on Wayland. Gamescope uses its own XWayland window.\n\n"
@@ -497,15 +510,13 @@ WAYLAND_FORCED_BY_HDR = ("HDR needs native Wayland when Gamescope is off.\n\n"
 JP_LOCALE = ("Try this if a Japanese game won’t start or shows unreadable text.\n\n"
              "Run in prefix uses this setting immediately, even before you save.\n\n"
              "Sets `LANG=ja_JP.UTF-8`, `HOST_LC_ALL=ja_JP.UTF-8` and `LANGUAGE=ja_JP`.")
-NO_ESYNC = ("Disable esync if the game freezes or crashes at startup.\n\n"
-            "GE-Proton and Proton-CachyOS support `PROTON_NO_ESYNC=1`. Valve’s Proton 11 "
-            "ignores it.")
-NO_FSYNC = ("If the game still freezes with esync disabled, try disabling fsync too.\n\n"
-            "Sets `PROTON_NO_FSYNC=1`.")
-NO_NTSYNC = ("Disable ntsync on supported GE-Proton builds.\n\n"
-             "GE-Proton 10-9 and 10-10 use different settings, so NAGO sets both "
-             "`PROTON_NO_NTSYNC=1` and `PROTON_USE_NTSYNC=0`. This switch has no effect on "
-             "Proton-CachyOS.")
+NO_FSYNC = ("Used when ntsync is off or your kernel doesn't have it. If the game still "
+            "freezes with ntsync off, turn this off too.\n\n"
+            "Off sets `PROTON_NO_FSYNC=1`.")
+NO_NTSYNC = ("Turn it off if the game freezes or crashes at startup. Needs Linux 6.14 or "
+             "newer, otherwise Proton uses fsync.\n\n"
+             "Off sets `PROTON_NO_NTSYNC=1`, and `PROTON_USE_NTSYNC=0` for older GE-Proton "
+             "builds.")
 
 
 def prefix_own(util: str) -> str:
@@ -692,9 +703,13 @@ ST_GS_R = "Refresh rate, in Hz (`gamescope -r`)."
 ST_MANGOHUD = ("Show performance stats while you play.\n\n"
                "NAGO adds `MANGOHUD=1` or runs `mangohud` inside Gamescope so the overlay "
                "appears on the game.")
-ST_NO_ESYNC = ("Turns off esync. Try it if the game hangs or crashes.\n\n"
-               "Adds `PROTON_NO_ESYNC=1`.")
-ST_NO_FSYNC = ("Turns off fsync. Try it if turning off esync alone doesn't help.\n\n"
+ST_SDL = ("Try this if the game doesn't see your controller or mixes up its buttons.\n\n"
+          "Proton then reads controllers through SDL instead of Steam Input. Works on "
+          "GE-Proton and Proton-CachyOS. Adds `PROTON_USE_SDL=1`.")
+ST_LEGACY_DX = (LEGACY_DX + "\n\n"
+                "GE-Proton 11-14 and newer do this by themselves. To turn it off there, add "
+                "`PROTON_NO_D8VK=1 PROTON_NO_D7VK=1` to Environment variables.")
+ST_NO_FSYNC = ("Turns off fsync. Try it if turning off ntsync alone doesn't help.\n\n"
                "Adds `PROTON_NO_FSYNC=1`.")
 ST_WOW64 = ("Runs 32-bit games through Wine's newer wow64 mode.\n\n"
             "Adds `PROTON_USE_WOW64=1`.")

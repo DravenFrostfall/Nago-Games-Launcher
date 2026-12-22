@@ -516,6 +516,16 @@ def _newest_local_auto_proton(kind: str) -> str:
     return best
 
 
+def local_proton_build(choice: str) -> str:
+    """The installed build a Proton choice stands for: umu's auto choices map
+    to the newest one it has fetched. '' when none is installed yet."""
+    if choice in (UMU_DEFAULT_SENTINEL, "umu", "UMU-Proton"):
+        return _newest_local_auto_proton("UMU-Proton")
+    if choice == "GE-Proton":
+        return _newest_local_auto_proton("GE-Proton")
+    return choice or ""
+
+
 def _game_shader_cache_dir(gid) -> Path:
     """Per-game shader cache, under NAGO's own cache dir (never the game's
     folder). Without it every game shares Mesa's one ~/.cache cache, 1 GB by

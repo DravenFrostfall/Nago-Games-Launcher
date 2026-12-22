@@ -110,6 +110,7 @@ def init_db():
         ("legacy_mediaconv", "INTEGER DEFAULT 0"),
         ("video_decode_mode","TEXT DEFAULT 'default'"),
         ("legacy_dx",        "INTEGER DEFAULT 0"),
+        ("sdl_input",        "INTEGER DEFAULT 0"),
         # Graphics API hint: every API the running game was seen rendering
         # with, the last session's, and the detection rules they came from.
         ("dx_seen",          "TEXT DEFAULT ''"),
@@ -244,6 +245,7 @@ def init_db():
             video_decode_mode    TEXT DEFAULT 'default',
             vn_jp_locale         INTEGER DEFAULT 0,
             legacy_dx            INTEGER DEFAULT 0,
+            sdl_input            INTEGER DEFAULT 0,
             added_at             TEXT DEFAULT '',
             category_names       TEXT DEFAULT '',
             mangohud_enabled     INTEGER DEFAULT 0,
@@ -283,6 +285,7 @@ def init_db():
         ("video_decode_mode", "TEXT DEFAULT 'default'"),
         ("vn_jp_locale",      "INTEGER DEFAULT 0"),
         ("legacy_dx",         "INTEGER DEFAULT 0"),
+        ("sdl_input",         "INTEGER DEFAULT 0"),
         ("added_at",           "TEXT DEFAULT ''"),
         ("category_names",     "TEXT DEFAULT ''"),
         ("use_ludusavi",       "INTEGER DEFAULT 1"),
@@ -364,6 +367,7 @@ def init_db():
           AND (gamescope_enabled = 1 OR upscale_enabled = 1 OR mangohud_enabled = 1)
     """)
     _migrate_fps_split(con)
+    _migrate_esync(con)
 
     # Migrate game_categories to add sort_pos if missing
     cur = con.execute("PRAGMA table_info(game_categories)")
@@ -496,6 +500,17 @@ def init_db():
     _move_old_folders()
 
     # Playtime archive — survives game deletion, keyed by exe filename + game type
+def _migrate_esync(con):
+    """The esync switch is gone (Proton 11 removed esync). A game that had it
+    off keeps that as PROTON_NO_ESYNC=1 in its Env field, where it can be seen
+    and still works on Proton 10 and older. Resetting the column makes this
+    run once per game."""
+    con.execute("UPDATE games SET env_vars = TRIM(COALESCE(env_vars, '') || ' PROTON_NO_ESYNC=1') "
+                "WHERE no_esync = 1 AND game_type IN ('proton', 'gog') "
+                "AND COALESCE(env_vars, '') NOT LIKE '%PROTON_NO_ESYNC=%'")
+    con.execute("UPDATE games SET no_esync = 0 WHERE no_esync = 1")
+
+
 def _migrate_fps_split(con):
     """Convert rows saved with the old single Overlay control (Off / MangoHud
     / Proton) into Frame limiter + Overlay switch. Runs on every start but
@@ -604,7 +619,7 @@ _GAME_REQUIRED = (
 _GAME_DEFAULTS = {
     "vn_jp_locale": 0, "use_wined3d": 0, "use_wow64": 0, "use_wayland": 0,
     "no_esync": 0, "no_fsync": 0, "no_ntsync": 0, "legacy_mediaconv": 0,
-    "video_decode_mode": "default", "legacy_dx": 0, "auto_backup": 0,
+    "video_decode_mode": "default", "legacy_dx": 0, "sdl_input": 0, "auto_backup": 0,
     "use_ludusavi": 1, "gamescope_enabled": 0, "upscale_enabled": 0,
     "upscale_model": "fast", "upscale_crop": "", "hdr_enabled": 0,
     "hdr_monitor": "", "gog_id": "", "launcher_key": "", "fsr4_upgrade": "", "optiscaler_dll": "",

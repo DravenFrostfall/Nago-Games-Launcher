@@ -354,10 +354,16 @@ class GameControls:
         _wow64_active   = bool(self.game.get("use_wow64",    0) if self.game else 0)
 
         self._use_gstreamer_cb = NAGOCheckBox("Force GStreamer")
-        self._use_gstreamer_cb.setChecked(_vd_saved == "winegstreamer")
-        self._use_gstreamer_cb.setToolTip(
-            tips.GSTREAMER
-        )
+        # These three depend on the Proton build (_sync_build_fixes). What you
+        # chose is kept apart from what the switch shows.
+        self._gstreamer_wanted = _vd_saved == "winegstreamer"
+        self._use_gstreamer_cb.setChecked(self._gstreamer_wanted)
+        self._use_gstreamer_cb.toggled.connect(
+            lambda on: setattr(self, "_gstreamer_wanted", on))
+        self._sdl_wanted = bool(self.game.get("sdl_input", 0) if self.game else 0)
+        self._sdl_cb = NAGOCheckBox("SDL controllers")
+        self._sdl_cb.setChecked(self._sdl_wanted)
+        self._sdl_cb.toggled.connect(lambda on: setattr(self, "_sdl_wanted", on))
         self._use_wined3d_cb = NAGOCheckBox("wined3d")
         self._use_wined3d_cb.setChecked(_wined3d_active)
         self._use_wined3d_cb.setToolTip(tips.WINED3D)
@@ -365,8 +371,9 @@ class GameControls:
         self._use_wow64_cb = NAGOCheckBox("wow64")
         self._use_wow64_cb.setChecked(_wow64_active)
         self._legacy_dx_cb = NAGOCheckBox("Legacy DirectX")
-        self._legacy_dx_cb.setChecked(bool(self.game.get("legacy_dx", 0) if self.game else 0))
-        self._legacy_dx_cb.setToolTip(tips.LEGACY_DX)
+        self._legacy_dx_wanted = int((self.game.get("legacy_dx") if self.game else 0) or 0)
+        self._legacy_dx_cb.setChecked(self._legacy_dx_wanted > 0)
+        self._legacy_dx_cb.toggled.connect(self._on_legacy_dx_toggled)
         self._use_wow64_cb.setToolTip(tips.WOW64)
 
         self._use_wayland_cb = NAGOCheckBox("Wayland")
@@ -374,20 +381,12 @@ class GameControls:
         self._use_wayland_cb.toggled.connect(lambda on: setattr(self._display_prefs, "wayland", on))
 
         _jp_active = bool(self.game.get("vn_jp_locale", 0) if self.game else 0)
-        _no_esync  = bool(self.game.get("no_esync",     0) if self.game else 0)
         _no_fsync  = bool(self.game.get("no_fsync",     0) if self.game else 0)
         _no_ntsync = bool(self.game.get("no_ntsync",    0) if self.game else 0)
 
         self._vn_jp_locale_cb = NAGOCheckBox("Japanese locale")
         self._vn_jp_locale_cb.setChecked(_jp_active)
         self._vn_jp_locale_cb.setToolTip(tips.JP_LOCALE)
-
-        # Valve's Proton 11 ignores PROTON_NO_ESYNC, but GE-Proton and Proton-CachyOS
-        # still honor it. CachyOS maps noesync to WINEESYNC=0.
-        self._no_esync_cb = NAGOCheckBox("No esync")
-        self._no_esync_cb.setChecked(_no_esync)
-        self._no_esync_cb.setToolTip(
-            tips.NO_ESYNC)
 
         self._no_fsync_cb = NAGOCheckBox("No fsync")
         self._no_fsync_cb.setChecked(_no_fsync)
@@ -400,7 +399,7 @@ class GameControls:
 
         for _w in (self._use_wayland_cb, self._use_wined3d_cb, self._use_wow64_cb,
                    self._use_gstreamer_cb, self._legacy_dx_cb, self._no_ntsync_cb,
-                   self._no_esync_cb, self._no_fsync_cb, self._vn_jp_locale_cb):
+                   self._sdl_cb, self._no_fsync_cb, self._vn_jp_locale_cb):
             _w.setParent(self._park)
 
     def _connect_wine_controls(self):
@@ -415,7 +414,6 @@ class GameControls:
 
         # Keep the original explanations when switching back from System Wine.
         self._wine_gated_toggles = [
-            (self._no_esync_cb,  self._no_esync_cb.toolTip()),
             (self._no_fsync_cb,  self._no_fsync_cb.toolTip()),
             (self._no_ntsync_cb, self._no_ntsync_cb.toolTip()),
             (self._fsr4_cb,      self._fsr4_cb.toolTip()),
@@ -426,6 +424,7 @@ class GameControls:
         def _sync_wine_toggle_state():
             self._sync_upscale_conflicts()
             self._sync_mangohud_state()
+            self._sync_build_fixes()
             # Edit nav: Proton page off under NW.js, Fixes off under System
             # Wine (see _v2_sync_nav) — re-run it on every change.
             getattr(self, "_v2_sync_nav", lambda: None)()

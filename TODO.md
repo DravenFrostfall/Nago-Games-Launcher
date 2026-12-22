@@ -20,6 +20,8 @@ dropdowns, dialogs and the main window's rounded corners.
   the save in game. Check Trash behavior on a second drive.
 - Launch/exit rewrite: Proton game, HDR, Steam detection, auto-backup +
   post-exit command, Force Terminate, upscaler.
+- Proton fixes: SDL controllers with a real gamepad on GE-Proton or CachyOS,
+  and Legacy DirectX off in an old game on GE-Proton 11-14 or newer.
 - Run `python3 add_to_menu.py` on Fedora KDE: NAGO opens from the menu with its
   icon, no terminal window, and the bouncing cursor stops.
 - Quit NAGO while a GOG game with comet runs (achievements arrive) and while

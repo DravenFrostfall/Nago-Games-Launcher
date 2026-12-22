@@ -38,6 +38,7 @@ from .common import OPTISCALER_GAMES, OPTISCALER_HOME, _requests
 from .logs import _NAGOLog
 from .threads import _NAGOThread
 from .prefix import _norm_prefix_path, iter_wine_prefixes
+from .proton_features import script_reads
 from .upscalers import OPTISCALER_DLL_NAMES
 
 
@@ -212,30 +213,12 @@ PROTON_OPTISCALER_NAMES = ("dxgi.dll", "d3d12.dll", "dbghelp.dll", "winmm.dll")
 # reads what NAGO sends — a rename upstream shows as "not supported" instead
 # of OptiScaler silently not loading.
 PROTON_OPTISCALER_ENV = "PROTON_USE_OPTISCALER"
-_PROTON_SUPPORT: dict = {}      # (proton script, mtime) -> bool
 
 
 def proton_supports_optiscaler(proton: str) -> "bool | None":
-    """Whether a Proton build reads PROTON_OPTISCALER_ENV, by looking in its
-    own `proton` script (GE-Proton 11+ and Proton-CachyOS do, Valve's does
-    not). No list of build names to keep up to date. None when it can't
-    tell: a codename umu fetches itself ('GE-Proton'), System Wine, or an
-    unreadable folder — no warning then."""
-    # The Proton picker stores the `proton` script itself ('.../GE-Proton10-15/
-    # proton'), a hand-typed PROTONPATH is usually the folder. Take either.
-    script = Path(proton or "")
-    if script.name != "proton" or script.is_dir():
-        script = script / "proton"
-    try:
-        key = (str(script), script.stat().st_mtime_ns)
-    except (OSError, ValueError):
-        return None
-    if key not in _PROTON_SUPPORT:
-        try:
-            _PROTON_SUPPORT[key] = PROTON_OPTISCALER_ENV.encode() in script.read_bytes()
-        except OSError:
-            return None
-    return _PROTON_SUPPORT[key]
+    """GE-Proton 11+ and Proton-CachyOS do, Valve's doesn't. None when it
+    can't tell — no warning then (see proton_features)."""
+    return script_reads(proton, PROTON_OPTISCALER_ENV)
 
 
 def optiscaler_route(setting: str = "", *, system_wine: bool = False) -> "tuple[str, str]":

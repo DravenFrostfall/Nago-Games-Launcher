@@ -8,6 +8,18 @@ Add a hint only for a line that names one cause and a setting that fixes it.
 import re
 from pathlib import Path
 
+from .proton_features import reads_gstreamer
+from .runners import configured_proton
+from .tools import local_proton_build
+
+
+def _gstreamer_could_help(game: dict) -> bool:
+    """Not on already, and this game's Proton has the switch (GE-Proton 11
+    dropped GStreamer)."""
+    return ((game.get("video_decode_mode") or "default") != "winegstreamer"
+            and reads_gstreamer(local_proton_build(configured_proton(game, None))) is not False)
+
+
 # Only the end of the log is read: the crash is the last thing Wine prints,
 # and a long session's log can run to hundreds of MB.
 _TAIL_BYTES = 256 * 1024
@@ -17,9 +29,9 @@ _HINTS = (
     # Proton-CachyOS after a switch from another build (seen with Red Dead
     # Redemption 2 coming from GE-Proton): a video DLL calls a winedmo function
     # this build's winedmo doesn't have, and Wine aborts as the intro plays.
-    # GStreamer playback skips winedmo. Already on: the hint can't help.
+    # GStreamer playback skips winedmo.
     (re.compile(rb"unimplemented function winedmo\.dll\."),
-     lambda g: (g.get("video_decode_mode") or "default") != "winegstreamer",
+     _gstreamer_could_help,
      "Video playback crash. Try Edit → Proton → Force GStreamer."),
 )
 

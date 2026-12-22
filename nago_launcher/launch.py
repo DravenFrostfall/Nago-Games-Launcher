@@ -30,7 +30,9 @@ from .display import (
     gamescope_hdr_cached, _gamescope_resolution, _gamescope_supports_hdr, _hdr_commands,
     _hdr_connector_states, _hdr_tool_choice, invalidate_display_probe,
 )
+from .proton_features import reads_gstreamer
 from .threads import _NAGOThread
+from .tools import local_proton_build
 from .wine_reg import _wine_procs_by_prefix
 
 
@@ -220,14 +222,13 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
             _NAGOLog.launch(f"Proton path    {proton_path}")
         _NAGOLog.launch(f"Proton version {pver or '(could not determine)'}")
         # Readable summary above the raw env diff below — the diff alone would
-        # bury esync/fsync as two extra alphabetized lines among everything
+        # bury fsync as one extra alphabetized line among everything
         # else, and ntsync now carries two vars in opposite polarity (see the
         # injection comment in _launch_game), which isn't obvious to eyeball
         # from raw 0/1 values without re-deriving which var means what.
-        _sync_e = "off" if game.get("no_esync")  else "on"
         _sync_f = "off" if game.get("no_fsync")  else "on"
         _sync_n = "off" if game.get("no_ntsync") else "on"
-        _NAGOLog.launch(f"Sync           esync={_sync_e}  fsync={_sync_f}  ntsync={_sync_n}")
+        _NAGOLog.launch(f"Sync           fsync={_sync_f}  ntsync={_sync_n}")
     # Prefix
     if prefix_path:
         _NAGOLog.launch(f"Prefix path    {prefix_path}")
@@ -257,7 +258,11 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
     _vdm = game.get("video_decode_mode", "default") or "default"
     if _vdm != "default":
         _NAGOLog.launch("-" * 64)
-        if _vdm == "winegstreamer" and umu_path:
+        if (_vdm == "winegstreamer" and umu_path
+                and reads_gstreamer(local_proton_build(proton_path)) is False):
+            _NAGOLog.launch(f"Video decode     {_vdm}  "
+                            "(no effect — this Proton build has no GStreamer switch)")
+        elif _vdm == "winegstreamer" and umu_path:
             _NAGOLog.launch(f"Video decode     {_vdm}  (PROTON_MEDIA_FORCE_GST=1)")
         elif _vdm == "winegstreamer":
             _NAGOLog.launch(f"Video decode     {_vdm}  "

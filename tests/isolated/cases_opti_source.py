@@ -387,6 +387,4 @@ class ProtonSupportTests(ProfileCase):
         self.assertIs(optiscaler.proton_supports_optiscaler(ge + "/proton"), True)
         # A rename upstream: what NAGO sends is no longer read, so "no".
         with patch.object(optiscaler, "PROTON_OPTISCALER_ENV", "PROTON_OPTISCALER_V2"):
-            optiscaler._PROTON_SUPPORT.clear()
             self.assertIs(optiscaler.proton_supports_optiscaler(ge), False)
-        optiscaler._PROTON_SUPPORT.clear()

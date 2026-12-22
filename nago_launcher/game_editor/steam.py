@@ -112,11 +112,9 @@ class SteamControls:
         self._st_fps_combo.setFixedWidth(88)
         self._st_fps_combo.setToolTip(tips.ST_FPS)
 
-        # ntsync is a three-way value, not a checkbox. On the Proton builds
-        # that carry ntsync it is OPT-IN (PROTON_USE_NTSYNC=1 turns it on,
-        # PROTON_NO_NTSYNC=1 forces it off). NAGO's own card offers just the
-        # disable because NAGO pins its own runners; Steam's runner is
-        # whatever the user picked in Steam, so both directions are meaningful.
+        # ntsync is a three-way value, not a checkbox. Proton 11 has it on and
+        # reads only PROTON_NO_NTSYNC. Older GE-Proton and CachyOS builds had
+        # it opt-in through PROTON_USE_NTSYNC, so a saved "on" is kept.
         # The Edit layout shows it as a switch (auto/on ↔ off).
         #
         # "off" emits BOTH vars. Not redundancy: the usual way to enable
@@ -129,13 +127,13 @@ class SteamControls:
                              ("ntsync off", "off")):
             self._st_ntsync_combo.addItem(_lbl_t, userData=_val)
 
-        self._st_no_esync = _so_cb("No Esync", 0, tips.ST_NO_ESYNC)
         self._st_no_fsync = _so_cb("No Fsync", 0, tips.ST_NO_FSYNC)
         self._st_wow64 = _so_cb(
             "wow64", 0,
             tips.ST_WOW64)
+        self._st_sdl = _so_cb("SDL controllers", 0, tips.ST_SDL)
         self._st_jp_locale = _so_cb("JP locale", 0)
-        self._st_legacy_dx = _so_cb("Legacy DirectX", 0, tips.LEGACY_DX)
+        self._st_legacy_dx = _so_cb("Legacy DirectX", 0, tips.ST_LEGACY_DX)
         # HOST_LC_ALL, not LC_ALL or a bare LANG. Modern Proton starts Wine
         # with LC_ALL=C, which swallows a LANG set in launch options;
         # HOST_LC_ALL is the documented way to have Proton set the locale
@@ -186,7 +184,7 @@ class SteamControls:
         self._st_copy_btn.clicked.connect(self._on_steam_opts_copy)
         for _w in (self._st_gamescope, self._st_gs_w, self._st_gs_h, self._st_gs_r,
                    self._st_hdr, self._st_mangohud, self._st_fps_combo,
-                   self._st_ntsync_combo, self._st_no_esync, self._st_no_fsync,
+                   self._st_ntsync_combo, self._st_no_fsync, self._st_sdl,
                    self._st_wow64, self._st_jp_locale, self._st_legacy_dx,
                    self._st_fsr4_combo,
                    self._st_env_input,
@@ -195,7 +193,7 @@ class SteamControls:
 
         # Restore saved state, then wire every control to the regenerator.
         self._load_steam_opts_state(self.game.get("steam_opts", ""))
-        for _w in (self._st_no_esync, self._st_no_fsync,
+        for _w in (self._st_no_fsync, self._st_sdl,
                    self._st_wow64, self._st_jp_locale, self._st_legacy_dx,
                    self._st_mangohud, self._st_gamescope, self._st_hdr):
             _w.toggled.connect(self._rebuild_steam_opts)
@@ -254,7 +252,7 @@ class SteamControls:
         _build(). A half-restored generator is a cosmetic problem; an
         exception here would take the whole Edit dialog down."""
         d, self._st_opts_had_saved = steam_options.load_options(raw)
-        for _w, _k in ((self._st_no_esync, "no_esync"), (self._st_no_fsync, "no_fsync"),
+        for _w, _k in ((self._st_no_fsync, "no_fsync"), (self._st_sdl, "sdl"),
                        (self._st_wow64, "wow64"), (self._st_legacy_dx, "legacy_dx"),
                        (self._st_jp_locale, "jp_locale"), (self._st_mangohud, "mangohud"),
                        (self._st_gamescope, "gamescope"), (self._st_hdr, "hdr")):
@@ -332,9 +330,9 @@ class SteamControls:
         setting = self._opti_setting_from_ui() if self.game.get("game_type") == "steam" else ""
         proton = setting.endswith("+proton")
         return {
-            "no_esync":  int(self._st_no_esync.isChecked()),
             "no_fsync":  int(self._st_no_fsync.isChecked()),
             "ntsync":    self._st_ntsync_combo.currentData() or "",
+            "sdl":       int(self._st_sdl.isChecked()),
             "wow64":     int(self._st_wow64.isChecked()),
             "jp_locale": int(self._st_jp_locale.isChecked()),
             "legacy_dx": int(self._st_legacy_dx.isChecked()),

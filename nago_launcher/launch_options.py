@@ -9,14 +9,22 @@ DEFAULT_DXVK_HUD = "fps,frametimes,scale=1.2,opacity=0.8"
 
 # Legacy DirectX via Vulkan (Proton tab › Fixes). Direct3D 8 through DXVK, and
 # DirectDraw / Direct3D 7 through D7VK — older games, many visual novels among
-# them, where Wine's own OpenGL path stutters or draws wrong. Opt-in per game:
-# both builds keep it off by default. GE-Proton and Proton Wineland read
-# different names for D7VK; each is inert on the build that doesn't read it
-# (checked in both launch scripts, Nov 2026).
+# them, where Wine's own OpenGL path stutters or draws wrong. Off by default
+# except in GE-Proton 11-14+, which turned it on and reads only the NO_ names
+# (proton_features.legacy_dx_by_default). Builds use different names for D7VK;
+# each is inert on a build that doesn't read it (checked in the launch scripts,
+# Dec 2026).
+#
+# games.legacy_dx: 0 = whatever the build does, 1 = on, -1 = off. A plain 0/1
+# can't tell "never touched" from "switched off".
 LEGACY_DX_ENV = {
-    "PROTON_DXVK_D3D8": "1",     # both
-    "PROTON_USE_D7VK": "1",      # GE-Proton
-    "PROTON_D7VK_DDRAW": "1",    # Proton Wineland
+    "PROTON_DXVK_D3D8": "1",     # all of them
+    "PROTON_USE_D7VK": "1",      # GE-Proton up to 11-13
+    "PROTON_D7VK_DDRAW": "1",    # Proton-CachyOS, Proton Wineland
+}
+LEGACY_DX_OFF_ENV = {
+    "PROTON_NO_D8VK": "1",       # GE-Proton 11-14+
+    "PROTON_NO_D7VK": "1",
 }
 
 

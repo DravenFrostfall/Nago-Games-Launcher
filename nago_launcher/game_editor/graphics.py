@@ -15,11 +15,12 @@ from ..common import _human_size
 from ..logs import _NAGOLog
 from ..config import get_setting
 from .upscale import MODELS, UpscaleDialog
-from ..gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
+from ..gog import SYSTEM_WINE_SENTINEL
 from ..theme import _t
 from ..icons import ph_icon
 from ..widgets_base import NAGOCheckBox, NAGOMessageBox
-from ..tools import _game_shader_cache_dir, _HDRScanWorker, _newest_local_auto_proton
+from ..proton_features import legacy_dx_by_default, reads_gstreamer, reads_sdl
+from ..tools import _game_shader_cache_dir, _HDRScanWorker, local_proton_build
 from ..upscalers import _upscaler_scan_cached, _UpscalerScanBridge, OPTISCALER_DLL_NAMES
 from ..optiscaler import (
     ASI_MENU_NAMES, asi_loader_file, make_opti_setting, optipatcher_file, optiscaler_game_ini,
@@ -181,13 +182,39 @@ class GameGraphics:
         check. umu's auto choices map to the newest one umu has installed;
         '' when it can't tell (nothing installed yet, System Wine)."""
         sel = getattr(self, "proton_selector", None)
-        v = (sel.selected_path() if sel is not None else "") or \
-            (get_setting("default_proton") or "")
-        if v in (UMU_DEFAULT_SENTINEL, "umu", "UMU-Proton"):
-            return _newest_local_auto_proton("UMU-Proton")
-        if v == "GE-Proton":
-            return _newest_local_auto_proton("GE-Proton")
-        return v
+        return local_proton_build((sel.selected_path() if sel is not None else "")
+                                  or get_setting("default_proton") or "")
+
+    def _on_legacy_dx_toggled(self, on):
+        """Matching what the build does by itself stores 0, so the game keeps
+        following its Proton build. See launch_options.LEGACY_DX_ENV."""
+        by_default = bool(legacy_dx_by_default(self._opti_proton_build()))
+        self._legacy_dx_wanted = 0 if on == by_default else (1 if on else -1)
+
+    def _sync_build_fixes(self):
+        """Fixes that depend on what the chosen Proton build supports. Showing
+        one as off or unavailable never changes what was saved."""
+        build = self._opti_proton_build()
+        applies = self.type_combo.currentData() in ("proton", "gog")
+        by_default = bool(legacy_dx_by_default(build))
+        has_gst, has_sdl = reads_gstreamer(build) is not False, reads_sdl(build) is not False
+        wanted = self._legacy_dx_wanted
+        for control, checked, supported, desc, tip in (
+            (self._use_gstreamer_cb, self._gstreamer_wanted, has_gst, "Fixes black videos",
+             tips.GSTREAMER if has_gst else tips.GSTREAMER_MISSING),
+            (self._sdl_cb, self._sdl_wanted, has_sdl, "Fixes gamepads",
+             tips.SDL if has_sdl else tips.SDL_MISSING),
+            (self._legacy_dx_cb, wanted > 0 or (wanted == 0 and by_default), True,
+             "D3D7/8 via Vulkan", tips.LEGACY_DX_DEFAULT if by_default else tips.LEGACY_DX),
+        ):
+            previous = control.blockSignals(True)
+            try:
+                control.setChecked(checked and supported)
+            finally:
+                control.blockSignals(previous)
+            control.setEnabled(applies and supported)
+            control.setToolTip(tip)
+            control.setDescription(desc if supported else "Not in this Proton")
 
     def _build_optiscaler_controls(self):
         # ── In-game upscaling (FSR4 / OptiScaler) — Proton/GOG ───────────

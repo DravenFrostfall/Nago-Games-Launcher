@@ -184,18 +184,10 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
                            dialog._use_wined3d_cb.isChecked()) else 0
     _use_wow64    = 1 if (hasattr(dialog, "_use_wow64_cb") and
                            dialog._use_wow64_cb.isChecked()) else 0
-    _legacy_dx    = 1 if (hasattr(dialog, "_legacy_dx_cb") and
-                           dialog._legacy_dx_cb.isChecked()) else 0
-    _no_esync     = 1 if (hasattr(dialog, "_no_esync_cb") and
-                           dialog._no_esync_cb.isChecked()) else 0
     _no_fsync     = 1 if (hasattr(dialog, "_no_fsync_cb") and
                            dialog._no_fsync_cb.isChecked()) else 0
     _no_ntsync    = 1 if (hasattr(dialog, "_no_ntsync_cb") and
                            dialog._no_ntsync_cb.isChecked()) else 0
-    _video_decode_mode = "winegstreamer" if (
-        hasattr(dialog, "_use_gstreamer_cb") and dialog._use_gstreamer_cb.isChecked()
-    ) else "default"
-
     _install_dir = _install_directory(dialog, kind, exe_value)
     _stored_rating = 0.0
     if dialog.game and dialog.game.get("id"):
@@ -264,13 +256,14 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "vn_jp_locale":        _vn_jp_locale,
         "use_wined3d":         _use_wined3d,
         "use_wow64":           _use_wow64,
-        "legacy_dx":           _legacy_dx,
+        "legacy_dx":           dialog._legacy_dx_wanted,
+        "sdl_input":           int(dialog._sdl_wanted),
         **dialog._display_prefs.saved_fields(db_game_type),
-        "no_esync":            _no_esync,
+        "no_esync":            0,   # column kept for old databases (db._migrate_esync)
         "no_fsync":            _no_fsync,
         "no_ntsync":           _no_ntsync,
         "legacy_mediaconv":    0,   # column kept for old databases; unused
-        "video_decode_mode":   _video_decode_mode,
+        "video_decode_mode":   "winegstreamer" if dialog._gstreamer_wanted else "default",
         "pre_launch_cmd":      dialog.pre_launch_input.text().strip(),
         "post_exit_cmd":       dialog.post_exit_input.text().strip(),
         "auto_backup":         1 if (hasattr(dialog, "_bk_auto_cb") and dialog._bk_auto_cb.isChecked()) else 0,

@@ -13,7 +13,7 @@ from .launch_options import (
 
 
 DEFAULTS = {
-    "no_esync": 0, "no_fsync": 0, "ntsync": "",
+    "no_fsync": 0, "ntsync": "", "sdl": 0,
     "wow64": 0, "legacy_dx": 0, "jp_locale": 0,
     "mangohud": 0, "fps_limit": 0,
     "gamescope": 0, "gs_w": "", "gs_h": "", "gs_r": "", "gs_probed": "",
@@ -34,6 +34,9 @@ def load_options(raw: str) -> tuple[dict, bool]:
     options = {**DEFAULTS, **data}
     if "ntsync" not in data and data.get("no_ntsync"):
         options["ntsync"] = "off"
+    # The esync switch is gone (see db._migrate_esync): kept as an Env entry.
+    if options.pop("no_esync", 0) and "PROTON_NO_ESYNC=" not in str(options["env"]):
+        options["env"] = f"{options['env'] or ''} PROTON_NO_ESYNC=1".strip()
     # Old pinned FSR versions now correspond to the Auto switch.
     if options["fsr4_ver"]:
         options["fsr4_ver"] = "1"
@@ -200,8 +203,6 @@ def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
         terms = [t for t in terms if t.lower() != "read_cfg"]
         return ",".join(["read_cfg"] + terms) if terms or existing else ""
 
-    if opts["no_esync"]:
-        env.append("PROTON_NO_ESYNC=1")
     if opts["no_fsync"]:
         env.append("PROTON_NO_FSYNC=1")
     _nt = opts["ntsync"] or ""
@@ -214,6 +215,8 @@ def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
         env.append("PROTON_USE_WOW64=1")
     if opts["legacy_dx"]:
         env.extend(f"{k}={v}" for k, v in LEGACY_DX_ENV.items())
+    if opts["sdl"]:
+        env.append("PROTON_USE_SDL=1")
     if opts["jp_locale"]:
         # HOST_LC_ALL first: current Proton starts Wine with LC_ALL=C and
         # ignores a bare LANG from launch options, so LANG alone is a

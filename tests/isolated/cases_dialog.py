@@ -332,7 +332,7 @@ class DialogTests(DialogCase):
             dialog._on_type_change(dialog.type_combo.currentIndex())
             dialog._upscale_cb.setChecked(True)
             dialog._upscale_cb.setChecked(False)
-            for cb in (dialog._hdr_cb, dialog._no_esync_cb, dialog._no_fsync_cb,
+            for cb in (dialog._hdr_cb, dialog._no_fsync_cb,
                        dialog._no_ntsync_cb, dialog._fsr4_cb, dialog._limiter_button(FpsLimiter.PROTON)):
                 self.assertFalse(cb.isEnabled())
         dialog._sync_wine_toggle_state()
@@ -358,7 +358,7 @@ class DialogTests(DialogCase):
     def test_saved_switches_global_and_game_overrides(self):
         self.config["global_env"] = "CUSTOM=global\nPROTON_NO_FSYNC=0\nWINEPREFIX=/wrong"
         def change(d):
-            d._no_esync_cb.setChecked(True)
+            d._sdl_cb.setChecked(True)
             d._no_fsync_cb.setChecked(True)
             d._no_ntsync_cb.setChecked(True)
             d._use_wow64_cb.setChecked(True)
@@ -374,12 +374,97 @@ class DialogTests(DialogCase):
         self.assertEqual(p.cmd[-2:], ["--name", "Game Name"])
         self.assertCountEqual(p.blocked, ["WINEPREFIX", "PROTONPATH"])
         self.assertEqual(p.env["CUSTOM"], "two words")
-        for key in ("PROTON_NO_ESYNC", "PROTON_NO_FSYNC", "PROTON_NO_NTSYNC",
+        for key in ("PROTON_USE_SDL", "PROTON_NO_FSYNC", "PROTON_NO_NTSYNC",
                     "PROTON_USE_WOW64", "PROTON_MEDIA_FORCE_GST", "MANGOHUD"):
             self.assertEqual(p.env[key], "1", key)
         self.assertEqual(p.env["PROTON_USE_NTSYNC"], "0")
         self.assertIn("fps_limit=60", p.env["MANGOHUD_CONFIG"])
         self.assertIn("no_display", p.env["MANGOHUD_CONFIG"])
+
+    def build(self, name, script="", video=None):
+        """A Proton build on disk. video: the DLL Wine opens videos with."""
+        folder = self.root / name
+        (folder / "files/lib/wine/x86_64-windows").mkdir(parents=True)
+        (folder / "proton").write_text(script)
+        if video is not None:
+            (folder / "files/lib/wine/x86_64-windows/mfsrcsnk.dll").write_bytes(video)
+        return str(folder)
+
+    def fixes(self, build, **saved):
+        dialog = GameDialog(self.config, dict(self.row(), **saved))
+        self.addCleanup(dialog.reject)
+        change = patch.object(dialog.proton_selector, "selected_path", return_value=build)
+        change.start()
+        self.addCleanup(change.stop)
+        dialog._sync_wine_toggle_state()
+        return dialog
+
+    def test_fixes_follow_what_the_proton_build_supports(self):
+        new_ge = self.build("GE-new", "PROTON_USE_SDL PROTON_NO_D7VK", b"no switch")
+        cachy = self.build("cachy", "PROTON_USE_SDL", b"PROTON_MEDIA_FORCE_GST")
+        valve = self.build("valve", "", b"no switch")
+
+        d = self.fixes(new_ge, video_decode_mode="winegstreamer")
+        self.assertFalse(d._use_gstreamer_cb.isEnabled())
+        self.assertFalse(d._use_gstreamer_cb.isChecked())
+        self.assertTrue(d._gstreamer_wanted)            # shown off, still saved
+        self.assertTrue(d._sdl_cb.isEnabled())
+        self.assertTrue(d._legacy_dx_cb.isChecked())    # the build does it itself
+        self.assertEqual(d._legacy_dx_wanted, 0)
+        d._legacy_dx_cb.toggle()
+        self.assertEqual(d._legacy_dx_wanted, -1)
+        d._legacy_dx_cb.toggle()
+        self.assertEqual(d._legacy_dx_wanted, 0)
+
+        d = self.fixes(cachy, video_decode_mode="winegstreamer")
+        self.assertTrue(d._use_gstreamer_cb.isEnabled() and d._use_gstreamer_cb.isChecked())
+        self.assertFalse(d._legacy_dx_cb.isChecked())
+        d._legacy_dx_cb.toggle()
+        self.assertEqual(d._legacy_dx_wanted, 1)
+
+        d = self.fixes(valve, sdl_input=1)
+        self.assertFalse(d._sdl_cb.isEnabled() or d._sdl_cb.isChecked())
+        self.assertTrue(d._sdl_wanted)
+        d._on_type_change(d.type_combo.currentIndex())  # must not switch it back on
+        self.assertFalse(d._sdl_cb.isEnabled())
+
+        d = self.fixes("GE-Proton")                     # not downloaded yet: can't tell
+        self.assertTrue(d._use_gstreamer_cb.isEnabled() and d._sdl_cb.isEnabled())
+
+    def test_legacy_directx_off_reaches_the_launch(self):
+        for value, sent, left_out in ((-1, "PROTON_NO_D7VK", "PROTON_USE_D7VK"),
+                                      (1, "PROTON_USE_D7VK", "PROTON_NO_D7VK")):
+            self.con.execute("UPDATE games SET legacy_dx=?", (value,))
+            self.con.commit()
+            env = self.plan().env
+            self.assertEqual(env[sent], "1")
+            self.assertNotIn(left_out, env)
+        self.con.execute("UPDATE games SET legacy_dx=0")
+        self.con.commit()
+        self.assertFalse([key for key in self.plan().env if "D7VK" in key or "D8VK" in key])
+
+    def test_fix_descriptions_are_not_cut_off(self):
+        from PyQt6.QtGui import QFontMetrics
+        from PyQt6.QtWidgets import QApplication
+        from nago_launcher.widgets_base import NAGOCheckBox
+        for kind, page in (("proton", "proton"), ("steam", "launch")):
+            game = self.row()
+            if kind == "steam":
+                game.update(game_type="steam", exe_path="123")
+            d = GameDialog(self.config, game)
+            d.show()
+            d._v2_go(page)
+            d.resize(d.minimumSize())
+            QApplication.processEvents()
+            boxes = [b for b in d._v2_stack.currentWidget().findChildren(NAGOCheckBox)
+                     if b.isVisible() and b._desc]
+            self.assertGreaterEqual(len(boxes), 6)
+            for box in boxes:
+                metrics = QFontMetrics(box._switch_fonts()[1])
+                room = box.width() - box._SW_W - box._SW_GAP
+                for text in (box._desc, "Not in this Proton"):
+                    self.assertLessEqual(metrics.horizontalAdvance(text), room, (kind, text))
+            d.reject()
 
     def test_steam_edit_shows_appid_once_with_graphics_footer(self):
         from PyQt6.QtWidgets import QApplication, QLabel, QPushButton

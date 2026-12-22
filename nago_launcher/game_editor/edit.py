@@ -342,7 +342,7 @@ class EditGameLayout:
             "_upscale_cb", "_use_wayland_cb", "_bk_use_ludusavi_cb", "_bk_auto_cb",
             "_st_gamescope", "_st_mangohud", "_st_wow64", "_st_jp_locale",
             "_st_legacy_dx", "_legacy_dx_cb",
-            "_st_no_esync", "_st_no_fsync", "_use_nwjs_cb", "use_comet_chk")]
+            "_st_sdl", "_st_no_fsync", "_use_nwjs_cb", "use_comet_chk")]
         for _w in _watch_toggles:
             if _w is not None:
                 _w.toggled.connect(lambda _c=False: self._v2_refresh_status())
@@ -527,16 +527,16 @@ class EditGameLayout:
             for _col in range(3):
                 grid.setColumnStretch(_col, 1)
             # Three columns now the card is full width; the sync switches
-            # (ntsync → fsync → esync) stay together in the middle column.
+            # (ntsync → fsync) stay together in the middle column.
             _fixes = (
-                (self._use_wayland_cb,   "Wayland",         "Wine Wayland driver",    False),
+                (self._use_wayland_cb,   "Wayland",         "No XWayland",            False),
                 (self._no_ntsync_cb,     "ntsync",          "Kernel sync, fastest",   True),
                 (self._use_wined3d_cb,   "wined3d",         "OpenGL vs DXVK",         False),
                 (self._use_gstreamer_cb, "Force GStreamer", "Fixes black videos",     False),
                 (self._no_fsync_cb,      "fsync",           "ntsync fallback",        True),
-                (self._use_wow64_cb,     "wow64",           "32-bit on 64-bit Wine",  False),
-                (self._vn_jp_locale_cb,  "Japanese locale", "Fixes garbled JP text",  False),
-                (self._no_esync_cb,      "esync",           "Older fallback",         True),
+                (self._use_wow64_cb,     "wow64",           "New 32-bit mode",        False),
+                (self._vn_jp_locale_cb,  "Japanese locale", "Fixes garbled text",     False),
+                (self._sdl_cb,           "SDL controllers", "Fixes gamepads",         False),
                 (self._legacy_dx_cb,     "Legacy DirectX",  "D3D7/8 via Vulkan",      False),
             )
             for _i, (_cb, _lb, _ds, _inv) in enumerate(_fixes):
@@ -544,6 +544,7 @@ class EditGameLayout:
                 # Top-aligned: labels stay on one line with their neighbours'
                 # even if a description is ever left empty.
                 grid.addWidget(_cb, _i // 3, _i % 3, Qt.AlignmentFlag.AlignTop)
+            self._sync_build_fixes()
             fv.addLayout(grid)
             v.addWidget(self._v2_fixes_box)
             v.addStretch(1)
@@ -776,14 +777,13 @@ class EditGameLayout:
             grid.setVerticalSpacing(24)     # same as the Proton page's Fixes
             for _col in range(3):
                 grid.setColumnStretch(_col, 1)
-            # Sync switches across the top row, the other two under them —
-            # two rows, so the card stays short and the command box grows.
+            # Sync switches start the top row — two rows, so the card stays short and the command box grows.
             _sfix = (
                 (self._st_ntsync_sw, None,              None,                    False, 0, 0),
                 (self._st_no_fsync,  "fsync",           "ntsync fallback",       True,  0, 1),
-                (self._st_no_esync,  "esync",           "Older fallback",        True,  0, 2),
-                (self._st_wow64,     "wow64",           "32-bit on 64-bit Wine", False, 1, 0),
-                (self._st_jp_locale, "Japanese locale", "Fixes garbled JP text", False, 1, 1),
+                (self._st_sdl,       "SDL controllers", "Fixes gamepads",        False, 0, 2),
+                (self._st_wow64,     "wow64",           "New 32-bit mode",       False, 1, 0),
+                (self._st_jp_locale, "Japanese locale", "Fixes garbled text",    False, 1, 1),
                 (self._st_legacy_dx, "Legacy DirectX",  "D3D7/8 via Vulkan",     False, 1, 2),
             )
             for _cb, _lb, _ds, _inv, _r, _cl in _sfix:
@@ -1018,7 +1018,7 @@ class EditGameLayout:
             parts = []
             if self._st_ntsync_combo.currentData() == "off":
                 parts.append("ntsync off")
-            for n, lb in (("_st_no_fsync", "fsync off"), ("_st_no_esync", "esync off"),
+            for n, lb in (("_st_no_fsync", "fsync off"), ("_st_sdl", "SDL"),
                           ("_st_wow64", "wow64"), ("_st_jp_locale", "JP locale"),
                           ("_st_legacy_dx", "legacy DX")):
                 if on(n):

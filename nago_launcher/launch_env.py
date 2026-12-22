@@ -3,7 +3,9 @@
 import os
 from typing import TYPE_CHECKING
 
-from .launch_options import LEGACY_DX_ENV, parse_env_vars, proton_display_env
+from .launch_options import (
+    LEGACY_DX_ENV, LEGACY_DX_OFF_ENV, parse_env_vars, proton_display_env,
+)
 from .logs import _NAGOLog
 from .prefix import (
     NAGO_MANAGED_ENV, apply_user_env, host_locale_available, no_wine_menu_entries, no_xalia,
@@ -78,7 +80,9 @@ def switch_env(plan: "LaunchPlan") -> None:
     if game.get("use_wow64") and proton:
         e["PROTON_USE_WOW64"] = "1"
     if game.get("legacy_dx") and proton:
-        e.update(LEGACY_DX_ENV)
+        e.update(LEGACY_DX_ENV if game["legacy_dx"] > 0 else LEGACY_DX_OFF_ENV)
+    if game.get("sdl_input") and proton:
+        e["PROTON_USE_SDL"] = "1"
 
     if proton:
         e.update(proton_display_env(
@@ -96,16 +100,18 @@ def switch_env(plan: "LaunchPlan") -> None:
             e["PROTON_FSR4_UPGRADE"] = "1"
             e["PROTON_UPSCALER_UPGRADE"] = "1"
         # Sync: always explicit 1/0 so the launch log documents itself.
+        # No esync: Proton 11 removed it. On Proton 10 and older it only runs
+        # with ntsync and fsync both off, and PROTON_NO_ESYNC=1 in the Env
+        # field still works there.
         # ntsync gets both conventions: PROTON_NO_NTSYNC (GE 10-10+, Proton 11)
         # and PROTON_USE_NTSYNC (GE 10-9). Each is inert where unread; don't
         # drop either based on a grep of current builds only.
-        e["PROTON_NO_ESYNC"] = "1" if game.get("no_esync") else "0"
         e["PROTON_NO_FSYNC"] = "1" if game.get("no_fsync") else "0"
         no_nt = bool(game.get("no_ntsync"))
         e["PROTON_NO_NTSYNC"] = "1" if no_nt else "0"
         e["PROTON_USE_NTSYNC"] = "0" if no_nt else "1"
-        # GStreamer video decode: FORCE_GST is the real name (Proton-CachyOS);
-        # USE_GST kept as a harmless fallback spelling.
+        # GStreamer video decode: Proton-CachyOS reads FORCE_GST, GE-Proton 10
+        # USE_GST. Nothing else reads either (proton_features.reads_gstreamer).
         if (game.get("video_decode_mode", "default") or "default") == "winegstreamer":
             e["PROTON_MEDIA_FORCE_GST"] = "1"
             e["PROTON_MEDIA_USE_GST"] = "1"

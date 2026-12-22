@@ -1,7 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from nago_launcher import crash_hints
 from nago_launcher.crash_hints import crash_hint
 
 WINEDMO = (b"ntsync: up and running.\n"
@@ -27,6 +29,10 @@ class CrashHintTests(unittest.TestCase):
         self.assertEqual(crash_hint(self.log(WINEDMO), dict(game_type="native")), "")
         self.assertEqual(crash_hint(self.log(b"Exit code 0\n"), dict(game_type="proton")), "")
         self.assertEqual(crash_hint(Path("/nonexistent/x.log"), dict(game_type="proton")), "")
+
+    def test_no_hint_on_a_build_without_gstreamer(self):
+        with patch.object(crash_hints, "reads_gstreamer", return_value=False):
+            self.assertEqual(crash_hint(self.log(WINEDMO), dict(game_type="proton")), "")
 
     def test_reads_the_end_of_a_long_log(self):
         big = b"x" * (2 * 1024 * 1024) + b"\n" + WINEDMO

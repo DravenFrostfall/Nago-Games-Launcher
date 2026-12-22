@@ -316,9 +316,7 @@ class GameDialog(
         self._vn_jp_locale_cb.setEnabled(is_proton or is_gog)
         self._use_wined3d_cb.setEnabled(is_proton or is_gog)
         self._use_wow64_cb.setEnabled(is_proton or is_gog)
-        if hasattr(self, "_legacy_dx_cb"):
-            self._legacy_dx_cb.setEnabled(is_proton or is_gog)
-        self._use_gstreamer_cb.setEnabled(is_proton or is_gog)
+        self._sync_build_fixes()
         for w in (self.launch_args_input, self.env_vars_input,
                   self.pre_launch_input, self.post_exit_input):
             w.setEnabled(not is_steam)

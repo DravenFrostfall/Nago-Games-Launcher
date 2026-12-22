@@ -42,6 +42,15 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   the hand-edited template. It checks that the chosen Python can import NAGO's
   packages, since Terminal=false hides that error. An older shortcut is kept
   as .bak. Tried from an odd folder name with `gio launch`, not on KDE yet.
+- **Proton fixes, 22 Dec** — proton_features.py asks the chosen build what it
+  supports by looking for the variable in its files, so there are no version
+  lists. Force GStreamer and SDL controllers grey out where they do nothing.
+  legacy_dx is 0 (whatever the build does), 1 or -1 (off): GE-Proton 11-14+
+  has it on by default. Showing a switch as off never changes the saved
+  choice. The esync switch is gone (Proton 11 removed esync). A game or Steam
+  entry that had it off keeps PROTON_NO_ESYNC=1 in its Env field. Checked
+  against the files of GE-Proton 10-34 and 11-19 and Proton-CachyOS
+  11.0-20261204, no game run yet.
 - **Latest verification** — The full suite passed offscreen on Python 3.10,
   3.13 and 3.14.
   Old and new screenshots of Dark, Light and Midnight Grey matched apart from
@@ -465,7 +474,7 @@ or replacing working implementations.
   what a launch would use.
 - **Recovery.** Move corrupt dpi-pending.json aside but leave unreadable
   files for retry. Add crash hints only for a unique cause and fix, like
-  winedmo → Force GStreamer on Proton-CachyOS.
+  winedmo → Force GStreamer, and only on a build that has that switch.
 
 Steam FPS limiting currently uses MangoHud. Larger UI modules and optional
 Steam launch controls remain future work.

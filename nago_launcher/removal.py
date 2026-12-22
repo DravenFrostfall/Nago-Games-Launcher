@@ -107,7 +107,7 @@ _ARCHIVE_RUNTIME_COLS = (
     "launch_args", "env_vars", "fsr4_upgrade", "optiscaler_dll",
     "use_wined3d", "use_wow64", "use_wayland", "no_esync", "no_fsync",
     "no_ntsync", "legacy_mediaconv", "video_decode_mode", "vn_jp_locale",
-    "legacy_dx",
+    "legacy_dx", "sdl_input",
 )
 
 
