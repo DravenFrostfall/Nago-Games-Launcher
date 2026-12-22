@@ -173,6 +173,7 @@ greyed out (owner). It may belong to a mod: never tell the user to delete it.
 Play merges ReShade's and OptiScaler's names into WINEDLLOVERRIDES. The
 Environment variables field shows and updates them live (EnvField, owner), but
 they are never stored: save and run own_text(), not text().
+No usable file name (Auto on Vulkan or DirectX 8) means no names at all.
 
 **Game tab** — Cards like Display's: files, links, ReShade, footer. The program
 and the install folder are editable dropdowns (path_fields.py). The line's

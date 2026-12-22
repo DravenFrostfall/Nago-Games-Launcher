@@ -130,9 +130,11 @@ class ReShadeField(QWidget):
         proton_opti = proton_optiscaler_pick(opti) if route == "proton" else ""
         if self._steam:
             # Its exe is only known once Steam starts it. The names are known now.
-            name = parse_setting(setting)[1]
+            name, blocker = parse_setting(setting)[1], ""
             if name == "auto":
-                name = auto_name(editor.game)[0]
+                name, blocker = auto_name(editor.game)
+            if blocker and route != "nago":
+                return f"ReShade won't load: {blocker}."
             if name and name == proton_opti:
                 return f"ReShade won't load: Proton's OptiScaler uses {name}. Set OptiScaler to NAGO."
             self._adds("" if route == "nago" else name)

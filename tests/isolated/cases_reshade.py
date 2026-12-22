@@ -661,6 +661,22 @@ class EditRowTests(DialogCase):
                              'WINEDLLOVERRIDES="winmm,dxgi,d3dcompiler_47=n,b"')
         self.assertEqual(self.edit(reopened)["env_vars"], "WINEDLLOVERRIDES=winmm=n,b")
 
+    def test_no_override_without_a_file_name(self):
+        for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
+            for api in ("vk", "dx8"):
+                with self.subTest(kind=kind, api=api):
+                    d = GameDialog(self.config, dict(self.row(), game_type=kind, exe_path=exe,
+                                                     dx_seen=api, dx_last=api, dx_key=_DX_RULES + ":x"))
+                    self.addCleanup(d.close)
+                    field = d._st_env_input if kind == "steam" else d.env_vars_input
+                    self.pick(d.reshade.edition, "standard")
+                    self.app.processEvents()
+                    self.assertEqual(field.text(), "")
+                    self.assertIn("it doesn't work with", d.reshade.hint._full)
+                    self.pick(d.reshade.load_as, "dxgi.dll")
+                    self.app.processEvents()
+                    self.assertIn("dxgi,d3dcompiler_47=n,b", field.text())
+
     def test_steam_field_and_line(self):
         self.con.execute("UPDATE games SET game_type='steam', exe_path='123'")
         self.con.commit()
