@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 
 from .config import browse_dir, remember_browse_dir
 from .gog import SYSTEM_WINE_SENTINEL, UMU_DEFAULT_SENTINEL
-from .theme import _t
+from .theme import _accent_text, _t
 from .icons import ph_icon
 from .widgets_base import _HairLine, NAGOSmoothScroller
 from .proton import (
@@ -240,13 +240,13 @@ class _NAGOComboPopup(QFrame):
         accent pill, keyboard/hover pill, plain). Previously triplicated across
         _build / _set_kbd_highlight / eventFilter with drift risk."""
         accent = QApplication.instance().property("nagoAccent") or "#4ade80"
-        col = accent if is_cur else _t("#e4e4e7", "#18181b")
+        col = _accent_text(accent) if is_cur else _t("#e4e4e7", "#18181b")
         if is_kbd:
             return (f"color: {col}; font-size: 14px; "
                     f"background: {_t('#3d3d42', '#e8e8ec')}; border-radius: 6px;")
         if is_cur:
             c = QColor(accent)
-            return (f"color: {accent}; font-size: 14px; "
+            return (f"color: {col}; font-size: 14px; "
                     f"background: rgba({c.red()}, {c.green()}, {c.blue()}, 26); "
                     f"border-radius: 6px;")
         return f"color: {col}; font-size: 14px; background: transparent; border-radius: 0;"

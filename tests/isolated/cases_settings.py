@@ -277,6 +277,62 @@ class PersistenceTests(DesktopCase):
             self.assertEqual(self.app.styleSheet(), original)
             self.assertFalse(page._preview_timer.isActive())
 
+    def test_paper_covers_every_light_colour_and_restores_light(self):
+        import re
+        from nago_launcher import theme
+
+        greys = [v for v in theme._STOCK_LIGHT_TOKENS.values()
+                 if re.fullmatch("#[0-9a-f]{6}", v) and theme._paper_tint(v) != v]
+        warm = [theme._paper_tint(v) for v in greys]
+        self.assertGreater(len(greys), 40)
+        for colour in warm:
+            # Warm, and unchanged by a second pass through the ramp.
+            self.assertLess(int(colour[5:], 16), int(colour[1:3], 16), colour)
+            self.assertEqual(theme._paper_tint(colour), colour)
+        self.assertEqual(theme._paper_tint("#dc2626"), "#dc2626")
+
+        cfg = profile.merge_save_config({"theme": "light", "accent_color": "#eab308"})
+        self.addCleanup(theme._apply_stylesheet, self.app, profile.DEFAULTS)
+        theme._apply_stylesheet(self.app, cfg)
+        original = self.app.styleSheet()
+        window = self.app.palette().window().color().name()
+        page = settings_page.SettingsPage(cfg)
+        dialog = pages.SettingsDialog(page)
+        dialog.show()
+        self.app.processEvents()
+        for button in page._theme_bar._btns:
+            self.assertGreaterEqual(button.width(), button.sizeHint().width(), button.text())
+
+        page._theme_paper.click()
+        page._preview_appearance()
+        # Custom widgets take their light branch, with the warm colours.
+        self.assertEqual(theme._current_theme(), "light")
+        self.assertEqual(self.app.palette().window().color().name(), theme._paper_tint("#f0f0f3"))
+        self.assertEqual(theme._t("#18181b", "#ffffff"), "#fffcf5")
+        self.assertNotIn("__T_", self.app.styleSheet())
+        for grey in ("#f0f0f3", "#dcdce2", "#ececf1"):
+            self.assertNotIn(grey, self.app.styleSheet())
+        page.v2_cancel_btn.click()
+        self.assertEqual(self.app.styleSheet(), original)
+        self.assertEqual(self.app.palette().window().color().name(), window)
+        self.assertEqual(theme._t("#18181b", "#ffffff"), "#ffffff")
+
+        page._theme_paper.click()
+        page._save()
+        self.assertEqual(profile.load_config()["theme"], "paper")
+        self.assertTrue(settings_page.SettingsPage(profile.load_config())._theme_paper.isChecked())
+
+    def test_paper_text_stays_readable_with_every_accent(self):
+        from nago_launcher import theme
+
+        tokens = theme._PAPER_TOKENS
+        surfaces = [tokens[f"__T_{k}__"] for k in ("BG", "SIDEBAR_BG", "SECTION_BG", "CARD_BG", "TOPBAR_BG")]
+        texts = [tokens[f"__T_TEXT{n}__"] for n in ("", *range(2, 9))]
+        texts += [theme._paper_accent(accent) for accent in theme.ACCENT_COLORS]
+        for text in texts:
+            for surface in surfaces:
+                self.assertGreaterEqual(theme._contrast(text, surface), 4.5, (text, surface))
+
     def test_settings_in_fresh_interpreter(self):
         page = settings_page.SettingsPage(profile.load_config())
         page._opti_channel_bar.button(1).click()

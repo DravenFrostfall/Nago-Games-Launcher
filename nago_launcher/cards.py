@@ -24,7 +24,7 @@ from .common import (
 from .logs import _NAGOLog
 from .db import db_con, format_playtime
 from .assets import PH
-from .theme import _current_theme, _pill_sizes, _t, _tint, DEFAULT_ACCENT
+from .theme import _current_theme, _light_tint, _pill_sizes, _t, _tint, DEFAULT_ACCENT
 from .icons import _load_phosphor_font, _ph_family, _ph_fill_family
 from .menus import _make_menu_row, _make_submenu_row, _menu_stylesheet, _MenuHoverSync
 from .prefix import PrefixLookupError, resolve_prefix
@@ -1143,8 +1143,8 @@ class GameCard(QFrame):
         _is_light = _current_theme() == "light"
         grad = QLinearGradient(0, 0, 0, ph)
         if _is_light:
-            grad.setColorAt(0.0, QColor("#e8e8ec"))
-            grad.setColorAt(1.0, QColor("#dcdce0"))
+            grad.setColorAt(0.0, QColor(_light_tint("#e8e8ec")))
+            grad.setColorAt(1.0, QColor(_light_tint("#dcdce0")))
         else:
             grad.setColorAt(0.0, QColor(_tint("#2a2a30")))
             grad.setColorAt(1.0, QColor(_tint(theme.DARK_CARD_BG)))
@@ -1156,7 +1156,7 @@ class GameCard(QFrame):
         # Tools icon); games keep their up-to-2-char initials. Same muted colour
         # and centring for both so the placeholder family reads consistently.
         # Gated on is_tool so game cards render byte-identical to before.
-        p.setPen(QColor("#c4c4cf") if _is_light else QColor(_tint("#3a3a42")))
+        p.setPen(QColor(_light_tint("#c4c4cf")) if _is_light else QColor(_tint("#3a3a42")))
         _drew_glyph = False
         if self.game.get("is_tool"):
             fam = _ph_family()

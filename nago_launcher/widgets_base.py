@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from .config import merge_save_config, read_config
 from .assets import PH
-from .theme import _current_theme, _t, _tint, DARK_TOKENS, LIGHT_TOKENS
+from .theme import _current_theme, _light_tint, _t, _tint, DARK_TOKENS, LIGHT_TOKENS
 from .icons import _load_phosphor_font, _ph_family, ph_label
 
 
@@ -581,7 +581,7 @@ class NAGOStyle(QProxyStyle):
             if not enabled:
                 _theme = _current_theme()
                 bg     = QColor(_t(DARK_TOKENS["__T_INPUT_DIS_BG__"], LIGHT_TOKENS["__T_INPUT_DIS_BG__"]))
-                border = QColor("#d2d2d9") if _theme == "light" else QColor(_tint("#3d3d42"))
+                border = QColor(_light_tint("#d2d2d9")) if _theme == "light" else QColor(_tint("#3d3d42"))
             elif checked or indeterminate:
                 app    = QApplication.instance()
                 accent = (app.property("nagoAccent") or "#6366f1") if app else "#6366f1"
@@ -591,12 +591,12 @@ class NAGOStyle(QProxyStyle):
                 _theme  = _current_theme()
                 app     = QApplication.instance()
                 accent2 = (app.property("nagoAccent2") or "#818cf8") if app else "#818cf8"
-                bg      = QColor("#e8e8ec") if _theme == "light" else QColor(_tint("#3d3d42"))
+                bg      = QColor(_light_tint("#e8e8ec")) if _theme == "light" else QColor(_tint("#3d3d42"))
                 border  = QColor(accent2)
             else:
                 _theme = _current_theme()
-                bg     = QColor("#ffffff") if _theme == "light" else QColor(_tint("#2d2d32"))
-                border = QColor("#c4c4cf") if _theme == "light" else QColor(_tint("#505058"))
+                bg     = QColor(_light_tint("#ffffff")) if _theme == "light" else QColor(_tint("#2d2d32"))
+                border = QColor(_light_tint("#c4c4cf")) if _theme == "light" else QColor(_tint("#505058"))
 
             painter.setPen(QPen(border, 1.5))
             painter.setBrush(QBrush(bg))
@@ -935,9 +935,9 @@ class NAGOCheckBox(QWidget):
         if on:
             track = QColor(accent2 if (self._hovered and en) else accent)
         else:
-            track = QColor("#d4d4da" if lt else _tint("#3a3a40"))
+            track = QColor(_light_tint("#d4d4da") if lt else _tint("#3a3a40"))
             if self._hovered and en:
-                track = QColor("#c6c6ce" if lt else _tint("#45454c"))
+                track = QColor(_light_tint("#c6c6ce") if lt else _tint("#45454c"))
         if not en:
             track.setAlphaF(0.45)
         p.setPen(Qt.PenStyle.NoPen)
@@ -955,11 +955,11 @@ class NAGOCheckBox(QWidget):
         lx = self._SW_W + self._SW_GAP
         tw = max(0, self.width() - lx)
         if en:
-            c1 = QColor("#18181b" if lt else _tint("#f4f4f5"))
-            c2 = QColor("#71717a" if lt else _tint("#a1a1aa"))
+            c1 = QColor(_light_tint("#18181b") if lt else _tint("#f4f4f5"))
+            c2 = QColor(_light_tint("#71717a") if lt else _tint("#a1a1aa"))
         else:
             # Same as the box checkbox / __T_TEXT_DISABLED__.
-            c1 = QColor("#c6c6ce" if lt else _tint("#3d3d44"))
+            c1 = QColor(LIGHT_TOKENS["__T_TEXT_DISABLED__"] if lt else _tint("#3d3d44"))
             c2 = c1
         p.setFont(f1)
         p.setPen(c1)
@@ -997,18 +997,18 @@ class NAGOCheckBox(QWidget):
         if not self.isEnabled():
             _theme = _current_theme()
             bg     = QColor(_t(DARK_TOKENS["__T_INPUT_DIS_BG__"], LIGHT_TOKENS["__T_INPUT_DIS_BG__"]))
-            border = QColor(_tint("#2a2a2f")) if _theme == "dark" else QColor("#d2d2d9")
+            border = QColor(_tint("#2a2a2f")) if _theme == "dark" else QColor(_light_tint("#d2d2d9"))
         elif self._checked:
             bg     = QColor(accent2) if self._hovered else QColor(accent)
             border = bg
         elif self._hovered:
             _theme = _current_theme()
-            bg     = QColor("#e8e8ec") if _theme == "light" else QColor(_tint("#3d3d42"))
+            bg     = QColor(_light_tint("#e8e8ec")) if _theme == "light" else QColor(_tint("#3d3d42"))
             border = QColor(accent2)
         else:
             _theme = _current_theme()
-            bg     = QColor("#ffffff") if _theme == "light" else QColor(_tint("#2d2d32"))
-            border = QColor("#c4c4cf") if _theme == "light" else QColor(_tint("#505058"))
+            bg     = QColor(_light_tint("#ffffff")) if _theme == "light" else QColor(_tint("#2d2d32"))
+            border = QColor(_light_tint("#c4c4cf")) if _theme == "light" else QColor(_tint("#505058"))
 
         p.setPen(QPen(border, 1.5))
         p.setBrush(QBrush(bg))
@@ -1019,7 +1019,7 @@ class NAGOCheckBox(QWidget):
             if not self.isEnabled():
                 # Faded, theme-aware — visible enough to read the checked
                 # state, dim enough to look inert (was a too-bright #71717a).
-                ck_color = (QColor("#b0b0ba") if _current_theme() == "light"
+                ck_color = (QColor(_light_tint("#b0b0ba")) if _current_theme() == "light"
                             else QColor(_tint("#4a4a52")))
             else:
                 ck_color = QColor("#ffffff")
@@ -1047,9 +1047,9 @@ class NAGOCheckBox(QWidget):
                 # Matches __T_TEXT_DISABLED__ (kept in sync manually — this
                 # painter can't read QSS tokens) so custom checkboxes fade
                 # identically to every stylesheet-disabled control.
-                color = QColor("#c6c6ce") if _theme == "light" else QColor(_tint("#3d3d44"))
+                color = QColor(LIGHT_TOKENS["__T_TEXT_DISABLED__"]) if _theme == "light" else QColor(_tint("#3d3d44"))
             else:
-                color = QColor("#18181b") if _theme == "light" else QColor(_tint("#e4e4e7"))
+                color = QColor(_light_tint("#18181b")) if _theme == "light" else QColor(_tint("#e4e4e7"))
             p.setPen(color)
             p.setFont(self.font())
             p.drawText(lx, 0, self.width() - lx, h,

@@ -5,7 +5,7 @@ from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QSlider
 
 from ..config import CARD_WIDTH_MAX, CARD_WIDTH_MIN, DEFAULTS, get_setting
-from ..theme import _apply_stylesheet, _t, ACCENT_COLORS
+from ..theme import _accent_text, _apply_stylesheet, _t, ACCENT_COLORS, LIGHT_THEMES
 from .. import tooltips as tips
 
 
@@ -39,7 +39,7 @@ class GeneralSettings:
 
         def _update_card_size_label(v: int):
             self._card_size_val.setText(f"{v}px")
-            accent = self._accent_color
+            accent = _accent_text(self._accent_color)
             if v == DEFAULTS["card_width"]:
                 self._card_size_val.setStyleSheet(f"color: {accent}; font-size: 13px; font-weight: 700;")
             else:
@@ -76,7 +76,7 @@ class GeneralSettings:
         """Re-apply the accent swatch selection rings. The ring color depends on
         the active theme, so this must run after a theme switch — otherwise the
         selected swatch keeps a stale (e.g. white-on-light) border."""
-        sel_brd = "#18181b" if self._selected_theme() == "light" else "#ffffff"
+        sel_brd = "#18181b" if self._selected_theme() in LIGHT_THEMES else "#ffffff"
         for hex_color, btn in self._accent_btns:
             selected = (hex_color == self._accent_color)
             btn.setStyleSheet(
@@ -84,7 +84,7 @@ class GeneralSettings:
                 f"{sel_brd if selected else 'transparent'};"
             )
 
-    _themes = ("dark", "light", "midnight")
+    _themes = ("dark", "light", "midnight", "paper")
 
     def _selected_theme(self):
         if not hasattr(self, "_theme_bar"):

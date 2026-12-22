@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .config import DEFAULTS
-from .theme import _current_theme, DARK_TOKENS, LIGHT_TOKENS
+from .theme import _current_theme, _light_tint, DARK_TOKENS, LIGHT_TOKENS
 
 
 # ── Rendering ─────────────────────────────────────────────────────────────────
@@ -129,7 +129,7 @@ def tip_html(text: str, light: bool = False) -> str:
         return ""
     if text.lstrip().startswith("<"):
         return text
-    c = {k: v[1 if light else 0] for k, v in _COLORS.items()}
+    c = {k: _light_tint(v[1]) if light else v[0] for k, v in _COLORS.items()}
     text = _crumb_paths(text)
     paras = [p.strip("\n") for p in text.split("\n\n") if p.strip()]
     out = []
@@ -220,8 +220,8 @@ class NAGOToolTip(QWidget):
             sp = QPainterPath()
             sp.addRoundedRect(box.adjusted(-i, -i, i, i), 9 + i * 0.5, 9 + i * 0.5)
             p.fillPath(sp, QColor(0, 0, 0, int((35 if _light else 55) * (1 - i / s) ** 2)))
-        p.setPen(QPen(QColor("#d4d4dc" if _light else "#3d3d48"), 1))
-        p.setBrush(QBrush(QColor("#ffffff" if _light else "#1f1f24")))
+        p.setPen(QPen(QColor(_light_tint("#d4d4dc") if _light else "#3d3d48"), 1))
+        p.setBrush(QBrush(QColor(_light_tint("#ffffff") if _light else "#1f1f24")))
         p.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
 
     def show_for(self, widget: QWidget, text: str, global_pos: QPoint):

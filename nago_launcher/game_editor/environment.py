@@ -7,7 +7,7 @@ from ..launch_options import parse_env_vars
 from .. import tooltips as tips
 from ..icons import ph_icon
 from ..prefix import add_dll_overrides, find_proxy_dlls, parse_dll_overrides
-from ..theme import _t
+from ..theme import _accent_text, _t
 from ..widgets import _tight_btn
 from ..widgets_base import _ElideLabel, NAGOCheckBox
 
@@ -98,6 +98,7 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "") -> QWidget:
     _app = QApplication.instance()
     _acc = (_app.property("nagoAccent") if _app else None) or "#4f46e5"
     _acc2 = (_app.property("nagoAccent2") if _app else None) or "#818cf8"
+    _acc = _accent_text(_acc)
     _fg = _t(_acc2, _acc)
     _fg_hi = _t("#c7d2fe" if _acc2 == "#818cf8" else _acc2, _acc)
     btn.setStyleSheet(

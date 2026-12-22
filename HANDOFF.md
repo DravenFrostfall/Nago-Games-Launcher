@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 22 Dec 2026 by Codex on `develop`._
+_Last updated 22 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -8,7 +8,8 @@ Keep unresolved checks from both tools until verified.
 ## Where to resume
 
 The 22 Dec merge to `main` includes the work through Midnight Grey, live icon
-refresh and the stable Save backups layout. Continue on `develop`. Check Git for
+refresh and the stable Save backups layout. The Paper theme came after it and
+is only on `develop`. Continue there. Check Git for
 later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 
 - **Performance** — [Idle CPU and memory improvements](docs/performance-phase4.md#step-6--idle-cpu-and-memory) are in place. Keep the production grid. Test fast scrolling, 200% artwork,
@@ -23,10 +24,11 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 - **Steam and tools** — Verify the generated Steam launch line, OptiScaler
   and OptiPatcher deployment and cleanup on real Proton. Check monthly tool
   updates online and offline. Companion shortcuts are complete and owner-tested.
-- **Latest verification** — The 32 dialog and 18 settings tests passed together
-  offscreen. The icon regression passed at 100%, 150% and 200%. After the final
-  palette adjustment all 18 settings tests passed again and rendered sidebar
-  and toolbar colours were checked. Real desktop checks remain open.
+- **Latest verification** — The full suite passed offscreen with Paper added.
+  Old and new screenshots of Dark, Light and Midnight Grey matched apart from
+  the wider theme bar. Paper was checked in the library, History, logs,
+  Settings, Add/Edit Game, menus, tooltips and message boxes. Real desktop
+  checks remain open.
 
 See the [test guide](tests/README.md) and
 [open hardware and X11 checks](TODO.md). Expand the relevant notes before editing.
@@ -48,6 +50,17 @@ actions, labels, Proton picker rows and spinner restoration in cases_settings.py
 Test switching while maximized and restoring from the tray on KDE Wayland.
 NAGO saves normal geometry and maximized state. KWin controls placement on
 Wayland. Its Remember position rule is a desktop setting, outside NAGO.
+
+**Paper** — `paper` is a warm palette on top of the light theme, so
+_current_theme() still says "light" (theme.LIGHT_THEMES). _paper_tint maps every
+near-neutral light grey through one ramp (_PAPER_RAMP). Wrap new light literals
+in painters with _light_tint, as _tint does for dark. _t() does it already.
+LIGHT_TOKENS is updated in place like DARK_TOKENS. Accents used as text go
+through _accent_text, which darkens them for Paper only. The tests require
+4.5:1 for all text and accents. The theme bar and accent swatches share a
+365 px right edge. More themes need another layout, since four names fill it.
+For before/after screenshots run both versions from the same folder path.
+Offscreen Qt picks Inter Regular or Medium depending on it.
 
 **Field height** — Use theme.FIELD_HEIGHT (34 logical px) for single-line
 fields, searches, dropdowns and choice bars. The app stylesheet accounts

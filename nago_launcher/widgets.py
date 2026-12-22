@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 
 from .widgets_base import _HairLine
 from .common import THUMB_CACHE
-from .theme import FIELD_HEIGHT, _current_theme, _hex_to_rgba, _t, _tint, DARK_TOKENS
+from .theme import FIELD_HEIGHT, _current_theme, _hex_to_rgba, _light_tint, _t, _tint, DARK_TOKENS, LIGHT_TOKENS
 from .icons import ph_icon
 
 
@@ -252,7 +252,9 @@ class _ImportListDelegate(QStyledItemDelegate):
 
 def _section_accent():
     app = QApplication.instance()
-    key, fallback = (("nagoAccent", "#6366f1") if _current_theme() == "light"
+    # Paper's second accent is already the readable one (_apply_stylesheet).
+    plain = _current_theme() == "light" and app and app.property("nagoPalette") != "paper"
+    key, fallback = (("nagoAccent", "#6366f1") if plain
                      else ("nagoAccent2", "#818cf8"))
     return (app.property(key) or fallback) if app else fallback
 
@@ -278,11 +280,11 @@ class _SegTab(QPushButton):
     def _repaint_icon(self):
         lt = _current_theme() == "light"
         if not self.isEnabled():
-            col = "#c6c6ce" if lt else _tint("#3d3d44")
+            col = LIGHT_TOKENS["__T_TEXT_DISABLED__"] if lt else _tint("#3d3d44")
         elif self._active:
             col = _section_accent()
         else:
-            col = "#71717a" if lt else _tint("#7e7e88")
+            col = _light_tint("#71717a") if lt else _tint("#7e7e88")
         self.setIcon(ph_icon(self._icon_name, 18, col))
 
     def setActive(self, active: bool):
@@ -401,7 +403,7 @@ def _v2_segbar_restyle(bar: "QFrame"):
         f"QFrame#v2SegBar QPushButton#choice:checked {{ background: {tint}; color: {_choice_foreground()}; }}"
         f"QFrame#v2SegBar QPushButton#choice:checked:disabled {{ background: {_t('#303036', '#ececf1')};"
         f" color: {_t('#868690', '#83838d')}; }}"
-        f"QFrame#v2SegBar QPushButton:disabled {{ color: {_t('#3d3d44', '#c6c6ce')}; }}")
+        f"QFrame#v2SegBar QPushButton:disabled {{ color: {_t('#3d3d44', LIGHT_TOKENS['__T_TEXT_DISABLED__'])}; }}")
 
 
 def _tight_btn(btn, h: int):

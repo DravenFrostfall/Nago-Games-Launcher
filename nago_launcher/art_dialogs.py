@@ -21,7 +21,7 @@ from .common import (
 )
 from .logs import _NAGOLog
 from . import editor_data
-from .theme import _current_theme, _t, DARK_TOKENS, LIGHT_TOKENS
+from .theme import _accent_text, _current_theme, _t, DARK_TOKENS, LIGHT_TOKENS
 from .icons import ph_icon
 from .widgets_base import _ElideLabel, _NAGODialog, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet, _MenuHoverSync
@@ -809,7 +809,7 @@ class _ArtColumn(QWidget):
         if changed:
             app = QApplication.instance()
             acc = (app.property("nagoAccent") or "#6366f1") if app else "#6366f1"
-            self.state_lbl.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {acc};")
+            self.state_lbl.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {_accent_text(acc)};")
         else:
             self.state_lbl.setStyleSheet("font-size: 14px;")
 

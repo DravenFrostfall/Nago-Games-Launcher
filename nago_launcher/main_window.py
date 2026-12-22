@@ -31,8 +31,8 @@ from .db import (
 from .gog import sweep_orphan_comets
 from .assets import LOGO_PATH
 from .theme import (
-    _apply_stylesheet, _current_theme, _set_card_style_flags, _t, _tint,
-    DEFAULT_ACCENT2,
+    _apply_stylesheet, _current_theme, _light_tint, _set_card_style_flags, _t,
+    _tint, DEFAULT_ACCENT2, LIGHT_TOKENS,
 )
 from .icons import (
     _ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT, ph_icon, store_icon,
@@ -854,7 +854,7 @@ class MainWindow(QMainWindow):
         from assets/icons/add-game.svg / add-utility.svg, in the theme's icon
         colour, with a dimmed copy for when it's greyed out. Falls back to
         Phosphor's plus-circle if the file isn't there, so never blank."""
-        col = _ICON_DEFAULT_DARK if _current_theme() == "dark" else _ICON_DEFAULT_LIGHT
+        col = _t(_ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT)
         name = "add-utility" if kind == "tool" else "add-game"
         normal = store_icon(name, 20, col)
         if normal.isNull():
@@ -891,7 +891,7 @@ class MainWindow(QMainWindow):
             return
         self._tb_labels = on
         css = ("QPushButton#iconBtn { padding: 0 12px; font-size: 14px; font-weight: 600; }"
-               f"QPushButton#iconBtn:disabled {{ color: {_t('#3d3d44', '#c6c6ce')}; }}")
+               f"QPushButton#iconBtn:disabled {{ color: {_t('#3d3d44', LIGHT_TOKENS['__T_TEXT_DISABLED__'])}; }}")
         for b in (self.add_btn, self.btn_settings):
             if on:
                 b.setText(f"  {self._tb_label_text(b)}")
@@ -1702,8 +1702,8 @@ class MainWindow(QMainWindow):
         ac = QColor(accent)
         is_light = _current_theme() == "light"
         if is_light:
-            icon_col   = "#52525b"
-            bg_hover   = "#e4e4e8"
+            icon_col   = _light_tint("#52525b")
+            bg_hover   = _light_tint("#e4e4e8")
             bg_active  = QColor(
                 ac.red()   + (255 - ac.red())   * 7 // 8,
                 ac.green() + (255 - ac.green()) * 7 // 8,

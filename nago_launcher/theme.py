@@ -13,6 +13,10 @@ from .assets import _nago_asset
 from .common import MIN_TEXT_PX
 
 
+# Saved theme names drawn by the light branches. The rest are dark.
+LIGHT_THEMES = ("light", "paper")
+
+
 def _current_theme() -> str:
     """Return 'light' or 'dark' from the running app's nagoTheme property.
     Safe to call from paintEvent — never raises."""
@@ -42,6 +46,7 @@ _MIDNIGHT_GROUPS = {
 _MIDNIGHT = {source: color for color, sources in _MIDNIGHT_GROUPS.items()
              for source in sources}
 _active_dark = "dark"
+_active_light = "light"
 
 
 # ── Dark-theme blue tint ────────────────────────────────────────────────────
@@ -109,11 +114,74 @@ def _tint(color: str) -> str:
     return _stock_tint(color)
 
 
+# ── Paper: warm version of the light theme ──────────────────────────────────
+# Works like an image editor's gradient map: each light-theme grey is looked
+# up by brightness, so a new light colour gets a matching warm one by itself.
+# (grey level, warm colour), dark to light. The text end is darker than in
+# Light, which keeps the dimmest text readable on the tan sidebar.
+_PAPER_RAMP = (
+    (24,  "#211b14"), (63,  "#41382c"), (84,  "#524738"), (116, "#625543"),
+    (164, "#6f614c"), (179, "#b3a48a"), (200, "#cbbda4"), (210, "#d5c8b1"),
+    (222, "#e8dfcd"), (237, "#efe7d8"), (241, "#f4ede0"), (250, "#f9f4ea"),
+    (255, "#fffcf5"),
+)
+
+
+@functools.lru_cache(maxsize=512)
+def _paper_tint(color: str) -> str:
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        return color
+    rgb = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+    # Leave real colours alone, and warm greys too: every ramp colour has less
+    # blue than red, so a value that already went through here stays put.
+    if max(rgb) - min(rgb) > 14 or rgb[2] < rgb[0]:
+        return color
+    level = max(_PAPER_RAMP[0][0], sum(rgb) / 3)
+    for (lo, a), (hi, b) in zip(_PAPER_RAMP, _PAPER_RAMP[1:]):
+        if level <= hi:
+            f = (level - lo) / (hi - lo)
+            return "#" + "".join(
+                f"{round(int(a[i:i + 2], 16) * (1 - f) + int(b[i:i + 2], 16) * f):02x}"
+                for i in (1, 3, 5))
+    return color
+
+
+def _light_tint(color: str) -> str:
+    """A light-theme colour as the active light palette shows it. Painters
+    wrap their light literals in this, like _tint for the dark ones."""
+    return _paper_tint(color) if _active_light == "paper" else color
+
+
+def _contrast(a: str, b: str) -> float:
+    """WCAG contrast ratio of two #rrggbb colours."""
+    def lum(color):
+        v = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@functools.lru_cache(maxsize=64)
+def _paper_accent(accent: str) -> str:
+    """The accent, darkened only as far as text on the tan sidebar needs."""
+    c = QColor(accent)
+    while _contrast(c.name(), _PAPER_TOKENS["__T_SIDEBAR_BG__"]) < 4.5:
+        c = c.darker(106)
+    return c.name()
+
+
+def _accent_text(accent: str) -> str:
+    """An accent used as text: Paper needs it darker, the rest take it as is."""
+    return _paper_accent(accent) if _active_light == "paper" else accent
+
+
 def _t(dark: str, light: str) -> str:
     """Return dark or light inline style value based on current theme.
     Use for setStyleSheet() calls that can't be expressed as QSS object names.
-    The dark value gets the theme's blue tint (see _tint)."""
-    return light if _current_theme() == "light" else _tint(dark)
+    The dark value gets the theme's blue tint (see _tint), the light value
+    Paper's warmth (see _light_tint)."""
+    return _light_tint(light) if _current_theme() == "light" else _tint(dark)
 
 
 # ── Stylesheet ─────────────────────────────────────────────────────────────────
@@ -316,6 +384,21 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_CAT_BADGE_BG__":    "#e0e7ff",
 }
 
+_STOCK_LIGHT_TOKENS = LIGHT_TOKENS.copy()
+_PAPER_TOKENS = {k: _paper_tint(v) for k, v in LIGHT_TOKENS.items()}
+_PAPER_TOKENS.update({
+    "__T_NAME_SELECTION__": "__ACCENT__",
+    "__T_SELECTED_TEXT__":  "__ACCENT2__",
+    # Hints and greyed-out labels are text: the ramp would leave them as
+    # pale as a border.
+    "__T_TEXT_DISABLED__":  "#a8987d",
+    "__T_PLACEHOLDER__":    "#8f8068",
+    "__T_PLACEHOLDER_HI__": "#7d6e58",
+    "__T_EMPTY__":          "#8f8068",
+    "__T_CAT_BADGE_FG__":   "#5a482c",
+    "__T_CAT_BADGE_BG__":   "#ebdfc6",
+})
+
 
 @functools.lru_cache(maxsize=1)
 def _load_stylesheet() -> str:
@@ -461,14 +544,17 @@ def _card_shadow_px() -> "QPixmap":
 def _apply_palette(app: "QApplication", cfg: dict):
     """Set Qt's application-wide QPalette for dark or light theme.
     Called from _apply_stylesheet — no need to call directly."""
-    global _active_dark
+    global _active_dark, _active_light
     theme = get_setting("theme", cfg)
     _active_dark = "midnight" if theme == "midnight" else "dark"
     DARK_TOKENS.update(_MIDNIGHT_TOKENS if theme == "midnight" else _STOCK_TOKENS)
+    _active_light = "paper" if theme == "paper" else "light"
+    LIGHT_TOKENS.update(_PAPER_TOKENS if theme == "paper" else _STOCK_LIGHT_TOKENS)
     accent = get_setting("accent_color", cfg)
     pal = QPalette()
     _c  = QColor
-    if theme == "light":
+    if theme in LIGHT_THEMES:
+        _c = lambda _h: QColor(_light_tint(_h))
         pal.setColor(QPalette.ColorRole.Window,          _c("#f0f0f3"))
         pal.setColor(QPalette.ColorRole.WindowText,      _c("#18181b"))
         pal.setColor(QPalette.ColorRole.Base,            _c("#ffffff"))
@@ -484,10 +570,10 @@ def _apply_palette(app: "QApplication", cfg: dict):
         pal.setColor(QPalette.ColorRole.HighlightedText, _c("#ffffff"))
         # Placeholder text — kept in sync with the __T_PLACEHOLDER__ QSS token
         # (light). See dark-theme branch for why both exist.
-        pal.setColor(QPalette.ColorRole.PlaceholderText, _c("#d2d2da"))
-        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,       _c("#c6c6ce"))
-        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, _c("#c6c6ce"))
-        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, _c("#c6c6ce"))
+        pal.setColor(QPalette.ColorRole.PlaceholderText, _c(LIGHT_TOKENS["__T_PLACEHOLDER__"]))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,       _c(LIGHT_TOKENS["__T_TEXT_DISABLED__"]))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, _c(LIGHT_TOKENS["__T_TEXT_DISABLED__"]))
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, _c(LIGHT_TOKENS["__T_TEXT_DISABLED__"]))
     else:
         _c = lambda _h: QColor(_tint(_h))
         pal.setColor(QPalette.ColorRole.Window,          _c("#18181b"))
@@ -528,16 +614,21 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     _apply_card_width(get_setting("card_width", cfg))
     theme   = get_setting("theme", cfg)
     accent  = get_setting("accent_color", cfg)
-    accent2 = ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
+    if theme == "paper":
+        # The lighter accent variants wash out on cream. Selected and hovered
+        # items use the accent itself, dark enough to read on the sidebar.
+        accent2 = _paper_accent(accent)
+    else:
+        accent2 = ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
     app.setProperty("nagoAccent",  accent)
     app.setProperty("nagoAccent2", accent2)
     previous = app.property("nagoPalette")
     app.setProperty("nagoPalette", theme)
     # Existing custom widgets branch on dark versus light.
-    app.setProperty("nagoTheme", "light" if theme == "light" else "dark")
+    app.setProperty("nagoTheme", "light" if theme in LIGHT_THEMES else "dark")
     _apply_palette(app, cfg)
 
-    tokens = LIGHT_TOKENS if theme == "light" else DARK_TOKENS
+    tokens = LIGHT_TOKENS if theme in LIGHT_THEMES else DARK_TOKENS
     style  = _load_stylesheet()
     # Pass 1: theme tokens (some light values contain __ACCENT__ for 2nd-pass expansion)
     for token, value in tokens.items():

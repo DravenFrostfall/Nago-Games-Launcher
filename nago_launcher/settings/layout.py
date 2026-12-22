@@ -94,17 +94,18 @@ class SettingsLayout:
         # ── General ──────────────────────────────────────────────────────────
         pg, v = section_page()
         v.addWidget(section_title("Appearance"))
-        self._theme_bar = NAGOChoiceBar(("Dark", "Light", "Midnight Grey"))
-        self._theme_bar.setFixedWidth(354)
+        self._theme_bar = NAGOChoiceBar(("Dark", "Light", "Midnight Grey", "Paper"))
+        self._theme_bar.setFixedWidth(365)  # same right edge as the accent swatches
         self._theme_dark = self._theme_bar.button(0)
         self._theme_light = self._theme_bar.button(1)
         self._theme_midnight = self._theme_bar.button(2)
+        self._theme_paper = self._theme_bar.button(3)
         self._set_theme(self.config)
         self._theme_bar.changed.connect(lambda _: self._preview_timer.start())
         v.addWidget(self._row("Theme", self._theme_bar, None))
 
         _sw = QHBoxLayout()
-        _sw.setSpacing(6)
+        _sw.setSpacing(7)
         for _hex, _sb in self._accent_btns:
             _sw.addWidget(_sb)
         _sw.addStretch(1)

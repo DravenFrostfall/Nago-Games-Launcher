@@ -37,6 +37,17 @@ dropdowns, dialogs and the main window's rounded corners.
   considering rollout, resolve its scrolling cost and test live selection,
   drag ordering and launch targeting against the production grid.
 
+## Theme ideas
+
+Shown to the owner as mockups on 22 Dec, not approved yet. Colours are
+background, sidebar, card, button.
+
+- Black (OLED): `#000000`, `#0c0c0d`, `#17171a`, `#26262a`
+- Espresso (warm dark): `#181411`, `#221d19`, `#2d2621`, `#433930`
+- Studio Grey (neutral): `#2a2a2a`, `#313131`, `#3a3a3a`, `#444444`
+
+More than four themes need preview tiles instead of the text bar.
+
 ## Future features
 
 Add features incrementally with regression coverage for affected components.

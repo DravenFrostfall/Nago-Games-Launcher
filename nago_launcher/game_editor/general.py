@@ -13,7 +13,7 @@ from ..config import get_setting, read_config
 from ..common import UTIL_NOUN
 from .. import editor_data
 from ..db import format_playtime
-from ..theme import _current_theme, _t, _tint
+from ..theme import _current_theme, _light_tint, _t, _tint
 from ..icons import ph_icon, store_icon
 from ..widgets_base import _NAGODialog, NAGOCheckBox
 from ..stores import (
@@ -130,7 +130,7 @@ class GameControls:
                 ("Lutris", "lutris", "lutris",               _lutris_ok),
                 ("Minigalaxy", "minigalaxy", "gogdotcom",    _minigalaxy_ok),
             )
-            _si_color = "#18181b" if _current_theme() == "light" else _tint("#ffffff")
+            _si_color = _light_tint("#18181b") if _current_theme() == "light" else _tint("#ffffff")
             for _il, _iv, _svg_name, _idetected in _IMPORT_SOURCES:
                 _ibtn = QPushButton(f"  {_il}")
                 _ibtn.setIcon(store_icon(_svg_name, 18, _si_color))

@@ -11,7 +11,7 @@ from .assets import (
     _INTER_MED_TTF, _INTER_REG_TTF, _nago_asset, _PHOSPHOR_FILL_TTF, _PHOSPHOR_TTF,
     PH,
 )
-from .theme import _current_theme, _t
+from .theme import _t
 
 
 try:
@@ -102,7 +102,7 @@ _PH_SPECS: dict[int, tuple[str, int, _IconColor]] = {}
 def ph_icon(name: str, size: int = 16, color: _IconColor = None) -> QIcon:
     """Use the default foreground, a fixed colour, or a (dark, light) pair."""
     if color is None:
-        resolved = _ICON_DEFAULT_DARK if _current_theme() == "dark" else _ICON_DEFAULT_LIGHT
+        resolved = _t(_ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT)
     elif isinstance(color, tuple):
         resolved = _t(*color)
     else:
@@ -385,7 +385,7 @@ class _ButtonSpinner:
     def _tick(self):
         self._angle = (self._angle + 30) % 360
         try:
-            color = self._color or (_ICON_DEFAULT_DARK if _current_theme() == "dark" else _ICON_DEFAULT_LIGHT)
+            color = self._color or (_t(_ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT))
             self._btn.setIcon(_spinner_icon(self._angle, self._size, color))
         except RuntimeError:
             self._timer.stop()   # button was destroyed mid-spin

@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 
 from ..common import _util, UTIL_NOUN
 from .. import editor_data
-from ..theme import FIELD_HEIGHT, _current_theme, _t, _tint
+from ..theme import FIELD_HEIGHT, _current_theme, _light_tint, _t, _tint
 from ..icons import ph_icon, store_icon
 from ..proton import _COMBO_DETAIL_ROLE
 from ..launcher_import import LAUNCHER_LABELS
@@ -496,7 +496,7 @@ class AddGameLayout:
         path = u.get("icon_path") or ""
         if path and Path(path).is_file():
             return QIcon(path)
-        color = "#18181b" if _current_theme() == "light" else _tint("#ffffff")
+        color = _light_tint("#18181b") if _current_theme() == "light" else _tint("#ffffff")
         if u.get("kind") == "gog":
             return store_icon("gogdotcom", 18, color)
         return ph_icon("toolbox", 18)
