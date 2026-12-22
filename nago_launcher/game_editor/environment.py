@@ -106,7 +106,7 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "") -> QWidget:
         f"QPushButton#secondary:hover {{ background: transparent; border: none;"
         f" color: {_fg_hi}; text-decoration: underline; }}")
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setIcon(ph_icon("plus", 14, _fg))
+    btn.setIcon(ph_icon("plus", 14, (_acc2, _acc)))
     _tight_btn(btn, 26)
     btn.setToolTip(tips.ADD_OVERRIDES)
     h.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)

@@ -38,7 +38,7 @@ def _make_menu_row(menu: "QMenu", icon_name: str, label: str, disabled: bool = F
     row.setObjectName("menuRow")
     _hover_bg  = _t("#3d3d42", "#f0f0f4")
     _text_col  = _t("#f4f4f5", "#18181b")  if not disabled else _t("#505058", "#a1a1aa")
-    _icon_col  = _t("#a1a1aa", "#71717a")  if not disabled else _t("#3d3d44", "#c4c4cf")
+    _icon_col  = ("#a1a1aa", "#71717a")  if not disabled else ("#3d3d44", "#c4c4cf")
     row.setStyleSheet(f"""
         QWidget#menuRow {{
             background: transparent; border-radius: 4px;
@@ -104,7 +104,7 @@ def _make_submenu_row(menu: "QMenu", icon_name: str, label: str, submenu: "QMenu
     Returns (QWidgetAction, row_widget)."""
     wa, row = _make_menu_row(menu, icon_name, label)
     # Caret at the right edge, after the stretch added by _make_menu_row.
-    _caret = ph_label("caret-right", 12, _t("#a1a1aa", "#71717a"))
+    _caret = ph_label("caret-right", 12, ("#a1a1aa", "#71717a"))
     _caret.setFixedSize(14, 14)
     _caret.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
     row.layout().addWidget(_caret)

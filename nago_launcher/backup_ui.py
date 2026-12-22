@@ -11,7 +11,6 @@ from .combos import _NAGOComboPopup, NAGOComboBox
 from .proton import _COMBO_DETAIL_ROLE
 from .icons import ph_icon
 from .logs import _NAGOLog
-from .theme import _t
 from .threads import _NAGOThread
 
 
@@ -344,11 +343,11 @@ class ConfirmButton(QPushButton):
     def set_confirmed(self, yes: bool):
         self._confirmed = bool(yes)
         if self._confirmed:
-            self.setIcon(ph_icon("check", 18, _t("#4ade80", "#16a34a")))
+            self.setIcon(ph_icon("check", 18, ("#4ade80", "#16a34a")))
             self.setToolTip(tips.BK_MATCH_CONFIRMED)
             self.setCursor(Qt.CursorShape.ArrowCursor)
         else:
-            self.setIcon(ph_icon("question", 18, _t("#fbbf24", "#d97706")))
+            self.setIcon(ph_icon("question", 18, ("#fbbf24", "#d97706")))
             self.setToolTip(tips.BK_MATCH_UNCONFIRMED)
             self.setCursor(Qt.CursorShape.PointingHandCursor)
 

@@ -35,7 +35,7 @@ from .theme import (
     DEFAULT_ACCENT2,
 )
 from .icons import (
-    _ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT, ph_icon, refresh_ph_icons, store_icon,
+    _ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT, ph_icon, store_icon,
 )
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
@@ -868,6 +868,11 @@ class MainWindow(QMainWindow):
                 icon.addPixmap(src.pixmap(sz), mode)
         return icon
 
+    def _repaint_icon(self):
+        # The composite Add and checked eye icons own their colours.
+        self._refresh_add_icon()
+        self._apply_hidden_btn_style(QApplication.instance().property("nagoAccent"))
+
     def _refresh_add_icon(self):
         self.add_btn.setIcon(self._add_icon(getattr(self, "_add_kind", "game")))
         if getattr(self, "_tb_labels", None) is not None:
@@ -1010,10 +1015,9 @@ class MainWindow(QMainWindow):
                 d.update()
 
     def _sync_nav_dim_icons(self, *_):
-        dim = _t(*self._NAV_DIM)
         for attr, icon in self._NAV_ICONS:
             b = getattr(self, attr)
-            b.setIcon(ph_icon(icon, 20, None if b.isChecked() else dim))
+            b.setIcon(ph_icon(icon, 20, None if b.isChecked() else self._NAV_DIM))
 
     # ── Running dots ──────────────────────────────────────────────────────────
 
@@ -2233,11 +2237,6 @@ class MainWindow(QMainWindow):
             self.library_page.reload(category_id=self._active_cat_id)
             self.tools_page.reload(category_id=None)
 
-        if theme_changed:
-            # Icon colours are baked into pixmaps; redraw every live one for
-            # the new theme (refresh_ph_icons), plus the inline styles that
-            # bake theme colours, so no restart is needed.
-            refresh_ph_icons(old_theme)
         if theme_changed or accent_changed:
             self.settings_page.v2_restyle()
             self.history_page.v2_restyle()

@@ -22,14 +22,14 @@ def _current_theme() -> str:
     return (app.property("nagoTheme") or "dark")
 
 
-# Midnight Grey (55% less tint). Group original greys by their display
+# Midnight Grey. Group original greys by their display
 # colour so QSS, inline styles and custom painters share a single palette.
 # Accents, status colours and artwork keep their own colours.
 _MIDNIGHT_GROUPS = {
-    "#121416": ("#18181b", "#19191c"),
-    "#1c1f22": ("#222227", "#1f1f24", "#26262b"),
-    "#262a2f": ("#202025", "#2a2a30", "#2c2c32"),
-    "#0f1113": ("#1b1b1c", "#141417", "#111114"),
+    "#121419": ("#18181b", "#19191c"),
+    "#1c1f25": ("#222227", "#1f1f24", "#26262b"),
+    "#262a32": ("#202025", "#2a2a30", "#2c2c32"),
+    "#0f1115": ("#1b1b1c", "#141417", "#111114"),
     "#3b424a": ("#3d3d43", "#333338", "#3a3a42", "#45454e", "#3d3d42"),
     "#3b424b": ("#2d2d32", "#3a3a40", "#3a3a43"),
     "#48505b": ("#353539", "#424248", "#444448", "#32323a"),
@@ -109,19 +109,11 @@ def _tint(color: str) -> str:
     return _stock_tint(color)
 
 
-# Remember the source pair for redrawing explicit icon colours when moving
-# between any two themes, including the two dark variants.
-_T_SWAP: dict[str, dict[str, tuple[str, str]]] = {"dark": {}, "light": {}, "midnight": {}}
-
-
 def _t(dark: str, light: str) -> str:
     """Return dark or light inline style value based on current theme.
     Use for setStyleSheet() calls that can't be expressed as QSS object names.
     The dark value gets the theme's blue tint (see _tint)."""
-    d = _tint(dark)
-    _T_SWAP[_active_dark].setdefault(d.lower(), (dark, light))
-    _T_SWAP["light"].setdefault(light.lower(), (dark, light))
-    return light if _current_theme() == "light" else d
+    return light if _current_theme() == "light" else _tint(dark)
 
 
 # ── Stylesheet ─────────────────────────────────────────────────────────────────
@@ -245,6 +237,9 @@ _MIDNIGHT_TOKENS = {k: _MIDNIGHT.get(v, _STOCK_TOKENS[k]) for k, v in DARK_TOKEN
 _MIDNIGHT_TOKENS.update({
     "__T_NAME_SELECTION__": "__ACCENT__",
     "__T_SELECTED_TEXT__": "__ACCENT2__",
+    # Soften dividers independently of the matching hover surface colours.
+    "__T_BORDER3__": "#3c4450",
+    "__T_SEPARATOR__": "#343b45",
     "__T_INPUT_DIS_BG__": _MIDNIGHT_TOKENS["__T_SURFACE2__"],
 })
 # Several modules import this dictionary directly. Preserve its identity.
@@ -536,6 +531,8 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     accent2 = ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
     app.setProperty("nagoAccent",  accent)
     app.setProperty("nagoAccent2", accent2)
+    previous = app.property("nagoPalette")
+    app.setProperty("nagoPalette", theme)
     # Existing custom widgets branch on dark versus light.
     app.setProperty("nagoTheme", "light" if theme == "light" else "dark")
     _apply_palette(app, cfg)
@@ -562,6 +559,11 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     style += ('\nQPushButton#secondary[tight="true"], QPushButton#primary[tight="true"]'
               ' { padding-top: 0px; padding-bottom: 0px; }\n')
     restyle_app(app, style)
+    # Preview, Cancel and Save all come through here. Compare with the
+    # displayed palette, since the saved setting can lag behind a preview.
+    if previous != theme and (previous is not None or app.topLevelWidgets()):
+        from .icons import refresh_ph_icons
+        refresh_ph_icons()
 
 
 def restyle_app(app, style: str) -> None:

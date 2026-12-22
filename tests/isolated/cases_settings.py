@@ -172,6 +172,53 @@ class PersistenceTests(DesktopCase):
         profile.load_config()["window"].clear()
         self.assertEqual(profile.load_config()["window"], {"width": 720})
 
+    def test_theme_preview_refreshes_live_icons_and_cancel_restores_them(self):
+        from PyQt6.QtGui import QAction
+        from PyQt6.QtWidgets import QPushButton
+        from nago_launcher import icons, theme
+
+        cfg = profile.merge_save_config({"theme": "light"})
+        self.addCleanup(theme._apply_stylesheet, self.app, profile.DEFAULTS)
+        theme._apply_stylesheet(self.app, cfg)
+        page = settings_page.SettingsPage(cfg)
+        # All three start with identical pixels, but have different dark colours.
+        fixed = QPushButton()
+        fixed.setIcon(icons.ph_icon("x", 22, "#52525b"))
+        action = QAction(fixed)
+        action.setIcon(icons.ph_icon("x", 22, ("#7e7e88", "#52525b")))
+        fixed.addAction(action)
+        label = icons.ph_label("x", 22)
+        row = combos._PPRow("Browse", icon="folder-simple")
+        spinner = icons._ButtonSpinner(page._env_add_btn)
+        spinner.start()
+        self.addCleanup(spinner.stop)
+        white = page.v2_save_btn.icon().cacheKey()
+
+        def check(default, muted):
+            expected = icons.ph_icon("x", 22, default).pixmap(22, 22).toImage()
+            self.assertEqual(page.v2_cancel_btn.icon().pixmap(22, 22).toImage(), expected)
+            self.assertEqual(label.pixmap().toImage(), expected)
+            row.grab()
+            self.assertEqual(row._icon_pm.toImage(),
+                             icons.ph_icon("folder-simple", 16, default).pixmap(16, 16).toImage())
+            self.assertEqual(action.icon().pixmap(22, 22).toImage(),
+                             icons.ph_icon("x", 22, muted).pixmap(22, 22).toImage())
+            self.assertEqual(fixed.icon().pixmap(22, 22).toImage(),
+                             icons.ph_icon("x", 22, "#52525b").pixmap(22, 22).toImage())
+            self.assertEqual(page.v2_save_btn.icon().cacheKey(), white)
+
+        check("#52525b", "#52525b")
+        page._theme_dark.click()
+        page._preview_appearance()
+        check("#c8c8d0", theme._tint("#7e7e88"))
+        spinner.stop()
+        self.assertEqual(page._env_add_btn.icon().cacheKey(), icons.ph_icon("plus", 22).cacheKey())
+        page._theme_midnight.click()
+        page._preview_appearance()
+        check("#c8c8d0", "#9ba2ab")
+        page.revert()
+        check("#52525b", "#52525b")
+
     def test_midnight_preview_cancel_save_and_reopen(self):
         from PyQt6.QtTest import QTest
         from nago_launcher import theme
@@ -188,11 +235,14 @@ class PersistenceTests(DesktopCase):
         page._pick_accent("#16a34a")
         QTest.qWait(150)
         self.assertGreaterEqual(page._theme_midnight.width(), page._theme_midnight.sizeHint().width())
-        self.assertEqual(self.app.palette().window().color().name(), "#121416")
+        self.assertEqual(self.app.palette().window().color().name(), "#121419")
         self.assertEqual(self.app.palette().highlight().color().name(), "#16a34a")
         self.assertEqual(self.app.palette().link().color().name(), "#4ade80")
-        self.assertEqual(theme._t(theme.DARK_CARD_BG, "#ffffff"), "#262a2f")
-        self.assertEqual(theme.DARK_TOKENS["__T_SURFACE2__"], "#0f1113")
+        self.assertEqual(theme._t(theme.DARK_CARD_BG, "#ffffff"), "#262a32")
+        self.assertEqual(theme.DARK_TOKENS["__T_SURFACE2__"], "#0f1115")
+        self.assertEqual(theme.DARK_TOKENS["__T_SIDEBAR_BG__"], "#1c1f25")
+        self.assertEqual(theme.DARK_TOKENS["__T_BORDER3__"], "#3c4450")
+        self.assertEqual(theme.DARK_TOKENS["__T_SEPARATOR__"], "#343b45")
         self.assertNotIn("__T_", self.app.styleSheet())
         self.assertEqual(profile.load_config()["theme"], "dark")
         page.v2_cancel_btn.click()

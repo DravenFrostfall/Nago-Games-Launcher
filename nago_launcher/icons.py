@@ -11,7 +11,7 @@ from .assets import (
     _INTER_MED_TTF, _INTER_REG_TTF, _nago_asset, _PHOSPHOR_FILL_TTF, _PHOSPHOR_TTF,
     PH,
 )
-from .theme import _current_theme, _t, _T_SWAP
+from .theme import _current_theme, _t
 
 
 try:
@@ -92,71 +92,51 @@ def _ph_fill_family() -> str:
     return ""
 
 
-# Default icon colors, resolved per-theme at call time. Icons bake their color
-# into a pixmap at construction, so a live theme switch leaves them stale until
-# the app restarts — accepted: theme changes go through Save Settings and land
-# fully on next launch.
 _ICON_DEFAULT_DARK  = "#c8c8d0"   # lighter than body-muted text, short of white
 _ICON_DEFAULT_LIGHT = "#52525b"   # dark gray — light theme needs darker, not lighter
 
-def ph_icon(name: str, size: int = 16, color: str | None = None) -> QIcon:
-    """
-    Render a Phosphor icon glyph into a QIcon.
-    color=None resolves the theme-appropriate default at call time — this
-    wrapper stays uncached so the resolved color (not None) forms the cache
-    key; otherwise the first theme to render would poison the cache.
-    """
-    _req_color = color
+_IconColor = str | tuple[str, str] | None
+_PH_SPECS: dict[int, tuple[str, int, _IconColor]] = {}
+
+
+def ph_icon(name: str, size: int = 16, color: _IconColor = None) -> QIcon:
+    """Use the default foreground, a fixed colour, or a (dark, light) pair."""
     if color is None:
-        color = (_ICON_DEFAULT_DARK if _current_theme() == "dark"
-                 else _ICON_DEFAULT_LIGHT)
+        resolved = _ICON_DEFAULT_DARK if _current_theme() == "dark" else _ICON_DEFAULT_LIGHT
+    elif isinstance(color, tuple):
+        resolved = _t(*color)
+    else:
+        resolved = color
     # Device pixel ratio: the highest of all connected screens (Qt's
     # QGuiApplication.devicePixelRatio). Part of the cache key, so a scaled
     # display gets glyphs drawn at its real resolution instead of a
     # size-px bitmap stretched up and blurred.
     _app = QApplication.instance()
     dpr = round(float(_app.devicePixelRatio()), 2) if _app else 1.0
-    icon = _ph_icon_render(name, size, color, max(1.0, dpr))
-    # Remember how this icon was asked for, keyed by the icon itself, so a
-    # live theme switch can redraw it (None = "the theme's default colour").
-    _PH_SPECS[icon.cacheKey()] = (name, size, _req_color)
+    # Requests that look identical now may need different colours later.
+    # Include the original request in the cache key to keep them distinct.
+    icon = _ph_icon_render(name, size, resolved, max(1.0, dpr), color)
+    if not isinstance(color, str):
+        _PH_SPECS[icon.cacheKey()] = (name, size, color)
     return icon
 
 
-_PH_SPECS: dict[int, tuple] = {}
+def _current_icon(icon: QIcon):
+    spec = _PH_SPECS.get(icon.cacheKey())
+    return ph_icon(*spec) if spec else None
 
 
-def refresh_ph_icons(old_theme: str) -> int:
-    """Redraw every Phosphor icon on a live widget for the theme just
-    switched to. Icons asked for with no colour take the new default;
-    icons drawn with a _t() colour take that pair's other half; explicit
-    literals (white on accent buttons, accent tints) are left alone.
-    Returns how many were redrawn."""
-    swap = _T_SWAP.get(old_theme, {})
-
-    def _new(icon: QIcon):
-        spec = _PH_SPECS.get(icon.cacheKey()) if not icon.isNull() else None
-        if not spec:
-            return None
-        name, size, col = spec
-        if col is not None:
-            if col.lower() in ("#ffffff", "#fff", "#000000", "#000"):
-                return None          # white-on-accent etc. — never themed
-            pair = swap.get(col.lower())
-            if pair is None:
-                return None          # theme-independent colour: keep as is
-            col = _t(*pair)
-        return ph_icon(name, size, col)
-
+def refresh_ph_icons() -> int:
+    """Refresh live themed icons, leaving literal colours and artwork alone."""
     n = 0
     for w in QApplication.allWidgets():
         if isinstance(w, QAbstractButton):
-            ic = _new(w.icon())
+            ic = _current_icon(w.icon())
             if ic is not None:
                 w.setIcon(ic)
                 n += 1
         for a in w.actions():
-            ic = _new(a.icon())
+            ic = _current_icon(a.icon())
             if ic is not None:
                 a.setIcon(ic)
                 n += 1
@@ -183,11 +163,11 @@ _PH_FALLBACK = {
 
 
 @functools.lru_cache(maxsize=256)
-def _ph_icon_render(name: str, size: int, color: str, dpr: float = 1.0) -> QIcon:
+def _ph_icon_render(name: str, size: int, color: str, dpr: float, request: _IconColor) -> QIcon:
     """
     Render a Phosphor icon glyph into a QIcon by painting it onto a QPixmap.
     Lazy-loads the font on first call so call order doesn't matter.
-    Result is cached — same name/size/color returns the same QIcon instance.
+    The request distinguishes themed icons from fixed colours in the cache.
     """
     _load_phosphor_font()          # no-op if already loaded
     family = _ph_family()
@@ -242,14 +222,24 @@ def _ph_icon_render(name: str, size: int, color: str, dpr: float = 1.0) -> QIcon
     return icon
 
 
-def ph_label(name: str, size: int = 16, color: str | None = None) -> QLabel:
+class _PhLabel(QLabel):
+    def __init__(self, name, size, color):
+        super().__init__()
+        self._spec = (name, size, color)
+        self._repaint_icon()
+
+    def _repaint_icon(self):
+        name, size, color = self._spec
+        self.setPixmap(ph_icon(name, size, color).pixmap(size, size))
+
+
+def ph_label(name: str, size: int = 16, color: _IconColor = None) -> QLabel:
     """
     Return a QLabel showing a single Phosphor icon glyph as a pixmap.
     Safe against stylesheet font-family overrides.
     ph_icon() is cached so the pixmap is only rendered once per name/size/color.
     """
-    lbl = QLabel()
-    lbl.setPixmap(ph_icon(name, size, color).pixmap(size, size))
+    lbl = _PhLabel(name, size, color)
     lbl.setFixedSize(size + 4, size + 4)
     lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
     lbl.setObjectName("phIcon")
@@ -377,11 +367,6 @@ class _ButtonSpinner:
     def __init__(self, button, size: int = 22, color: str | None = None):
         self._btn   = button
         self._size  = size
-        # Resolve the theme default here (uncached) — _spinner_icon is
-        # lru_cached, so it must always receive a concrete color.
-        if color is None:
-            color = (_ICON_DEFAULT_DARK if _current_theme() == "dark"
-                     else _ICON_DEFAULT_LIGHT)
         self._color = color
         self._angle = 0
         self._orig_icon = None
@@ -400,7 +385,8 @@ class _ButtonSpinner:
     def _tick(self):
         self._angle = (self._angle + 30) % 360
         try:
-            self._btn.setIcon(_spinner_icon(self._angle, self._size, self._color))
+            color = self._color or (_ICON_DEFAULT_DARK if _current_theme() == "dark" else _ICON_DEFAULT_LIGHT)
+            self._btn.setIcon(_spinner_icon(self._angle, self._size, color))
         except RuntimeError:
             self._timer.stop()   # button was destroyed mid-spin
 
@@ -408,7 +394,7 @@ class _ButtonSpinner:
         self._timer.stop()
         if self._orig_icon is not None:
             try:
-                self._btn.setIcon(self._orig_icon)
+                self._btn.setIcon(_current_icon(self._orig_icon) or self._orig_icon)
             except RuntimeError:
                 pass
             self._orig_icon = None

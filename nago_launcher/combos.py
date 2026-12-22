@@ -599,6 +599,11 @@ class _PPRow(QWidget):
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.ArrowCursor if disabled else Qt.CursorShape.PointingHandCursor)
 
+    def _repaint_icon(self):
+        if self._icon_pm is not None:
+            self._icon_pm = None
+            self.update()
+
     def enterEvent(self, e):
         if not self.disabled:
             self.hovered.emit()
