@@ -4,9 +4,11 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import steam_options, tooltips as tips
 from ..combos import NAGOComboBox
-from ..optiscaler import optiscaler_route
+from ..optiscaler import (
+    optiscaler_blocker, optiscaler_route, proton_optiscaler_pick, proton_supports_optiscaler,
+)
 from ..reshade import (
-    EDITIONS, LOAD_NAMES, get_reshade_version, make_setting, parse_setting, reshade_plan,
+    EDITIONS, LOAD_NAMES, auto_name, get_reshade_version, make_setting, parse_setting, reshade_plan,
 )
 from ..widgets_base import _ElideLabel
 
@@ -83,19 +85,28 @@ class ReShadeField(QWidget):
             return ""
         if not get_reshade_version():
             return "Install ReShade in Settings → Tools first."
-        if self._steam:
-            return ""       # its exe is only known once Steam starts it
         editor = self._editor
+        opti = editor._opti_setting_from_ui() if editor._opti_on() else ""
+        route = optiscaler_route(opti)[0] if opti else ""
+        proton_opti = proton_optiscaler_pick(opti) if route == "proton" else ""
+        if self._steam:
+            # Its exe is only known once Steam starts it. The names are known now.
+            name = parse_setting(setting)[1]
+            if name == "auto":
+                name = auto_name(editor.game)[0]
+            return (f"ReShade won't load: Proton's OptiScaler uses {name}. Set OptiScaler to NAGO."
+                    if name and name == proton_opti else "")
         exe = editor._current_exe_from_ui() or (editor.game.get("exe_path") or "").strip()
         if not exe:
             return ""
-        with_opti = bool(editor._opti_on() and
-                         optiscaler_route(editor._opti_setting_from_ui())[0] == "nago")
-        plan = reshade_plan(dict(editor.game, exe_path=exe), setting,
-                            with_optiscaler=with_opti)
-        if plan["blocker"] and plan["dll"]:
-            return f"ReShade won't load: the game has its own {plan['dll']}."
-        return plan["blocker"] and plan["blocker"] + "."
+        game = dict(editor.game, exe_path=exe)
+        # OptiScaler loads ReShade only when it gets in itself.
+        with_opti = route == "nago" and not optiscaler_blocker(game, opti)
+        if proton_opti and proton_supports_optiscaler(editor._opti_proton_build()) is False:
+            proton_opti = ""        # that Proton ignores the setting
+        blocker = reshade_plan(game, setting, with_optiscaler=with_opti,
+                               proton_opti=proton_opti)["blocker"]
+        return f"ReShade won't load: {blocker}." if blocker else ""
 
     def follow(self, *signals):
         """Look again once the change behind these signals is done."""

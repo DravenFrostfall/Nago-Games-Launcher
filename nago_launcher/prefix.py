@@ -775,6 +775,20 @@ def parse_dll_overrides(value: str) -> tuple:
     return names, problems
 
 
+def builtin_overrides(value: str, names) -> list:
+    """Which of these DLLs a WINEDLLOVERRIDES value keeps on Wine's own copy
+    ("dxgi=b") or turns off ("dxgi="), so the game folder's file isn't used."""
+    out = []
+    for name in names:
+        for group in (value or "").split(";"):
+            listed, _ = parse_dll_overrides(group)
+            if name.lower() in listed:
+                if not group.partition("=")[2].strip().lower().startswith("n"):
+                    out.append(name)
+                break
+    return out
+
+
 def no_xalia(env: dict) -> None:
     """Keep Proton's Xalia (the gamepad helper for Windows dialogs, made for
     the Steam Deck) off NAGO's tool runs: Winecfg, Winetricks, Run in Prefix

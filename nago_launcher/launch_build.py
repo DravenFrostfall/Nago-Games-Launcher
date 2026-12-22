@@ -33,6 +33,7 @@ from .install_detect import _win_path_for_wine
 from .logs import _NAGOLog
 from .optiscaler import (
     optiscaler_cleanup_when_idle, optiscaler_deploy, optiscaler_route,
+    proton_optiscaler_name, proton_optiscaler_pick,
     parse_opti_setting, PROTON_OPTISCALER_ENV, PROTON_OPTISCALER_NAMES,
     proton_supports_optiscaler,
 )
@@ -41,7 +42,7 @@ from .reshade import reshade_deploy
 from .prefix_paths import wine_data_root
 from .prefix import (
     mangohud_add_launcher_blacklist, mangohud_fps_cycle,
-    no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
+    builtin_overrides, no_wine_menu_entries, parse_dll_overrides, parse_env_lines,
     PrefixLookupError, prefix_location_error, resolve_prefix, writecopy_stores,
 )
 from .game_settings import FpsLimiter, fps_choice
@@ -414,8 +415,7 @@ def apply_optiscaler(plan: LaunchPlan) -> None:
 def _optiscaler_proton(plan: LaunchPlan, dll: str, why: str) -> None:
     env = plan.env
     po = parse_opti_setting(dll)
-    name = (po["dll"] if po["method"] == "dll" and po["dll"] in PROTON_OPTISCALER_NAMES
-            else "dxgi.dll")
+    name = proton_optiscaler_pick(dll)
     env.setdefault(PROTON_OPTISCALER_ENV, "1")
     env.setdefault("PROTON_OPTISCALER_NAME", name)
     _NAGOLog.launch(
@@ -446,6 +446,9 @@ def _add_overrides(env: dict, names: list) -> None:
     already covers stay as you set them."""
     wdo = env.get("WINEDLLOVERRIDES", "").strip()
     covered, _ = parse_dll_overrides(wdo)
+    for n in builtin_overrides(wdo, [n for n in names if n != "d3dcompiler_47"]):
+        _NAGOLog.launch(f"[warn] {n}.dll in the game folder won't load: your WINEDLLOVERRIDES "
+                        "keeps Wine's own (Edit → Launch → Environment variables).")
     add = [n for n in names if n.lower() not in covered]
     if add:
         groups = [g.strip() for g in wdo.split(";") if g.strip()]
@@ -463,7 +466,10 @@ def _reshade(plan: LaunchPlan, opti_gen) -> None:
     """ReShade, linked in for this run (reshade.py). With NAGO's OptiScaler on
     it joins that run's files (opti_gen) and its cleanup."""
     env, game = plan.env, plan.game
-    res = reshade_deploy(game, game.get("reshade") or "", env["WINEPREFIX"], opti_gen)
+    taken = "" if proton_supports_optiscaler(env.get("PROTONPATH", "")) is False else \
+        proton_optiscaler_name(env)
+    res = reshade_deploy(game, game.get("reshade") or "", env["WINEPREFIX"], opti_gen,
+                         proton_opti=taken)
     if res is None:
         return
     _add_overrides(env, res["overrides"])

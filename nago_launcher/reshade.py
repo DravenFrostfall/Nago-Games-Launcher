@@ -326,7 +326,7 @@ def auto_name(game: dict, imports=frozenset()) -> tuple:
         return "opengl32.dll", ""
     if seen:
         uses = ", ".join(n for k, n in _DX_APIS if k in seen)
-        return "", f"ReShade doesn't work with {uses}"
+        return "", f"it doesn't work with {uses}"
     # DirectX first: plenty of DirectX 11 games import d3d9 as well.
     if imports & {"dxgi.dll", "d3d10.dll", "d3d10_1.dll", "d3d11.dll", "d3d12.dll"}:
         return "dxgi.dll", ""
@@ -336,20 +336,34 @@ def auto_name(game: dict, imports=frozenset()) -> tuple:
     return "dxgi.dll", ""
 
 
-def _present(folder: Path, name: str) -> bool:
-    """The folder has its own file of this name. Wine ignores upper and lower
-    case, so the check does too. NAGO's own links don't count."""
+def _other_name(game: dict, imports) -> str:
+    """The name to fall back to when a DirectX 10 to 12 game's dxgi.dll is
+    taken, '' when nothing says which one the game would load."""
+    seen = set()
+    if (game.get("dx_key") or "").split(":")[0] == _DX_RULES:
+        seen = {k for k in (game.get("dx_last") or game.get("dx_seen") or "").split(",") if k}
+    for key in ("dx12", "dx11", "dx10"):
+        if key in seen:
+            return f"d3d{key[2:]}.dll"
+    names = imports & {"d3d11.dll", "d3d12.dll"}
+    return names.pop() if len(names) == 1 else ""
+
+
+def _own_files(folder: Path) -> dict:
+    """The folder's own files by lower-case name: Wine ignores upper and lower
+    case. NAGO's links don't count."""
     try:
-        return any(p.name.casefold() == name.casefold() and not opti._is_ours(p)
-                   for p in folder.iterdir())
+        return {p.name.casefold(): p for p in folder.iterdir() if not opti._is_ours(p)}
     except OSError:
-        return False
+        return {}
 
 
-def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False) -> dict:
+def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False,
+                 proton_opti: str = "") -> dict:
     """What a launch would do, without touching the game folder:
     {'target', 'dll' (name it goes in as), 'bits', 'via' (OptiScaler loads
-    it), 'blocker' (why it can't go in, or '')}."""
+    it), 'blocker' (why it can't go in, or ''. Reads on from "ReShade won't
+    load:")}. proton_opti: the name Proton's own OptiScaler loads under."""
     edition, name = parse_setting(setting)
     plan = {"target": None, "dll": "", "bits": 64, "via": False, "blocker": ""}
     target = opti.optiscaler_target_dir(game) if edition else None
@@ -357,16 +371,34 @@ def reshade_plan(game: dict, setting: str, *, with_optiscaler: bool = False) -> 
         return plan
     bits, imports = pe_info(_game_exe(game, target))
     plan.update(target=target, bits=bits or 64)
+    other = ""
     if with_optiscaler and plan["bits"] == 64:
         # Both usually want the same file name, so OptiScaler loads ReShade
         # itself, from this fixed name.
         plan.update(dll="ReShade64.dll", via=True)
     elif name == "auto":
         plan["dll"], plan["blocker"] = auto_name(game, imports)
+        if plan["blocker"]:
+            return plan
+        other = _other_name(game, imports) if plan["dll"] == "dxgi.dll" else ""
     else:
         plan["dll"] = name
-    if plan["dll"] and _present(target, plan["dll"]):
-        plan["blocker"] = f"The game has its own {plan['dll']}"
+    own = _own_files(target)
+    products = {n: opti.file_product(own[n]) for n in LOAD_NAMES if n in own}
+    mine = next((n for n, product in products.items() if product == "ReShade"), "")
+    if mine:                    # two in one game crash or fight over the menu
+        plan["blocker"] = f"the game folder already has its own ReShade ({own[mine].name})"
+        return plan
+    # Auto steps aside for another mod, but not for an OptiScaler NAGO didn't
+    # add: the two only work together when OptiScaler loads ReShade.
+    theirs = "optiscaler" in products.get(plan["dll"], "").lower()
+    if plan["dll"] in own and other and other not in own and not theirs and other != proton_opti:
+        plan["dll"] = other
+    if plan["dll"].casefold() in own:
+        plan["blocker"] = ("the game folder already has "
+                           + opti.named_file(own[plan["dll"].casefold()]))
+    elif plan["dll"] == proton_opti and not plan["via"]:
+        plan["blocker"] = f"Proton's OptiScaler uses {proton_opti}. Set OptiScaler to NAGO"
     return plan
 
 
@@ -385,12 +417,12 @@ def _ini_value(path) -> str:
     return _win(path).replace(",", ",,")        # a single comma separates list items
 
 
-def _prepare_game_dir(gid, target: Path) -> Path:
+def _prepare_game_dir(game: dict, target: Path) -> Path:
     """The game's ReShade folder. Its ReShade.ini is written once, then it is
     the user's: ReShade saves its menu's settings there."""
-    folder = reshade_game_dir(gid)
+    folder = reshade_game_dir(game.get("id", ""))
     folder.mkdir(parents=True, exist_ok=True)
-    ini = folder / "ReShade.ini"
+    ini, here = folder / "ReShade.ini", _ini_value(target)
     if not ini.is_file():
         effects = _ini_value(EFFECTS_DIR) + "\\**"       # ** = subfolders too
         opti._write_ini(ini, "[GENERAL]\n"
@@ -398,13 +430,26 @@ def _prepare_game_dir(gid, target: Path) -> Path:
                         f"TextureSearchPaths={effects}\n"
                         "PresetPath=.\\ReShadePreset.ini\n\n"
                         # Add-on mods tell you to put their file next to the exe.
-                        f"[ADDON]\nAddonPath={_ini_value(target)}\n")
+                        f"[ADDON]\nAddonPath={here}\n\n"
+                        # NAGO's note of what it set, to tell it from a folder
+                        # the user picked. ReShade keeps sections it doesn't know.
+                        f"[NAGO]\nAddonPath={here}\n")
         return folder
     text = opti._read_ini(ini)
-    addons = (opti._ini_get(text, "ADDON", "AddonPath") or "").replace(",,", ",")
-    if addons[:2].upper() == "Z:" and not Path(addons[2:].replace("\\", "/")).is_dir():
-        # The game moved since.
-        opti._write_ini(ini, opti._ini_set(text, "ADDON", "AddonPath", _ini_value(target)))
+    addons = opti._ini_get(text, "ADDON", "AddonPath") or ""
+    noted = opti._ini_get(text, "NAGO", "AddonPath")
+    path = addons.replace(",,", ",")
+    old = Path(path[2:].replace("\\", "/")) if path[:2].upper() == "Z:" else None
+    install = (game.get("install_dir") or "").strip()
+    # The game moved, or starts from another of its folders now. An ini from
+    # before the note counts as NAGO's when it points into the game.
+    follow = (old is not None and not old.is_dir()) or addons == noted or (
+        noted is None and old is not None and bool(install) and old.is_relative_to(install))
+    if follow and (addons != here or noted != here):
+        text = opti._ini_set(text, "ADDON", "AddonPath", here)
+        if noted is None:
+            text = text.rstrip("\r\n") + f"\n\n[NAGO]\nAddonPath={here}\n"
+        opti._write_ini(ini, opti._ini_set(text, "NAGO", "AddonPath", here))
     return folder
 
 
@@ -427,9 +472,11 @@ def reshade_forget_game(gid, name: str = "") -> None:
 
 
 # ── Into the game folder ──────────────────────────────────────────────────────
-def reshade_deploy(game: dict, setting: str, wineprefix: str, opti_gen=None) -> "dict | None":
+def reshade_deploy(game: dict, setting: str, wineprefix: str, opti_gen=None,
+                   *, proton_opti: str = "") -> "dict | None":
     """Link ReShade next to the game's exe for this run. `opti_gen`: the run's
     OptiScaler deployment, when there is one. ReShade joins its record.
+    `proton_opti`: see reshade_plan.
 
     Returns {'gen', 'overrides' (DLL names needing n,b), 'env'}, or None when
     nothing was added (the reason is in the launch log). The game's own files
@@ -452,14 +499,17 @@ def reshade_deploy(game: dict, setting: str, wineprefix: str, opti_gen=None) -> 
         if rec and not joined and not opti._clear_previous(gid, rec):
             skip("the last run isn't cleaned up yet — skipped")
             return None
-        plan = reshade_plan(game, setting, with_optiscaler=joined)
+        folder = opti.optiscaler_target_dir(game)
+        if folder and not steam and not joined and not opti._free_folder(gid, folder):
+            skip("another entry is using this game folder — skipped")
+            return None
+        plan = reshade_plan(game, setting, with_optiscaler=joined, proton_opti=proton_opti)
         target, dll = plan["target"], plan["dll"]
         if target is None:
             skip("game folder not found — skipped")
             return None
         if plan["blocker"]:
-            skip(f"{plan['blocker']}, so ReShade wasn't added."
-                 + ("" if plan["via"] or not dll else " Edit → Game → Load as has other names."))
+            skip(f"not added: {plan['blocker']}.")
             return None
         if joined and str(target) != rec["dir"]:
             skip("OptiScaler is in another folder — skipped")
@@ -470,11 +520,11 @@ def reshade_deploy(game: dict, setting: str, wineprefix: str, opti_gen=None) -> 
         links = [(_VERSIONS / version / edition / f"ReShade{plan['bits']}.dll", dll)]
         overrides = [] if plan["via"] else [dll[:-4]]
         compiler = _compiler_file(plan["bits"])
-        if compiler.is_file() and not _present(target, "d3dcompiler_47.dll"):
+        if compiler.is_file() and "d3dcompiler_47.dll" not in _own_files(target):
             links.append((compiler, "d3dcompiler_47.dll"))
         overrides.append("d3dcompiler_47")
         try:
-            folder = _prepare_game_dir(gid, target)
+            folder = _prepare_game_dir(game, target)
             if plan["via"] and not _load_through_optiscaler(target, gid):
                 skip("LoadReshade is off in this game's OptiScaler.ini — skipped")
                 return None
@@ -504,7 +554,9 @@ def reshade_deploy(game: dict, setting: str, wineprefix: str, opti_gen=None) -> 
             # Typically a drive that can't hold symlinks (exFAT, FAT32).
             skip(f"couldn't link it into {target} ({exc.strerror or exc}). The game's "
                  "drive may not support links (exFAT/FAT32) — started without ReShade.")
-            if not joined:
+            if joined:
+                _take_back(target, gid, links)
+            else:
                 opti._undeploy_locked(gid)
             return None
         gen = rec["gen"]
@@ -513,6 +565,27 @@ def reshade_deploy(game: dict, setting: str, wineprefix: str, opti_gen=None) -> 
                     + f" in {target}. Home opens its menu. Presets: {folder}")
     return {"gen": gen, "overrides": overrides,
             "env": {"RESHADE_BASE_PATH_OVERRIDE": _win(folder)}}
+
+
+def _take_back(target: Path, gid: str, links) -> None:
+    """ReShade failed halfway into an OptiScaler run: take out its part only.
+    Left in, OptiScaler would load it without its settings folder, and it
+    would write its files into the game folder."""
+    try:
+        for src, name in links:
+            dest = target / name
+            if dest.is_symlink() and os.readlink(dest) == str(src):
+                dest.unlink()
+        state = opti._load_state()
+        rec, tweak = state[gid], ["Plugins", "LoadReshade", "true"]
+        rec.pop("reshade", None)
+        if tweak in rec["tweaks"]:
+            ini = target / "OptiScaler.ini"
+            opti._write_ini(ini, opti._revert_tweaks(opti._read_ini(ini), [tweak]))
+            rec["tweaks"].remove(tweak)
+        opti._save_state(state)
+    except OSError as exc:      # cleanup after the game still has the record
+        _NAGOLog.launch(f"[warn] reshade       couldn't take it back out ({exc.strerror or exc})")
 
 
 def _load_through_optiscaler(target: Path, gid: str) -> bool:

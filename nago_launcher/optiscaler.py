@@ -235,6 +235,20 @@ def optiscaler_route(setting: str = "", *, system_wine: bool = False) -> "tuple[
     return "proton", "" if proton else "NAGO's OptiScaler isn't installed"
 
 
+def proton_optiscaler_name(env: dict) -> str:
+    """The file name Proton's own OptiScaler takes with this env, '' when off."""
+    if (env.get(PROTON_OPTISCALER_ENV) or "").strip().lower() in ("", "0", "false", "no", "off"):
+        return ""
+    return (env.get("PROTON_OPTISCALER_NAME") or "dxgi.dll").strip().lower()
+
+
+def proton_optiscaler_pick(setting: str) -> str:
+    """The name NAGO asks Proton for. Its package knows only a few."""
+    opt = parse_opti_setting(setting)
+    return (opt["dll"] if opt["method"] == "dll" and opt["dll"] in PROTON_OPTISCALER_NAMES
+            else "dxgi.dll")
+
+
 def _game_data_dir(gid) -> Path:
     if not str(gid).isascii() or not str(gid).isdecimal():
         raise ValueError("Invalid OptiScaler game ID")
@@ -680,9 +694,46 @@ def _looks_like_asi_loader(p: Path) -> bool:
     return b".asi" in data or b".\x00a\x00s\x00i\x00" in data
 
 
+def _own_file(p: Path) -> "Path | None":
+    """The game's own file (or another mod's) under this name, spelled as it
+    is on disk, not a NAGO link. Wine ignores upper and lower case: a DXGI.dll
+    in the folder is the game's dxgi.dll."""
+    if os.path.lexists(p) and not _is_ours(p):
+        return p
+    try:
+        return next((q for q in p.parent.iterdir()
+                     if q.name.casefold() == p.name.casefold() and not _is_ours(q)), None)
+    except OSError:
+        return None
+
+
 def _taken(p: Path) -> bool:
-    """A file of the game's own (or another mod's) — not a NAGO link."""
-    return (p.exists() or p.is_symlink()) and not _is_ours(p)
+    return _own_file(p) is not None
+
+
+def file_product(p: Path) -> str:
+    """What a Windows file calls itself in its version info ("ReShade", "DXVK",
+    "OptiScaler", "Ultimate-ASI-Loader"), or ''."""
+    try:
+        with open(p, "rb") as f:
+            data = f.read(64 << 20)
+    except OSError:
+        return ""
+    key = "ProductName\0".encode("utf-16-le")
+    at = data.rfind(key)
+    if at < 0:
+        return ""
+    raw = data[at + len(key):at + len(key) + 200]
+    text = raw[:len(raw) & ~1].decode("utf-16-le", "ignore").lstrip("\0").split("\0")[0].strip()
+    # Longer ones ("Microsoft® Windows® Operating System") say nothing useful
+    # and don't fit Edit Game's warning row.
+    return text if len(text) <= 20 and text.isprintable() else ""
+
+
+def named_file(p: Path) -> str:
+    """'dxgi.dll (DXVK)', or just the name when the file doesn't say."""
+    product = file_product(p)
+    return f"{p.name} ({product})" if product else p.name
 
 
 def optiscaler_plan(game: dict, setting: str) -> dict:
@@ -703,12 +754,12 @@ def optiscaler_plan(game: dict, setting: str) -> dict:
     if d is None:
         return plan
     gid = str(game.get("id", ""))
-    if (d / "OptiScaler.ini").exists() and gid not in _load_state():
+    if _taken(d / "OptiScaler.ini") and gid not in _load_state():
         plan["blocker"] = "The game folder already has its own OptiScaler install"
         return plan
     if opt["method"] != "asi":
         if plan["dll"] and _taken(d / plan["dll"]):
-            plan["blocker"] = f"The game folder already has its own {plan['dll']}"
+            plan["blocker"] = f"The game folder already has its own {named_file(_own_file(d / plan['dll']))}"
         return plan
     if _taken(d / "OptiScaler.asi"):
         plan["blocker"] = "The game folder already has its own OptiScaler.asi"
@@ -716,7 +767,7 @@ def optiscaler_plan(game: dict, setting: str) -> dict:
     want = opt["loader"]
     if want == "auto":
         for n in ASI_LOADER_NAMES:
-            if _taken(d / n) and _looks_like_asi_loader(d / n):
+            if _taken(d / n) and _looks_like_asi_loader(_own_file(d / n)):
                 plan.update(loader=n, own_loader=True,
                             info=f"{n} in the game folder looks like an ASI loader — "
                                  "OptiScaler.asi will load through it.")
@@ -736,12 +787,12 @@ def optiscaler_plan(game: dict, setting: str) -> dict:
         return plan
     plan["loader"] = want
     if _taken(d / want):
-        if _looks_like_asi_loader(d / want):
+        if _looks_like_asi_loader(_own_file(d / want)):
             plan["own_loader"] = True
             plan["info"] = (f"{want} in the game folder looks like an ASI loader — "
                             "OptiScaler.asi will load through it.")
         else:
-            plan["blocker"] = (f"The game folder already has its own {want}, "
+            plan["blocker"] = (f"The game folder already has its own {named_file(_own_file(d / want))}, "
                                "and it isn't an ASI loader")
     else:
         plan["info"] = f"NAGO's ASI loader goes in as {want}."
@@ -853,6 +904,20 @@ def _clear_previous(gid: str, previous: dict) -> bool:
     return gid not in _load_state()
 
 
+def _free_folder(gid: str, target: Path) -> bool:
+    """Take out what another entry's run left in this folder. False while that
+    run is still going. Its cleanup would otherwise remove this run's links,
+    which have the same names and point at the same files."""
+    for other, rec in list(_load_state().items()):
+        if other == gid or not isinstance(rec, dict) or rec.get("dir") != str(target):
+            continue
+        if not rec.get("steam_pid") and _prefix_busy(rec.get("pfx", "")):
+            return False
+        if not _clear_previous(other, rec):
+            return False
+    return True
+
+
 def _steam_target_free(game: dict, target: Path) -> bool:
     """Only the wrapper supplies this resolved, manifest-checked folder."""
     return target == game.get("_steam_target") and not any(
@@ -897,6 +962,10 @@ def optiscaler_deploy(game: dict, setting: str, wineprefix: str) -> "dict | None
     with _deployment_lock():
         previous = _load_state().get(gid)
         if previous and not _clear_previous(gid, previous):
+            return None
+        folder = optiscaler_target_dir(game)
+        if folder and game.get("game_type") != "steam" and not _free_folder(gid, folder):
+            _NAGOLog.launch("[warn] optiscaler    another entry is using this game folder — skipped")
             return None
         plan = optiscaler_plan(game, setting)
         target = plan["target"]
@@ -1111,7 +1180,8 @@ def _undeploy_locked(gid: str) -> None:
             except OSError:
                 pass
         pre = set(rec.get("pre_runtime", []))
-        for name in _RUNTIME_FILES:
+        # With only ReShade in, these belong to an OptiScaler the user added.
+        for name in () if rec.get("method") == "reshade" else _RUNTIME_FILES:
             p = d / name
             if name in pre or not (p.exists() or p.is_symlink()):
                 continue
@@ -1221,7 +1291,7 @@ def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
 
     def _wait():
         time.sleep(3)
-        idle = 0
+        idle = tries = 0
         while True:
             with _STATE_LOCK:
                 rec = _load_state().get(gid)
@@ -1235,8 +1305,12 @@ def optiscaler_cleanup_when_idle(gid, wineprefix: str, gen: int) -> None:
                         idle = 0
                         continue
                     _undeploy(gid, generation=gen)
-                    return
-            time.sleep(5)
+                    tries += 1
+                    # Something couldn't be removed (a drive that went away):
+                    # try again. After that, the next launch or start does.
+                    if gid not in _load_state() or tries >= 3:
+                        return
+            time.sleep(60 if tries else 5)
     threading.Thread(target=_wait, daemon=True, name=f"optiscaler-cleanup-{gid}").start()
 
 

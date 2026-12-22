@@ -478,10 +478,12 @@ class EditGameLayout:
             from .reshade import ReShadeField
             self.reshade = ReShadeField(self)
             v.addWidget(self._v2_card([self.reshade], pad, 10))
+            self.reshade.follow(self._opti_mode.changed, self._opti_dll_combo.currentIndexChanged)
             if not is_steam:
                 self.reshade.follow(
                     self._active_exe_input().textChanged, self.gog_exe_input.textChanged,
-                    self.gog_combo.currentIndexChanged, self._opti_mode.changed)
+                    self.gog_combo.currentIndexChanged,
+                    self.proton_selector.combo.currentIndexChanged)
         # What the game renders with.
         _dx_lbl = self._dx_hint_label(is_tool)
         if _dx_lbl is not None:

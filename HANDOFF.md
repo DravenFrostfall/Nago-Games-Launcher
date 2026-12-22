@@ -159,6 +159,13 @@ The warning sits under the row, in ReShade's own card (owner). Add-on shows its
 ban risk there too, never as a popup (owner). Keep its tooltip
 short (owner). Open → ReShade Folder exists only after a first run, so don't
 point there from the tooltip. See cases_reshade.py.
+Next to other mods: names compare case-insensitively (_own_file), and messages
+name the file as it is on disk plus its ProductName. Auto moves from a taken
+dxgi.dll to d3d11/d3d12.dll, but never next to another ReShade or a user's own
+OptiScaler. Proton's OptiScaler keeps its name (proton_opti). _free_folder stops
+two entries sharing a folder from cleaning up each other's links. ReShade failing
+halfway takes out only its part (_take_back). [NAGO] AddonPath in ReShade.ini is
+what NAGO set, so a folder the user picked is left alone.
 
 **Game tab** — Cards like Display's: files, links, ReShade, footer. The program
 and the install folder are editable dropdowns (path_fields.py). The line's

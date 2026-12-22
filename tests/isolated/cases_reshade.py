@@ -233,10 +233,11 @@ class DeployTests(ReShadeCase):
         own.write_text("mod")
         compiler = self.folder / "D3DCompiler_47.dll"
         compiler.write_text("game")
-        self.assertIsNone(self.deploy())
-        self.assertIn("its own dxgi.dll", self.log[-1])
+        # Named as it is on disk. Imports d3d11: Auto uses that, a fixed pick stays.
+        self.assertIsNone(self.deploy("standard:dxgi.dll"))
+        self.assertIn("the game folder already has DXGI.dll", self.log[-1])
         self.assertEqual(self.names(), {"game.exe", own.name, compiler.name})
-        self.assertIsNotNone(self.deploy("standard:d3d11.dll"))
+        self.assertEqual(self.deploy()["overrides"][0], "d3d11")
         self.assertNotIn("d3dcompiler_47.dll", self.names())
         optiscaler._undeploy("7")
         self.assertEqual((own.read_text(), compiler.read_text()), ("mod", "game"))
@@ -251,6 +252,116 @@ class DeployTests(ReShadeCase):
             self.assertIsNone(self.deploy())
         self.assertEqual(self.names(), {"game.exe"})
         self.assertNotIn("7", optiscaler._load_state())
+
+    def versioned(self, name, product):
+        """A Windows file that says what it is, as real ones do."""
+        path = self.folder / name
+        path.write_bytes(b"MZ" + f"ProductName\0\0{product}\0".encode("utf-16-le"))
+        return path
+
+    def plan(self, setting="standard:auto", **kw):
+        return reshade.reshade_plan(self.game, setting, **kw)
+
+    def test_the_file_in_the_way_is_named(self):
+        own = self.versioned("DXGI.dll", "DXVK")
+        self.assertEqual(self.plan("standard:dxgi.dll")["blocker"],
+                         "the game folder already has DXGI.dll (DXVK)")
+        self.assertEqual((self.plan()["dll"], self.plan()["blocker"]), ("d3d11.dll", ""))
+        self.assertIn("DXGI.dll (DXVK)", optiscaler.optiscaler_blocker(self.game, "dxgi.dll"))
+        own.unlink()
+        # A second ReShade never goes in, whatever its name.
+        own = self.versioned("dxgi.dll", "ReShade")
+        for setting in ("standard:auto", "standard:d3d11.dll"):
+            self.assertEqual(self.plan(setting)["blocker"],
+                             "the game folder already has its own ReShade (dxgi.dll)")
+        own.unlink()
+        # Next to an OptiScaler of the user's, Auto doesn't pick another name.
+        self.versioned("dxgi.dll", "OptiScaler")
+        self.assertIn("dxgi.dll (OptiScaler)", self.plan()["blocker"])
+
+    def test_protons_optiscaler_keeps_its_name(self):
+        self.assertIn("Proton's OptiScaler uses dxgi.dll", self.plan(proton_opti="dxgi.dll")["blocker"])
+        self.assertEqual(self.plan(proton_opti="winmm.dll")["blocker"], "")
+        self.assertIsNone(self.deploy(proton_opti="dxgi.dll"))
+        self.assertEqual(self.names(), {"game.exe"})
+
+    def test_two_entries_sharing_a_folder(self):
+        first = self.deploy()
+        with patch.object(optiscaler, "_prefix_busy", return_value=1):
+            self.game["id"] = 8
+            self.assertIsNone(self.deploy())        # the first one still runs
+        self.assertIsNotNone(self.deploy())
+        running = self.names()
+        optiscaler._undeploy("7", generation=first["gen"])
+        self.assertEqual(self.names(), running)
+        optiscaler._undeploy("8")
+        self.assertEqual(self.names(), {"game.exe"})
+
+    def test_a_users_optiscaler_log_stays(self):
+        self.deploy()
+        (self.folder / "OptiScaler.log").write_text("theirs")
+        optiscaler._undeploy("7")
+        self.assertEqual(self.names(), {"game.exe", "OptiScaler.log"})
+
+    def test_failing_next_to_optiscaler_leaves_only_optiscaler(self):
+        gen = self.with_optiscaler()["gen"]
+        before, ini = self.names(), (self.folder / "OptiScaler.ini").read_text()
+        real = reshade.os.symlink
+
+        def link(src, dest):
+            if str(dest).endswith("d3dcompiler_47.dll"):
+                raise OSError(5, "I/O error")
+            real(src, dest)
+        with patch.object(reshade.os, "symlink", side_effect=link):
+            self.assertIsNone(self.deploy(opti_gen=gen))
+        self.assertEqual(self.names(), before)
+        self.assertEqual((self.folder / "OptiScaler.ini").read_text(), ini)
+        optiscaler._undeploy("7")
+        self.assertEqual(self.names(), {"game.exe"})
+
+    def test_start_and_close_again_and_again_with_optipatcher(self):
+        patcher = optiscaler.OPTISCALER_HOME / "optipatcher/p/OptiPatcher.asi"
+        loader = optiscaler.OPTISCALER_HOME / "asi-loader/a/dinput8.dll"
+        for file in (patcher, loader):
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"MZ")
+        self.replace(optiscaler, "optipatcher_file", return_value=patcher)
+        self.replace(optiscaler, "asi_loader_file", return_value=loader)
+        self.with_optiscaler()
+        optiscaler._undeploy("7")
+        for setting, name in (("dxgi.dll+optipatcher", "dxgi.dll"),
+                              ("asi:auto+optipatcher", "OptiScaler.asi")) * 2:
+            with self.subTest(setting=setting):
+                gen = optiscaler.optiscaler_deploy(self.game, setting, "")["gen"]
+                self.assertIsNotNone(self.deploy("addon:auto", opti_gen=gen))
+                self.assertLessEqual({name, "ReShade64.dll", "OptiScaler.ini"}, self.names())
+                self.assertTrue((self.folder / "OptiScaler/plugins/OptiPatcher.asi").is_file())
+                self.assertIn("LoadReshade=true", (self.folder / "OptiScaler.ini").read_text())
+                optiscaler._undeploy("7", generation=gen)
+                self.assertEqual(self.names(), {"game.exe"})
+
+    def test_addon_folder_follows_the_game_but_not_a_users_pick(self):
+        self.deploy("addon:auto")
+        optiscaler._undeploy("7")
+        ini = reshade.reshade_game_dir(7) / "ReShade.ini"
+        other = self.root / "Other"
+        other.mkdir()
+        (other / "game.exe").write_bytes(program())
+        self.game["exe_path"] = str(other / "game.exe")
+        self.deploy("addon:auto")
+        optiscaler._undeploy("7")
+        self.assertIn("\\Other", optiscaler._ini_get(ini.read_text(), "ADDON", "AddonPath"))
+        mine = "Z:" + str(self.root).replace("/", "\\")
+        ini.write_text(optiscaler._ini_set(ini.read_text(), "ADDON", "AddonPath", mine))
+        self.game["exe_path"] = str(self.exe)
+        self.deploy("addon:auto")
+        self.assertEqual(optiscaler._ini_get(ini.read_text(), "ADDON", "AddonPath"), mine)
+
+    def test_an_override_that_blocks_it_is_logged(self):
+        env = {"WINEDLLOVERRIDES": "dxgi=b;winmm=n,b"}
+        launch_build._add_overrides(env, ["dxgi", "winmm", "d3dcompiler_47"])
+        self.assertEqual(["dxgi.dll" in line for line in self.log], [True])
+        self.assertIn("dxgi=b", env["WINEDLLOVERRIDES"])
 
     def with_optiscaler(self, load="auto"):
         release = optiscaler.OPTISCALER_HOME / "versions" / "v1"
@@ -427,7 +538,7 @@ class EditRowTests(DialogCase):
         # What keeps ReShade from loading comes first.
         (self.root / "dxgi.dll").write_text("mod")
         d.reshade.refresh()
-        self.assertIn("its own dxgi.dll", d.reshade.hint._full)
+        self.assertIn("already has dxgi.dll", d.reshade.hint._full)
 
     def test_the_warning_follows_the_exe_and_optiscaler(self):
         (self.root / "dxgi.dll").write_text("mod")
@@ -437,17 +548,37 @@ class EditRowTests(DialogCase):
         self.replace(row, "optiscaler_route", return_value=("nago", ""))
         d = GameDialog(self.config, dict(self.row(), reshade="standard:auto"))
         self.addCleanup(d.close)
-        self.assertIn("its own dxgi.dll", d.reshade.hint._full)
+        self.assertIn("already has dxgi.dll", d.reshade.hint._full)
         d.exe_input.setText(str(other / "game.exe"))
         self.app.processEvents()
         self.assertEqual(d.reshade.hint._full, "")
         d.exe_input.setText(str(self.exe))
         self.app.processEvents()
-        self.assertIn("its own dxgi.dll", d.reshade.hint._full)
+        self.assertIn("already has dxgi.dll", d.reshade.hint._full)
         # OptiScaler loads ReShade from its own file name.
+        d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("winmm.dll"))
         d._opti_mode.button(d._OPTI_NAGO).click()
         self.app.processEvents()
         self.assertEqual(d.reshade.hint._full, "")
+        # Unless OptiScaler can't go in: then ReShade starts on its own.
+        d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("dxgi.dll"))
+        self.app.processEvents()
+        self.assertIn("already has dxgi.dll", d.reshade.hint._full)
+
+    def test_protons_optiscaler_is_pointed_out(self):
+        for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
+            with self.subTest(kind=kind):
+                d = GameDialog(self.config, dict(self.row(), game_type=kind, exe_path=exe,
+                                                 reshade="standard:dxgi.dll",
+                                                 steam_opts=json.dumps(dict(reshade="standard:dxgi.dll"))))
+                self.addCleanup(d.close)
+                self.assertEqual(d.reshade.hint._full, "")
+                d._opti_mode.button(d._OPTI_PROTON).click()
+                self.app.processEvents()
+                self.assertIn("Proton's OptiScaler uses dxgi.dll", d.reshade.hint._full)
+                d._opti_mode.button(d._OPTI_OFF).click()
+                self.app.processEvents()
+                self.assertEqual(d.reshade.hint._full, "")
 
     def test_utilities_and_native_games_have_no_row(self):
         for change in (dict(is_tool=1), dict(game_type="native")):

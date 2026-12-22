@@ -131,7 +131,8 @@ def _prepare(gid, appid, command):
     if shade:
         # OptiScaler is in already: a ReShade problem must not take it back out.
         try:
-            extra = reshade.reshade_deploy(game, shade, prefix, result and result["gen"])
+            extra = reshade.reshade_deploy(game, shade, prefix, result and result["gen"],
+                                           proton_opti=opti.proton_optiscaler_name(os.environ))
         except Exception as exc:
             _log(appid, f"ReShade unavailable ({type(exc).__name__}: {exc})")
             extra = None
@@ -174,6 +175,9 @@ def run(gid, appid, command):
             env.pop("PROTON_USE_OPTISCALER", None)
         for name, value in result["env"].items():
             env.setdefault(name, value)
+        from nago_launcher.prefix import builtin_overrides
+        for name in builtin_overrides(env.get("WINEDLLOVERRIDES", ""), result["overrides"]):
+            _log(appid, f"{name}.dll won't load: WINEDLLOVERRIDES keeps Wine's own")
         for name in result["overrides"]:
             env["WINEDLLOVERRIDES"], _ = with_loader(env.get("WINEDLLOVERRIDES", ""), name)
         paths = env.get("STEAM_COMPAT_LIBRARY_PATHS", "").split(":")

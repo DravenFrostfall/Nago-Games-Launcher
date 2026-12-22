@@ -238,10 +238,12 @@ Then turn it on in **Edit Game → Game**:
   draws with. Try another name if ReShade doesn't appear.
 
 Press **Home** in the game to open ReShade's menu. NAGO links the files into the
-game folder at Play and removes the links after you quit. If the game already
-has its own file under that name, NAGO leaves it alone and starts without
-ReShade. With NAGO's OptiScaler on, OptiScaler loads ReShade. It works with
-DirectX 9 to 12 and OpenGL, not with Vulkan games.
+game folder at Play and removes the links after you quit. If another mod already
+uses that file name, NAGO leaves it alone. Auto tries the game's other DirectX
+name, and if ReShade can't go in, Edit Game says which file is in the way. With
+NAGO's OptiScaler on, OptiScaler loads ReShade. Proton's OptiScaler can't do
+that and usually takes the same name, so set OptiScaler to NAGO for both.
+ReShade works with DirectX 9 to 12 and OpenGL, not with Vulkan games.
 
 Presets and screenshots stay in a folder per game: right-click the game →
 **Open → ReShade Folder** (after its first run). Deleting a
