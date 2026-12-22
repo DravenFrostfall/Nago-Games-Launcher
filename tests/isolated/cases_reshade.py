@@ -273,12 +273,13 @@ class DeployTests(ReShadeCase):
         self.assertEqual((self.plan()["dll"], self.plan()["blocker"]), ("d3d11.dll", ""))
         self.assertIn("DXGI.dll (DXVK)", optiscaler.optiscaler_blocker(self.game, "dxgi.dll"))
         own.unlink()
-        # Next to another ReShade, Auto stays out and a picked name goes in.
+        # A second ReShade never goes in, whatever its name.
         for file in ("dxgi.dll", "dinput8.dll"):
             own = self.versioned(file, "ReShade")
-            self.assertEqual(self.plan()["blocker"], f"the game folder already has {file} (ReShade)")
-            picked = self.plan("standard:d3d11.dll")
-            self.assertEqual((picked["dll"], picked["blocker"], picked["own"]), ("d3d11.dll", "", file))
+            self.assertEqual(self.plan("standard:d3d11.dll")["own"], "")    # only a label
+            own.write_bytes(own.read_bytes() + b"ReShadeVersion\0")
+            for setting in ("standard:auto", "standard:d3d11.dll"):
+                self.assertEqual(self.plan(setting)["blocker"], f"the game already has ReShade ({file})")
             own.unlink()
         # Next to an OptiScaler of the user's, Auto doesn't pick another name.
         self.versioned("dxgi.dll", "OptiScaler")
@@ -580,16 +581,12 @@ class EditRowTests(DialogCase):
 
     def test_the_users_own_reshade_and_deleting_it(self):
         own = self.root / "dxgi.dll"
-        own.write_bytes(b"MZ" + "ProductName\0\0ReShade\0".encode("utf-16-le"))
+        own.write_bytes(b"MZ" + "ProductName\0\0ReShade\0".encode("utf-16-le") + b"ReShadeVersion\0")
         d = GameDialog(self.config, dict(self.row(), reshade="standard:opengl32.dll"))
         self.addCleanup(d.close)
-        self.assertEqual(d.reshade.hint._full, "dxgi.dll is ReShade too. Only one will load.")
-        for name in ("auto", "dxgi.dll"):
-            self.pick(d.reshade.load_as, name)
-            self.assertEqual(d.reshade.hint._full, "ReShade won't load: the game folder "
-                             "already has dxgi.dll (ReShade).")
-            self.assertTrue(d.reshade.load_as.isEnabled())
-        self.pick(d.reshade.load_as, "opengl32.dll")
+        self.assertEqual(d.reshade.hint._full,
+                         "This game already has ReShade (dxgi.dll). NAGO won't add another.")
+        self.assertFalse(d.reshade.load_as.isEnabled())
         own.unlink()                                # in a file manager, then back to NAGO
         self.app.sendEvent(d, QEvent(QEvent.Type.WindowActivate))
         self.app.processEvents()

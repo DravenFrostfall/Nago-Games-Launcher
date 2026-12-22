@@ -140,7 +140,7 @@ VERSION  = "1.1.0"
 # tests/test_text_floor.py fails on any literal size below it.
 MIN_TEXT_PX = 13
 
-BUILD    = "22-12-2026 23:56"
+BUILD    = "23-12-2026 00:01"
 
 def build_display(build: str = None) -> str:
     """BUILD for people: "08-11-2026 07:40" → "08 Nov 2026 07:40". The month

@@ -81,10 +81,12 @@ class ReShadeField(QWidget):
     def refresh(self, *_):
         """Say it here when a launch would leave ReShade out. With nothing
         wrong, Add-on shows its ban risk (a line, never a popup: owner)."""
-        self.load_as.setEnabled(bool(self.edition.currentData()))
+        self._own = False
         # What a launch adds to WINEDLLOVERRIDES, for the Launch tab's line.
         self.overrides = []
         problem = self._problem()
+        # Greyed out when the game has ReShade already: no name helps.
+        self.load_as.setEnabled(bool(self.edition.currentData()) and not self._own)
         if not problem and self.edition.currentData() == "addon":
             problem = tips.RESHADE_ADDON_RISK
         self.hint.setText(problem)
@@ -119,12 +121,13 @@ class ReShadeField(QWidget):
         if proton_opti and proton_supports_optiscaler(editor._opti_proton_build()) is False:
             proton_opti = ""        # that Proton ignores the setting
         plan = reshade_plan(game, setting, with_optiscaler=with_opti, proton_opti=proton_opti)
+        if plan["own"]:
+            self._own = True
+            return f"This game already has ReShade ({plan['own']}). NAGO won't add another."
         blocker = plan["blocker"]
         if blocker:
             return f"ReShade won't load: {blocker}."
         self._adds("" if plan["via"] else plan["dll"])
-        if plan["own"]:
-            return f"{plan['own']} is ReShade too. Only one will load."
         return ""
 
     def _adds(self, dll: str):
