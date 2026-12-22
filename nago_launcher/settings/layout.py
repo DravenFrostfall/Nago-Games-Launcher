@@ -94,13 +94,13 @@ class SettingsLayout:
         # ── General ──────────────────────────────────────────────────────────
         pg, v = section_page()
         v.addWidget(section_title("Appearance"))
-        self._theme_bar = NAGOChoiceBar(("Dark", "Light"))
-        self._theme_bar.setFixedWidth(200)
+        self._theme_bar = NAGOChoiceBar(("Dark", "Light", "Midnight Grey"))
+        self._theme_bar.setFixedWidth(354)
         self._theme_dark = self._theme_bar.button(0)
         self._theme_light = self._theme_bar.button(1)
-        self._theme_dark.setAutoExclusive(True)
-        self._theme_light.setAutoExclusive(True)
+        self._theme_midnight = self._theme_bar.button(2)
         self._set_theme(self.config)
+        self._theme_bar.changed.connect(lambda _: self._preview_timer.start())
         v.addWidget(self._row("Theme", self._theme_bar, None))
 
         _sw = QHBoxLayout()

@@ -304,7 +304,7 @@ QTextEdit#dlgNameInput {
     color: __T_TEXT__;
     font-size: 22px;
     font-weight: 700;
-    selection-background-color: #3b5f8a;
+    selection-background-color: __T_NAME_SELECTION__;
 }
 QTextEdit#dlgNameInput:hover {
     background: transparent;
@@ -791,7 +791,7 @@ QLabel#selectionStatus {
     color: __T_TEXT6__;
 }
 QLabel#selectionStatus[status="ok"] { color: #34d399; }
-QLabel#selectionStatus[status="selected"] { color: #818cf8; }
+QLabel#selectionStatus[status="selected"] { color: __T_SELECTED_TEXT__; }
 
 /* ── Cover dialog hint ── */
 QLabel#coverHintLbl {

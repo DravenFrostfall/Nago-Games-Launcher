@@ -11,7 +11,7 @@ from .assets import (
     _INTER_MED_TTF, _INTER_REG_TTF, _nago_asset, _PHOSPHOR_FILL_TTF, _PHOSPHOR_TTF,
     PH,
 )
-from .theme import _current_theme, _T_SWAP
+from .theme import _current_theme, _t, _T_SWAP
 
 
 try:
@@ -142,10 +142,10 @@ def refresh_ph_icons(old_theme: str) -> int:
         if col is not None:
             if col.lower() in ("#ffffff", "#fff", "#000000", "#000"):
                 return None          # white-on-accent etc. — never themed
-            col2 = swap.get(col.lower())
-            if col2 is None:
+            pair = swap.get(col.lower())
+            if pair is None:
                 return None          # theme-independent colour: keep as is
-            col = col2
+            col = _t(*pair)
         return ph_icon(name, size, col)
 
     n = 0

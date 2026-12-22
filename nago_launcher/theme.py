@@ -22,6 +22,28 @@ def _current_theme() -> str:
     return (app.property("nagoTheme") or "dark")
 
 
+# Midnight Grey (55% less tint). Group original greys by their display
+# colour so QSS, inline styles and custom painters share a single palette.
+# Accents, status colours and artwork keep their own colours.
+_MIDNIGHT_GROUPS = {
+    "#121416": ("#18181b", "#19191c"),
+    "#1c1f22": ("#222227", "#1f1f24", "#26262b"),
+    "#262a2f": ("#202025", "#2a2a30", "#2c2c32"),
+    "#0f1113": ("#1b1b1c", "#141417", "#111114"),
+    "#3b424a": ("#3d3d43", "#333338", "#3a3a42", "#45454e", "#3d3d42"),
+    "#3b424b": ("#2d2d32", "#3a3a40", "#3a3a43"),
+    "#48505b": ("#353539", "#424248", "#444448", "#32323a"),
+    "#f4f6f8": ("#f4f4f5", "#e4e4e7"),
+    "#bbc0c7": ("#a1a1aa", "#adaeb8", "#c4c4cf"),
+    "#9ba2ab": ("#7e7e88", "#909098", "#38383e", "#45454d"),
+}
+
+
+_MIDNIGHT = {source: color for color, sources in _MIDNIGHT_GROUPS.items()
+             for source in sources}
+_active_dark = "dark"
+
+
 # ── Dark-theme blue tint ────────────────────────────────────────────────────
 # Every dark-theme surface/border grey is re-hued towards blue at the same
 # lightness, so the whole dark UI shifts together instead of colour by colour.
@@ -50,7 +72,7 @@ _DARK_TINT_SAT_OVERRIDE = {"#222227": 0.10}
 
 
 @functools.lru_cache(maxsize=512)
-def _tint(color: str) -> str:
+def _stock_tint(color: str) -> str:
     if not _DARK_TINT_SAT or not isinstance(color, str):
         return color
     c = color.strip()
@@ -79,10 +101,17 @@ def _tint(color: str) -> str:
     return "#" + "".join(f"{max(0, min(255, round((v + m) * 255))):02x}" for v in rgb)
 
 
-# Every _t() pair seen so far, per theme: the value returned in that theme →
-# its counterpart in the other. Lets a live theme switch re-colour an icon
-# that was drawn with an explicit _t() colour (see refresh_ph_icons).
-_T_SWAP: dict[str, dict[str, str]] = {"dark": {}, "light": {}}
+def _tint(color: str) -> str:
+    if _active_dark == "midnight" and isinstance(color, str):
+        override = _MIDNIGHT.get(color.lower())
+        if override:
+            return override
+    return _stock_tint(color)
+
+
+# Remember the source pair for redrawing explicit icon colours when moving
+# between any two themes, including the two dark variants.
+_T_SWAP: dict[str, dict[str, tuple[str, str]]] = {"dark": {}, "light": {}, "midnight": {}}
 
 
 def _t(dark: str, light: str) -> str:
@@ -90,8 +119,8 @@ def _t(dark: str, light: str) -> str:
     Use for setStyleSheet() calls that can't be expressed as QSS object names.
     The dark value gets the theme's blue tint (see _tint)."""
     d = _tint(dark)
-    _T_SWAP["dark"].setdefault(d.lower(), light)
-    _T_SWAP["light"].setdefault(light.lower(), d)
+    _T_SWAP[_active_dark].setdefault(d.lower(), (dark, light))
+    _T_SWAP["light"].setdefault(light.lower(), (dark, light))
     return light if _current_theme() == "light" else d
 
 
@@ -142,6 +171,8 @@ DARK_CARD_BG = "#202025"  # Shared by QSS tiles and the hand-painted game cards.
 
 DARK_TOKENS: dict[str, str] = {
     # Backgrounds
+    "__T_NAME_SELECTION__":  "#3b5f8a",
+    "__T_SELECTED_TEXT__":   "#818cf8",
     "__T_BG__":              "#18181b",
     "__T_SIDEBAR_BG__":      "#222227",
     "__T_SURFACE__":         "#2d2d32",
@@ -209,12 +240,21 @@ DARK_TOKENS: dict[str, str] = {
     "__T_CAT_BADGE_BG__":    "#1e293b",
 }
 
-# Dark tokens carry the blue tint (see _tint) — applied once, here.
-DARK_TOKENS = {_k: _tint(_v) for _k, _v in DARK_TOKENS.items()}
+_STOCK_TOKENS = {k: _stock_tint(v) for k, v in DARK_TOKENS.items()}
+_MIDNIGHT_TOKENS = {k: _MIDNIGHT.get(v, _STOCK_TOKENS[k]) for k, v in DARK_TOKENS.items()}
+_MIDNIGHT_TOKENS.update({
+    "__T_NAME_SELECTION__": "__ACCENT__",
+    "__T_SELECTED_TEXT__": "__ACCENT2__",
+    "__T_INPUT_DIS_BG__": _MIDNIGHT_TOKENS["__T_SURFACE2__"],
+})
+# Several modules import this dictionary directly. Preserve its identity.
+DARK_TOKENS = _STOCK_TOKENS.copy()
 
 
 LIGHT_TOKENS: dict[str, str] = {
     # Backgrounds
+    "__T_NAME_SELECTION__":  "#3b5f8a",
+    "__T_SELECTED_TEXT__":   "#818cf8",
     "__T_BG__":              "#f0f0f3",
     "__T_SIDEBAR_BG__":      "#dcdce2",
     "__T_SURFACE__":         "#ffffff",
@@ -426,7 +466,10 @@ def _card_shadow_px() -> "QPixmap":
 def _apply_palette(app: "QApplication", cfg: dict):
     """Set Qt's application-wide QPalette for dark or light theme.
     Called from _apply_stylesheet — no need to call directly."""
+    global _active_dark
     theme = get_setting("theme", cfg)
+    _active_dark = "midnight" if theme == "midnight" else "dark"
+    DARK_TOKENS.update(_MIDNIGHT_TOKENS if theme == "midnight" else _STOCK_TOKENS)
     accent = get_setting("accent_color", cfg)
     pal = QPalette()
     _c  = QColor
@@ -462,8 +505,13 @@ def _apply_palette(app: "QApplication", cfg: dict):
         pal.setColor(QPalette.ColorRole.Button,          _c("#2d2d32"))
         pal.setColor(QPalette.ColorRole.ButtonText,      _c("#f4f4f5"))
         pal.setColor(QPalette.ColorRole.BrightText,      _c("#ffffff"))
-        pal.setColor(QPalette.ColorRole.Link,            _c("#818cf8"))
-        pal.setColor(QPalette.ColorRole.Highlight,       _c("#6366f1"))
+        if theme == "midnight":
+            pal.setColor(QPalette.ColorRole.Base, _c("#1b1b1c"))
+            pal.setColor(QPalette.ColorRole.Link, QColor(ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)))
+            pal.setColor(QPalette.ColorRole.Highlight, QColor(accent))
+        else:
+            pal.setColor(QPalette.ColorRole.Link, _c("#818cf8"))
+            pal.setColor(QPalette.ColorRole.Highlight, _c("#6366f1"))
         pal.setColor(QPalette.ColorRole.HighlightedText, _c("#ffffff"))
         # Placeholder text — kept in sync with the __T_PLACEHOLDER__ QSS token
         # (dark). QSS-styled inputs use placeholder-text-color from the
@@ -488,7 +536,9 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
     accent2 = ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)
     app.setProperty("nagoAccent",  accent)
     app.setProperty("nagoAccent2", accent2)
-    app.setProperty("nagoTheme",   theme)
+    # Existing custom widgets branch on dark versus light.
+    app.setProperty("nagoTheme", "light" if theme == "light" else "dark")
+    _apply_palette(app, cfg)
 
     tokens = LIGHT_TOKENS if theme == "light" else DARK_TOKENS
     style  = _load_stylesheet()
@@ -505,7 +555,6 @@ def _apply_stylesheet(app: "QApplication", cfg: dict):
              .replace("__ACCENT_BG2__",   _hex_to_rgba(accent, 0.3))
              .replace("__FIELD_CONTENT__", f"{FIELD_HEIGHT - 2 * (1 + 4)}px")
              .replace("__CARD_RADIUS__",  f"{CARD_RADIUS}px"))
-    _apply_palette(app, cfg)
     # Fixed-height buttons marked by _tight_btn: their height is set, so the
     # QSS's 8 px top/bottom padding only ate the text's room (a 32 px button
     # left 14 px for 16 px text, cutting the g / p / y). ID + property beats

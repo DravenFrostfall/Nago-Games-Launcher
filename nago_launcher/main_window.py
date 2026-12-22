@@ -32,7 +32,7 @@ from .gog import sweep_orphan_comets
 from .assets import LOGO_PATH
 from .theme import (
     _apply_stylesheet, _current_theme, _set_card_style_flags, _t, _tint,
-    DARK_TOKENS, DEFAULT_ACCENT2, LIGHT_TOKENS,
+    DEFAULT_ACCENT2,
 )
 from .icons import (
     _ICON_DEFAULT_DARK, _ICON_DEFAULT_LIGHT, ph_icon, refresh_ph_icons, store_icon,
@@ -2238,6 +2238,7 @@ class MainWindow(QMainWindow):
             # the new theme (refresh_ph_icons), plus the inline styles that
             # bake theme colours, so no restart is needed.
             refresh_ph_icons(old_theme)
+        if theme_changed or accent_changed:
             self.settings_page.v2_restyle()
             self.history_page.v2_restyle()
         self._set_status("Settings saved")
@@ -2336,24 +2337,22 @@ class MainWindow(QMainWindow):
             if maximized:
                 # Remove translucency so the compositor clips to a plain rectangle,
                 # eliminating the rounded-corner ghost outline at screen edges.
-                # BG must match the active theme's __T_BG__ — resolved at
-                # maximize time, not hardcoded (light theme went dark otherwise).
-                _max_bg = _t(DARK_TOKENS["__T_BG__"], LIGHT_TOKENS["__T_BG__"])
+                # Inherit the app background so live theme changes still apply.
                 self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
-                self.setStyleSheet(f"""
-                    QMainWindow, QWidget#root {{
-                        border-radius: 0px; background: {_max_bg}; border: none;
-                    }}
-                    QWidget#sidebar {{
+                self.setStyleSheet("""
+                    QMainWindow, QWidget#root {
+                        border-radius: 0px; border: none;
+                    }
+                    QWidget#sidebar {
                         border-top-left-radius: 0px;
                         border-bottom-left-radius: 0px;
-                    }}
-                    QWidget#topbar {{
+                    }
+                    QWidget#topbar {
                         border-top-right-radius: 0px;
-                    }}
-                    QLabel#statusBar {{
+                    }
+                    QLabel#statusBar {
                         border-bottom-right-radius: 0px;
-                    }}
+                    }
                 """)
             else:
                 # Restore translucency and rounded corners for windowed mode.

@@ -1,11 +1,17 @@
 # NAGO handoff
 
-_Last updated 21 Dec 2026 by Codex on `develop`._
+_Last updated 22 Dec 2026 by Codex on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
 
 ## Current state
+
+**Midnight Grey** — Settings → General → Theme stores `midnight` as a
+third built-in choice. Keep the dark/light widget mode separate from the
+palette. Update DARK_TOKENS in place for modules holding references.
+Theme and accent share a preview timer. Cancel restores both. Test switching
+while maximized and restoring from the tray on KDE Wayland.
 
 **Field height** — Use theme.FIELD_HEIGHT (34 logical px) for single-line
 fields, searches, dropdowns and choice bars. The app stylesheet accounts

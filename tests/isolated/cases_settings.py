@@ -172,6 +172,61 @@ class PersistenceTests(DesktopCase):
         profile.load_config()["window"].clear()
         self.assertEqual(profile.load_config()["window"], {"width": 720})
 
+    def test_midnight_preview_cancel_save_and_reopen(self):
+        from PyQt6.QtTest import QTest
+        from nago_launcher import theme
+
+        cfg = profile.merge_save_config({"theme": "dark", "accent_color": "#2563eb"})
+        self.addCleanup(theme._apply_stylesheet, self.app, profile.DEFAULTS)
+        theme._apply_stylesheet(self.app, cfg)
+        original = self.app.styleSheet()
+        page = settings_page.SettingsPage(cfg)
+        dialog = pages.SettingsDialog(page)
+        dialog.show()
+        self.app.processEvents()
+        page._theme_midnight.click()
+        page._pick_accent("#16a34a")
+        QTest.qWait(150)
+        self.assertGreaterEqual(page._theme_midnight.width(), page._theme_midnight.sizeHint().width())
+        self.assertEqual(self.app.palette().window().color().name(), "#121416")
+        self.assertEqual(self.app.palette().highlight().color().name(), "#16a34a")
+        self.assertEqual(self.app.palette().link().color().name(), "#4ade80")
+        self.assertEqual(theme._t(theme.DARK_CARD_BG, "#ffffff"), "#262a2f")
+        self.assertEqual(theme.DARK_TOKENS["__T_SURFACE2__"], "#0f1113")
+        self.assertNotIn("__T_", self.app.styleSheet())
+        self.assertEqual(profile.load_config()["theme"], "dark")
+        page.v2_cancel_btn.click()
+        self.assertEqual(self.app.styleSheet(), original)
+        self.assertTrue(page._theme_dark.isChecked())
+        self.assertFalse(page._preview_timer.isActive())
+
+        reopened = pages.SettingsDialog(page)
+        page._theme_midnight.click()
+        page.v2_save_btn.click()
+        self.assertTrue(reopened.result())
+        saved = profile.load_config()
+        self.assertEqual(saved["theme"], "midnight")
+        self.assertEqual(saved["accent_color"], "#2563eb")
+        self.assertTrue(settings_page.SettingsPage(saved)._theme_midnight.isChecked())
+
+    def test_midnight_roundtrip_and_quick_return_to_saved_theme(self):
+        from nago_launcher import theme
+
+        cfg = profile.merge_save_config({"theme": "midnight", "accent_color": "#2563eb"})
+        self.addCleanup(theme._apply_stylesheet, self.app, profile.DEFAULTS)
+        theme._apply_stylesheet(self.app, cfg)
+        original = self.app.styleSheet()
+        page = settings_page.SettingsPage(cfg)
+        for button in (page._theme_light, page._theme_dark):
+            button.click()
+            page._preview_appearance()
+            self.assertNotEqual(self.app.styleSheet(), original)
+            page._theme_midnight.click()
+            page._save()
+            self.assertTrue(page._last_save_ok)
+            self.assertEqual(self.app.styleSheet(), original)
+            self.assertFalse(page._preview_timer.isActive())
+
     def test_settings_in_fresh_interpreter(self):
         page = settings_page.SettingsPage(profile.load_config())
         page._opti_channel_bar.button(1).click()

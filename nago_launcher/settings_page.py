@@ -218,8 +218,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
         cfg = self.config
 
         # Cancel the pending preview before it can reapply a discarded accent.
-        if hasattr(self, "_accent_timer"):
-            self._accent_timer.stop()
+        self._preview_timer.stop()
 
         self.key_input.setText(get_setting("sgdb_key", cfg))
         self.comet_username_input.setText(get_setting("comet_username", cfg))
@@ -237,21 +236,19 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
 
         self._reset_env_rows(cfg)
 
-        # Accent color
-        saved_accent = get_setting("accent_color", cfg)
-        live_accent  = self._accent_color          # capture before overwrite
-        self._accent_color = saved_accent
+        self._set_theme(cfg)
+        self._accent_color = get_setting("accent_color", cfg)
         self._refresh_swatch_borders()
-        # Only reparse the stylesheet if the live preview actually differed from saved
-        if live_accent != saved_accent:
-            _apply_stylesheet(QApplication.instance(), {**cfg, "accent_color": saved_accent})
+        if self._previewed:
+            _apply_stylesheet(QApplication.instance(), cfg)
+            self.v2_restyle()
+            self._previewed = False
 
         for key, switch in self._switches.items():
             switch.setChecked(bool(get_setting(key, cfg)))
         self._set_scale_combo(cfg)
         self._set_opti_channel(cfg)
         self._refresh_opti_status()
-        self._set_theme(cfg)
 
     def _settings_values(self, prefix_path: str) -> dict:
         """Only collect fields owned by this page. Workers may have updated other keys."""
@@ -263,7 +260,7 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             "global_env":       self._collect_global_env(),
             "accent_color":     self._accent_color,
             "card_width":       self._card_size_slider.value(),
-            "theme":            "light" if self._theme_light.isChecked() else "dark",
+            "theme":            self._selected_theme(),
             "prefix_scale":     self._scale_combo.currentData() or DEFAULTS["prefix_scale"],
             "comet_username":   self.comet_username_input.text().strip(),
             "nwjs_path":        self._nwjs_path_for_save(),
@@ -280,10 +277,11 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             self.prefix_path_input.setFocus()
             self.prefix_path_input.selectAll()
             return
-        # Cancel any pending accent debounce — _on_config_saved will apply
-        # the stylesheet once, no need for a second application right after.
-        if hasattr(self, "_accent_timer"):
-            self._accent_timer.stop()
+        # A quick return to the saved theme can leave a different preview
+        # onscreen. In that case the main window sees no configuration change.
+        if self._previewed and self._preview_timer.isActive():
+            self._preview_appearance()
+        self._preview_timer.stop()
         # Saving ends the login flow as far as the watcher is concerned — it
         # never survives a Save, even if the two-minute window has not expired.
         self._disarm_gog_clipboard()
@@ -295,5 +293,6 @@ class SettingsPage(SettingsLayout, GeneralSettings, WineSettings, RunnerTools,
             NAGOMessageBox.warning(self, "Settings Not Saved",
                                    "Could not save settings. Check disk space and permissions, then retry.")
             return
+        self._previewed = False
         self._last_save_ok = True
         self.config_saved.emit(self.config)

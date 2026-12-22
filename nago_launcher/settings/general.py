@@ -11,6 +11,11 @@ from .. import tooltips as tips
 
 class GeneralSettings:
     def _build_general_controls(self):
+        self._previewed = False
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(80)
+        self._preview_timer.timeout.connect(self._preview_appearance)
         self._accent_color = get_setting("accent_color", self.config)
         self._accent_btns = []
         for hex_color in ACCENT_COLORS:
@@ -34,7 +39,7 @@ class GeneralSettings:
 
         def _update_card_size_label(v: int):
             self._card_size_val.setText(f"{v}px")
-            accent = get_setting("accent_color", self.config)
+            accent = self._accent_color
             if v == DEFAULTS["card_width"]:
                 self._card_size_val.setStyleSheet(f"color: {accent}; font-size: 13px; font-weight: 700;")
             else:
@@ -71,7 +76,7 @@ class GeneralSettings:
         """Re-apply the accent swatch selection rings. The ring color depends on
         the active theme, so this must run after a theme switch — otherwise the
         selected swatch keeps a stale (e.g. white-on-light) border."""
-        sel_brd = "#18181b" if get_setting("theme", self.config) == "light" else "#ffffff"
+        sel_brd = "#18181b" if self._selected_theme() == "light" else "#ffffff"
         for hex_color, btn in self._accent_btns:
             selected = (hex_color == self._accent_color)
             btn.setStyleSheet(
@@ -79,23 +84,26 @@ class GeneralSettings:
                 f"{sel_brd if selected else 'transparent'};"
             )
 
+    _themes = ("dark", "light", "midnight")
+
+    def _selected_theme(self):
+        if not hasattr(self, "_theme_bar"):
+            return get_setting("theme", self.config)
+        return self._themes[self._theme_bar.current()]
+
     def _set_theme(self, cfg):
-        self._theme_bar.setCurrent(1 if get_setting("theme", cfg) == "light" else 0)
+        value = get_setting("theme", cfg)
+        self._theme_bar.setCurrent(self._themes.index(value) if value in self._themes else 0)
 
     def _pick_accent(self, color: str):
         """Apply accent immediately — persisted only when Save is clicked."""
         self._accent_color = color
         self._refresh_swatch_borders()
-        # Debounce: cancel any pending stylesheet application and restart the
-        # timer. Only the final click in a rapid sequence triggers the full
-        # app.setStyleSheet() call, which is expensive on large libraries.
-        if not hasattr(self, "_accent_timer"):
-            self._accent_timer = QTimer(self)
-            self._accent_timer.setSingleShot(True)
-            self._accent_timer.timeout.connect(
-                lambda: _apply_stylesheet(
-                    QApplication.instance(),
-                    {**self.config, "accent_color": self._accent_color}
-                )
-            )
-        self._accent_timer.start(80)
+        self._preview_timer.start()
+
+    def _preview_appearance(self):
+        cfg = dict(self.config, theme=self._selected_theme(), accent_color=self._accent_color)
+        _apply_stylesheet(QApplication.instance(), cfg)
+        self._refresh_swatch_borders()
+        self.v2_restyle()
+        self._previewed = True
