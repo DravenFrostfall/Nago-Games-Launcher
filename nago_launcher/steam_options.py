@@ -77,6 +77,13 @@ def with_loader(raw, name):
     return ";".join(groups), name
 
 
+def without_loaders(raw, names):
+    """Undo with_loader for a --nago-dll list, last added first."""
+    for name in reversed(names.split(",")):
+        raw = without_loader(raw, name)
+    return raw
+
+
 def without_loader(raw, name):
     # Only undo the generated first entry, never another user-defined mode.
     groups = raw.split(";")
@@ -99,7 +106,7 @@ def _line_overrides(text, name, *, undo=False):
     if raw.startswith(quote) and raw.endswith(quote):
         raw = raw[1:-1]
     if undo:
-        value, added = without_loader(raw, name), ""
+        value, added = without_loaders(raw, name), ""
     else:
         value, added = with_loader(raw, name)
     if value != raw:
@@ -113,7 +120,7 @@ def _line_overrides(text, name, *, undo=False):
 
 _WRAPPER = re.compile(
     r"""(?:^|\s)(?:'[^']+'|"[^"]+"|\S+) -E (?:'[^']*/steam_opti.py'|"[^"]*/steam_opti.py"|\S*/steam_opti.py)"""
-    r" \d+ \d+(?: --nago-dll=([a-z0-9_]+))?(?=\s|$)")
+    r" \d+ \d+(?: --nago-dll=([a-z0-9_,]+))?(?=\s|$)")
 
 
 def _split_prefix(text):
@@ -154,11 +161,13 @@ def split_paste(env: str, args: str, *, in_env: bool):
     return " ".join(prefix), " ".join(moved)
 
 
-def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
+def build_line(options: dict, fps_cycle, *, game_id=None, appid=None, dlls=()) -> str:
     """Emit generated variables, user overrides, wrappers, one placeholder and arguments.
 
     fps_cycle reads the global MangoHud limits only if needed. Steam owns the
     executable path, so there is no per-executable file to look up here.
+    dlls: ReShade's names, shown in WINEDLLOVERRIDES. The wrapper takes them out
+    again and adds the ones for the real exe.
     """
     opts = {**DEFAULTS, **options}
     env: "list[str]" = []
@@ -284,9 +293,12 @@ def build_line(options: dict, fps_cycle, *, game_id=None, appid=None) -> str:
     managed = (opts.get("opti_nago") or opts.get("reshade")) and str(game_id).isdigit() and str(appid).isdigit()
     added = ""
     if managed:
-        name = loader_name(opts["opti_nago"] or "")
-        if name:
-            _extra, added = _line_overrides(_extra, name)
+        names = []
+        for name in dict.fromkeys([loader_name(opts["opti_nago"] or ""), *dlls]):
+            if name:
+                _extra, new = _line_overrides(_extra, name)
+                names += [new] if new else []
+        added = ",".join(names)
     if _gs_on:
         # A pasted Proton line has no NAGO wrapper to mark its suffix.
         # Only peel the generated Gamescope flags when rebuilding them.

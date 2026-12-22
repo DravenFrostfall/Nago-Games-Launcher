@@ -207,7 +207,7 @@ already specify `dinput8,dsound,d3dcompiler_47=n,b`, the result is
 overrides take precedence. ASI Auto previews `dinput8` and checks the actual
 game folder at launch. The wrapper adjusts the generated override if it
 chooses another loader or skips deployment. Copy the full line, including
-the wrapper and its arguments.
+the wrapper and its arguments. ReShade's names are added the same way.
 
 Steam runs the wrapper even when the NAGO window is closed. It reads the saved
 settings for that game and verifies the App ID, Steam manifest and Proton command.

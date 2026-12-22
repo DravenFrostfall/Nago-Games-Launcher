@@ -154,7 +154,8 @@ The setup exe is only read as a zip, never run. The version comes from GitHub
 tags. The files exist only on reshade.me, without published checksums.
 d3dcompiler_47 is pinned to a mozilla/fxc2 commit and hash. Steam keeps the
 choice in steam_opts ("reshade"). Other types use the games.reshade column.
-The Steam line has no ReShade preview because the wrapper picks the name at launch.
+The Steam line previews ReShade's names like OptiScaler's: --nago-dll lists what
+NAGO added, and the wrapper swaps them for the ones the real exe needs.
 The warning sits under the row, in ReShade's own card (owner). Add-on shows its
 ban risk there too, never as a popup (owner). Keep its tooltip
 short (owner). Open → ReShade Folder exists only after a first run, so don't
@@ -168,9 +169,9 @@ halfway takes out only its part (_take_back). [NAGO] AddonPath in ReShade.ini is
 what NAGO set, so a folder the user picked is left alone.
 The row checks the folder again when Edit Game gets focus back. With the user's
 own ReShade there, Load as is greyed out on purpose: no name helps.
-Play merges ReShade's and OptiScaler's names into WINEDLLOVERRIDES. The Launch
-tab's label line shows them (dll_hint's adds), and they are never written into
-the field: Auto can change names, and turning a mod off would leave them behind.
+Play merges ReShade's and OptiScaler's names into WINEDLLOVERRIDES. The
+Environment variables field shows and updates them live (EnvField, owner), but
+they are never stored: save and run own_text(), not text().
 
 **Game tab** — Cards like Display's: files, links, ReShade, footer. The program
 and the install folder are editable dropdowns (path_fields.py). The line's

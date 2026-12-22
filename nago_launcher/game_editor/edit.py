@@ -790,6 +790,9 @@ class EditGameLayout:
             self._opti_mode.changed.connect(lambda _i: _dh._sync())
             v.insertWidget(_st_env_at, self._v2_field("Environment variables",
                                                       self._st_env_input, _dh))
+            # OptiScaler on or off changes what ReShade adds to the line too.
+            self.reshade.refreshed.connect(self._rebuild_steam_opts)
+            self._rebuild_steam_opts()
             v.addWidget(self._v2_field("Game arguments", self._st_args_input))
         else:
             v.addWidget(self._v2_field("Arguments", self.launch_args_input))
@@ -1012,7 +1015,7 @@ class EditGameLayout:
                           ("_st_legacy_dx", "legacy DX")):
                 if on(n):
                     parts.append(lb)
-            if self._st_env_input.text().strip() or self._st_args_input.text().strip():
+            if self._st_env_input.own_text().strip() or self._st_args_input.text().strip():
                 parts.append("custom")
             nav["launch"].setStatus(" · ".join(parts) if parts else "Defaults")
         else:
@@ -1021,7 +1024,7 @@ class EditGameLayout:
                 parts.append("Arguments")
             if self.pre_launch_input.text().strip() or self.post_exit_input.text().strip():
                 parts.append("Hooks")
-            if self.env_vars_input.text().strip():
+            if self.env_vars_input.own_text().strip():
                 parts.append("Env vars")
             if on("use_comet_chk") and kind == "gog":
                 parts.append("comet")

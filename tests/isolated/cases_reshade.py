@@ -9,15 +9,17 @@ import zipfile
 
 from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QLabel, QScrollArea
-from nago_launcher.widgets_base import _ElideLabel
 
 from nago_launcher import (
     config as profile, launch_build, optiscaler, reshade, steam_options,
 )
 from nago_launcher import tooltips as tips
 from nago_launcher.game_dialog import GameDialog
-from nago_launcher.game_editor import reshade as row
+from nago_launcher.game_editor import edit, reshade as row
 from nago_launcher.game_editor.graphics import _DX_RULES
+from nago_launcher.launch_options import parse_env_vars
+from nago_launcher.prefix import parse_dll_overrides
+from nago_launcher.widgets_base import _ElideLabel
 from cases_dialog import DialogCase
 import cases_steam_opti         # the module: importing the class would run its tests here too
 from profile_case import ProfileCase
@@ -478,6 +480,14 @@ sys.exit(17)
         self.assertEqual(files, ["d3dcompiler_47.dll", "dxgi.dll", "game.exe"])
         self.assertEqual(list(self.folder.iterdir()), [self.image])
 
+    def test_the_lines_names_give_way_to_the_ones_in_use(self):
+        self.shade_fixture(reshade="standard:d3d9.dll")
+        build = steam_options.build_line
+        with patch.object(steam_options, "build_line", lambda *a, **k: build(
+                *a, **k, dlls=["dxgi", "d3dcompiler_47"])):
+            overrides, *_rest = self.launch_wrapper()
+        self.assertEqual(overrides, "foo=b;d3dcompiler_47,d3d9=n,b")
+
     def test_with_optiscaler(self):
         self.shade_fixture(reshade="addon:auto", opti_nago="dxgi.dll")
         overrides, base, files, ini = self.launch_wrapper()
@@ -584,32 +594,87 @@ class EditRowTests(DialogCase):
         self.assertTrue(d.reshade.load_as.isEnabled())
         self.assertEqual(d.reshade.value(), "standard:opengl32.dll")
 
-    def test_the_launch_tab_shows_what_play_adds(self):
-        def line(d):
-            self.app.processEvents()
-            return [w._full for w in d.findChildren(_ElideLabel)
-                    if "Play adds" in w._full or "WINEDLLOVERRIDES" in w._full]
-        for kind, exe in (("proton", str(self.exe)), ("steam", "123")):
-            with self.subTest(kind=kind):
-                d = GameDialog(self.config, dict(self.row(), game_type=kind, exe_path=exe))
-                self.addCleanup(d.close)
-                field = d._st_env_input if kind == "steam" else d.env_vars_input
-                self.assertEqual(line(d), [])
+    def test_the_env_field_follows_reshade_and_optiscaler(self):
+        d = GameDialog(self.config, self.row())
+        self.addCleanup(d.close)
+        self.replace(edit, "optiscaler_route", return_value=("nago", ""))
+        self.replace(row, "optiscaler_route", return_value=("nago", ""))
+        field = d.env_vars_input
+        for own in ("", "A=1 WINEDLLOVERRIDES=winmm=n,b B=2", "WINEDLLOVERRIDES='foo=b' C=\"x y\"",
+                    "WINEDLLOVERRIDES=dxgi=n,b"):
+            with self.subTest(own=own):
+                field.setText(own)
+                shown = lambda: self.app.processEvents() or parse_dll_overrides(
+                    parse_env_vars(field.text()).get("WINEDLLOVERRIDES", ""))[0]
+                before = shown()
                 self.pick(d.reshade.edition, "standard")
-                self.assertEqual(line(d), [
-                    "Environment variables (Play adds dxgi,d3dcompiler_47=n,b)"])
+                self.assertEqual(shown(), before | {"dxgi", "d3dcompiler_47"})
                 self.pick(d.reshade.load_as, "d3d9.dll")
-                self.assertIn("d3d9,", line(d)[0])
-                self.assertEqual(field.text(), "")          # shown, never typed in
-                field.setText('WINEDLLOVERRIDES="d3d9=b"')
-                self.assertEqual(line(d), ["ReShade won't load: remove d3d9 from WINEDLLOVERRIDES"])
-                field.setText('WINEDLLOVERRIDES="d3d9=n,b"')
-                self.assertEqual(line(d), ["Environment variables (Play adds d3dcompiler_47=n,b)"])
+                self.assertEqual(shown(), before | {"d3d9", "d3dcompiler_47"})
+                d._opti_dll_combo.setCurrentIndex(d._opti_dll_combo.findData("version.dll"))
+                d._opti_mode.button(d._OPTI_NAGO).click()       # it loads ReShade itself
+                self.assertEqual(shown(), before | {"version", "d3dcompiler_47"})
+                self.assertEqual(field.own_text(), own)
+                d._opti_mode.button(d._OPTI_OFF).click()
+                self.pick(d.reshade.load_as, "auto")
                 self.pick(d.reshade.edition, "")
-                field.setText("")
-                self.app.processEvents()
-                self.assertFalse([w for w in d.findChildren(_ElideLabel)
-                                  if "Play adds" in w._full and not w.parentWidget().isHidden()])
+                shown()
+                self.assertEqual(field.text(), own)             # as it was
+
+    def test_typing_around_nagos_names(self):
+        d = GameDialog(self.config, self.row())
+        self.addCleanup(d.close)
+        field = d.env_vars_input
+        self.pick(d.reshade.edition, "standard")
+        self.app.processEvents()
+        self.assertEqual(field.text(), 'WINEDLLOVERRIDES="dxgi,d3dcompiler_47=n,b"')
+        field.end(False)
+        field.insert(" X=1")
+        self.assertEqual(field.own_text(), "X=1")
+        field.selectAll()
+        field.insert('WINEDLLOVERRIDES="dxgi=b"')
+        field.editingFinished.emit()
+        self.assertEqual(field.text(), 'WINEDLLOVERRIDES="dxgi=b;d3dcompiler_47=n,b"')
+        self.assertIn("ReShade won't load: remove dxgi from WINEDLLOVERRIDES",
+                      [w._full for w in d.findChildren(_ElideLabel)])
+        field.selectAll()
+        field.insert("")
+        field.editingFinished.emit()
+        self.pick(d.reshade.edition, "")
+        self.app.processEvents()
+        self.assertEqual(field.text(), "")
+
+    def test_nagos_names_are_not_saved(self):
+        def turn_on(d):
+            d.env_vars_input.setText("WINEDLLOVERRIDES=winmm=n,b")
+            self.pick(d.reshade.edition, "standard")
+            self.app.processEvents()
+        self.assertEqual(self.edit(turn_on)["env_vars"], "WINEDLLOVERRIDES=winmm=n,b")
+
+        def reopened(d):
+            self.assertEqual(d.env_vars_input.text(),
+                             'WINEDLLOVERRIDES="winmm,dxgi,d3dcompiler_47=n,b"')
+        self.assertEqual(self.edit(reopened)["env_vars"], "WINEDLLOVERRIDES=winmm=n,b")
+
+    def test_steam_field_and_line(self):
+        self.con.execute("UPDATE games SET game_type='steam', exe_path='123'")
+        self.con.commit()
+
+        def change(d):
+            line = lambda: self.app.processEvents() or d._st_output.toPlainText()
+            field = d._st_env_input
+            field.setText("A=1")
+            self.pick(d.reshade.edition, "standard")
+            self.assertIn('WINEDLLOVERRIDES="d3dcompiler_47,dxgi=n,b"', line())
+            self.assertIn("--nago-dll=dxgi,d3dcompiler_47 ", line())
+            self.assertEqual(field.text(), 'A=1 WINEDLLOVERRIDES="dxgi,d3dcompiler_47=n,b"')
+            pasted = line()
+            field.setText(pasted)                   # NAGO's own line back in
+            self.assertEqual((field.own_text(), line()), ("A=1", pasted))
+            self.pick(d.reshade.load_as, "d3d9.dll")
+            self.assertIn("--nago-dll=d3d9,d3dcompiler_47 ", line())
+            self.assertNotIn("dxgi", line())
+        self.assertEqual(json.loads(self.edit(change)["steam_opts"])["env"], "A=1")
 
     def test_protons_optiscaler_is_pointed_out(self):
         for kind, exe in (("proton", str(self.exe)), ("steam", "123")):

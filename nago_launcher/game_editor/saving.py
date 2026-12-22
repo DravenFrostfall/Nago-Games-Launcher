@@ -175,7 +175,7 @@ def _install_directory(dialog, kind: str, exe_value: str) -> str:
 def collect(dialog, entry: ValidatedEntry) -> dict:
     name, kind, exe_value = entry.name, entry.kind, entry.exe_value
     db_game_type = entry.db_game_type
-    _raw_env = game_settings.clean_game_env(dialog.env_vars_input.text())
+    _raw_env = game_settings.clean_game_env(dialog.env_vars_input.own_text())
     _vn_jp_locale = 1 if (
         (hasattr(dialog, "_vn_jp_locale_cb") and dialog._vn_jp_locale_cb.isChecked())
         or (dialog._inst_jp_locale_cb is not None and dialog._inst_jp_locale_cb.isChecked())

@@ -12,6 +12,7 @@ from ..display import _gamescope_resolution
 from .. import steam_options
 from ..combos import NAGOComboBox
 from .. import tooltips as tips
+from .environment import EnvField
 
 
 class SteamControls:
@@ -154,7 +155,7 @@ class SteamControls:
         self._st_fsr4_combo.addItem("Auto", userData="1")
 
         # ── The generated line ────────────────────────────────────────────────
-        self._st_env_input = QLineEdit()
+        self._st_env_input = EnvField()
         self._st_env_input.setObjectName("dlgInputMono")
         self._st_env_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps")
         self._st_env_input.setToolTip(tips.ST_ENV)
@@ -351,13 +352,13 @@ class SteamControls:
             # The row is built after these controls. Until then: as saved.
             "reshade":   (self.reshade.value() if getattr(self, "reshade", None)
                           else self._st_saved_reshade),
-            "env":       self._st_env_input.text().strip(),
+            "env":       self._st_env_input.own_text().strip(),
             "args":      self._st_args_input.text().strip(),
         }
 
     def _st_split_pasted_line(self, src):
         fields = steam_options.split_paste(
-            self._st_env_input.text(), self._st_args_input.text(), in_env=src is self._st_env_input)
+            self._st_env_input.own_text(), self._st_args_input.text(), in_env=src is self._st_env_input)
         if fields is None:
             return
         new_env, new_args = fields
@@ -366,11 +367,13 @@ class SteamControls:
                 w.blockSignals(True)
                 w.setText(v)
                 w.blockSignals(False)
+        self._st_env_input.show_dlls()
         self._rebuild_steam_opts()
 
     def _rebuild_steam_opts(self, *_):
         line = steam_options.build_line(self._steam_opts_state(), lambda: mangohud_fps_cycle()[0],
-                                        game_id=self._opti_game_id(), appid=self.game.get("exe_path"))
+                                        game_id=self._opti_game_id(), appid=self.game.get("exe_path"),
+                                        dlls=self._launch_dlls()[1])
         self._st_output.setPlainText(line)
 
     def _on_steam_opts_copy(self):

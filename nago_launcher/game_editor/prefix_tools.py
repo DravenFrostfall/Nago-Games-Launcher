@@ -437,7 +437,7 @@ class PrefixTools:
             runner = windows_runner(self.proton_selector.selected_path(), self.config)
         except LaunchAbort as exc:
             return {}, None, exc.text
-        env, _ = prefix_tool_env(runner, pfx, self.env_vars_input.text())
+        env, _ = prefix_tool_env(runner, pfx, self.env_vars_input.own_text())
         return env, runner, ""
 
     def _run_winetricks(self):
@@ -803,7 +803,7 @@ class PrefixTools:
         except Exception:
             pass
         _busy_with = _nago_entries_running_in_prefix(pfx)
-        raw_env = self.env_vars_input.text().strip()
+        raw_env = self.env_vars_input.own_text().strip()
         env, _ = prefix_tool_env(runner, pfx, raw_env,
                                  exe=exe_path, also_share=_share, peers=_busy_with)
 

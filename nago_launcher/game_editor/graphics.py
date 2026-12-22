@@ -741,7 +741,7 @@ class GameGraphics:
         msg = ""
         route, why = optiscaler_route(self._opti_setting_from_ui(), system_wine=wine)
         if steam and on:
-            if not proton and steam_options.proton_enabled(self._st_env_input.text()):
+            if not proton and steam_options.proton_enabled(self._st_env_input.own_text()):
                 msg = "Remove PROTON_USE_OPTISCALER from Launch → Environment variables to use NAGO mode."
             elif proton:
                 msg = "Requires a compatible Proton build selected in Steam."

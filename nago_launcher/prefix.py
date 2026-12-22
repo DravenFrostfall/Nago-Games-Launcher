@@ -839,6 +839,34 @@ def add_dll_overrides(raw: str, dlls) -> str:
     return raw[:m.start()] + f'WINEDLLOVERRIDES="{";".join(groups)}"' + raw[m.end():]
 
 
+def remove_dll_overrides(raw: str, dlls) -> str:
+    """Undo add_dll_overrides: take `dlls` out of the n,b groups. Entries in
+    another mode are the user's. An emptied group goes, then the variable."""
+    raw, gone = raw or "", {d.lower() for d in dlls}
+    m = _WDO_RE.search(raw)
+    if not m:
+        return raw
+    cur = m.group(1)
+    if len(cur) >= 2 and cur[0] == cur[-1] and cur[0] in "\"'":
+        cur = cur[1:-1]
+    groups, changed = [], False
+    for g in (g.strip() for g in cur.split(";") if g.strip()):
+        lhs, eq, mode = g.partition("=")
+        names = [n.strip() for n in lhs.split(",") if n.strip()]
+        kept = [n for n in names if n.lower() not in gone]
+        if eq and mode.replace(" ", "").lower() == "n,b" and kept != names:
+            changed = True
+            if kept:
+                groups.append(f"{','.join(kept)}={mode.strip()}")
+        else:
+            groups.append(g)
+    if not changed:
+        return raw
+    if groups:
+        return raw[:m.start()] + f'WINEDLLOVERRIDES="{";".join(groups)}"' + raw[m.end():]
+    return " ".join(part for part in (raw[:m.start()].rstrip(), raw[m.end():].lstrip()) if part)
+
+
 def _is_nago_link(path) -> bool:
     """True for a link NAGO put in a game folder for OptiScaler or ReShade.
     Those are NAGO's own, not a mod the game folder ships."""

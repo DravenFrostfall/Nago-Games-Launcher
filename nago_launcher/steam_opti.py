@@ -149,13 +149,13 @@ def _prepare(gid, appid, command):
 
 
 def run(gid, appid, command):
-    from nago_launcher.steam_options import without_loader, with_loader
+    from nago_launcher.steam_options import without_loaders, with_loader
     # Remove only the generated preview before a possible pass-through.
     # ASI Auto may pick a different loader when the real executable is known.
     if command and command[0].startswith("--nago-dll="):
         name = command[0].partition("=")[2]
         command = command[1:]
-        raw = without_loader(os.getenv("WINEDLLOVERRIDES", ""), name)
+        raw = without_loaders(os.getenv("WINEDLLOVERRIDES", ""), name)
         if raw:
             os.environ["WINEDLLOVERRIDES"] = raw
         else:

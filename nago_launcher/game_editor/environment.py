@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QPushButton, Q
 from ..launch_options import parse_env_vars
 from .. import tooltips as tips
 from ..icons import ph_icon
-from ..prefix import add_dll_overrides, builtin_overrides, find_proxy_dlls, parse_dll_overrides
+from ..prefix import add_dll_overrides, builtin_overrides, find_proxy_dlls, parse_dll_overrides, remove_dll_overrides
 from ..theme import _accent_text, _t
 from ..widgets import _tight_btn
 from ..widgets_base import _ElideLabel, NAGOCheckBox
@@ -40,7 +40,7 @@ def build_launch_fields(dialog):
     dialog._use_nwjs_cb.setParent(dialog._park)
 
     # Environment variables — KEY=VALUE pairs, space-separated
-    dialog.env_vars_input = QLineEdit(dialog.game.get("env_vars", "") if dialog.game else "")
+    dialog.env_vars_input = EnvField(dialog.game.get("env_vars", "") if dialog.game else "")
     dialog.env_vars_input.setObjectName("dlgInputMono")
     dialog.env_vars_input.setPlaceholderText("e.g. PROTON_LOG=1 DXVK_HUD=fps MANGOHUD=1")
     dialog.env_vars_input.setToolTip(tips.ENV_VARS)
@@ -69,7 +69,43 @@ def build_launch_fields(dialog):
     dialog.store_url_input.setParent(dialog._park)
 
 
-def dll_hint(env_input: QLineEdit, folders, opti=lambda: "",
+class EnvField(QLineEdit):
+    """An Environment variables field that also shows the names NAGO puts in
+    WINEDLLOVERRIDES for OptiScaler and ReShade, kept up to date as those
+    change. Save and run own_text(), never text(): NAGO's names aren't stored
+    (Play adds them from the live settings), so nothing is left behind."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self._own, self._shown, self._added, self._names = "", None, [], []
+
+    def own_text(self) -> str:
+        """What the user typed. Exactly as it was, unless they edited it since."""
+        text = self.text()
+        return self._own if text == self._shown else remove_dll_overrides(text, self._added)
+
+    def setText(self, text):
+        """Set the user's own text. NAGO's names come back with show_dlls."""
+        self._shown, self._added = None, []
+        super().setText(text)
+
+    def show_dlls(self, names=None) -> None:
+        """Put these names in, in place of the last ones. Names the user lists
+        themselves stay as they are."""
+        if names is not None:
+            self._names = list(dict.fromkeys(names))
+        own = self.own_text()
+        covered, _ = parse_dll_overrides(parse_env_vars(own).get("WINEDLLOVERRIDES", ""))
+        added = [n for n in self._names if n not in covered]
+        shown = add_dll_overrides(own, added) if added else own
+        self._own, self._added, self._shown = own, added, shown
+        if shown != self.text():
+            at = self.cursorPosition()
+            super().setText(shown)
+            self.setCursorPosition(min(at, len(shown)))
+
+
+def dll_hint(env_input: EnvField, folders, opti=lambda: "",
              adds=lambda: ([], [])) -> QWidget:
     """One line under an Environment variables field, for Wine entries:
     mod-loader DLLs in the game folder that WINEDLLOVERRIDES doesn't list
@@ -83,8 +119,7 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "",
     that name — the line says so instead.
 
     `adds` returns the names a launch adds itself, (OptiScaler's, ReShade's).
-    They are shown, never written into the field: Auto can pick another name
-    next time, and turning the mod off would leave them behind."""
+    The field shows them (EnvField)."""
     row = QWidget()
     row.setMinimumHeight(26)    # same as the label it replaces, with or without the button
     h = QHBoxLayout(row)
@@ -135,7 +170,6 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "",
         _names = adds()
         _stopped = next(((n, who) for names, who in zip(_names, ("OptiScaler", "ReShade"))
                          for n in builtin_overrides(val, names) if n != "d3dcompiler_47"), None)
-        _adding = [n for names in _names for n in names if n not in covered]
         _has = ("Custom DLLs: " + ", ".join(st["missing"])
                 if st["missing"] else "")
         if problems:
@@ -158,11 +192,7 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "",
             lbl.setStyleSheet(f"color: {_hint};")
             lbl.setText(_has)
             lbl.setToolTip(tips.dll_hint_found(st["missing"]))
-        elif _adding:
-            lbl.setStyleSheet("")
-            lbl.setText(f"Environment variables (Play adds {','.join(_adding)}=n,b)")
-            lbl.setToolTip(tips.DLL_HINT_ADDS)
-        show = bool(problems or clash or _stopped or st["missing"] or _adding)
+        show = bool(problems or clash or _stopped or st["missing"])
         row.setVisible(show)
         btn.setVisible(bool(st["missing"]))
         fl = getattr(row, "_field_label", None)
@@ -171,16 +201,22 @@ def dll_hint(env_input: QLineEdit, folders, opti=lambda: "",
 
     def _add():
         if st["missing"]:
-            env_input.setText(add_dll_overrides(env_input.text(), st["missing"]))
+            env_input.setText(add_dll_overrides(env_input.own_text(), st["missing"]))
+            _update()
+
+    def _update(*_a):
+        env_input.show_dlls([n for names in adds() for n in names])
+        _sync()
 
     def _rescan(*_a):
         st["found"] = find_proxy_dlls(folders())
-        _sync()
+        _update()
 
     btn.clicked.connect(_add)
     env_input.textChanged.connect(lambda _t: _sync())
+    env_input.editingFinished.connect(_update)      # not while typing
     row._fill = True        # _v2_field: give it the label row's free width
     row._rescan = _rescan
-    row._sync = _sync
-    _sync()
+    row._sync = _update
+    _update()
     return row

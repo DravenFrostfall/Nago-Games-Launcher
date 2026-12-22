@@ -651,7 +651,8 @@ LAUNCH_ARGS = ("Enter extra options to pass to the game when it starts. For Stea
 ENV_VARS = ("Set variables for this game, such as `DXVK_HUD=fps`. Put quotes around values "
             "that contain spaces.\n\n"
             "Game settings override matching global variables. NAGO manages some variables "
-            "itself, including `WINEPREFIX`.")
+            "itself, including `WINEPREFIX`. With OptiScaler or ReShade on, it keeps their "
+            "names in `WINEDLLOVERRIDES`.")
 PRE_LAUNCH = "A command that runs once before the game starts."
 POST_EXIT = "A command that runs once after the game closes."
 def dll_hint_found(dlls: list) -> str:
@@ -673,8 +674,6 @@ def dll_hint_bad(group: str) -> str:
             "empty to turn the DLL off.")
 
 
-DLL_HINT_ADDS = ("NAGO adds this to `WINEDLLOVERRIDES` when the game starts, together with "
-                 "anything you typed. You don't need to enter it.")
 DLL_HINT_STOPPED = ("What you typed tells Wine to skip the file in the game folder. NAGO never "
                     "changes your own entries.")
 ADD_OVERRIDES = ("Add these DLLs to `WINEDLLOVERRIDES`. The `n,b` setting tells Wine to try "
