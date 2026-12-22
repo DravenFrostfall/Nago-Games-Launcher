@@ -519,8 +519,10 @@ NO_NTSYNC = ("Turn it off if the game freezes or crashes at startup. Needs Linux
              "builds.")
 
 
-def prefix_own(util: str) -> str:
-    return f"This {util}'s own prefix. You can delete it from its right-click menu."
+def prefix_locked(util: str, path: str) -> str:
+    where = f"\n\n{path}" if path else ""
+    return (f"Chosen when this {util} was added. To use another prefix, "
+            f"remove it and add it again.{where}")
 
 
 def prefix_new(util: str) -> str:

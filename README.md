@@ -12,7 +12,7 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 
 - **Multiple game types** — Native Linux, Proton (via umu-launcher), GOG, and Steam
 - **Utilities** — manage Proton-based tools and launchers (mod managers, config tools, storefronts) as first-class entries alongside your games, each with its own Proton options
-- **Shared or isolated Wine prefixes** — every game gets its own isolated prefix by default; Utilities can optionally share an existing game's prefix instead of creating their own, with a prefix picker that validates the target and de-duplicates against known prefixes
+- **Shared or isolated Wine prefixes** — every game gets its own isolated prefix by default; Utilities can optionally share an existing game's prefix when you add them, instead of creating their own, with a prefix picker that validates the target and de-duplicates against known prefixes
 - **Interface scale** — Wine DPI override for Utilities whose interface renders too small, applied only while they run so games sharing the same prefix are unaffected
 - **Cover art** — automatic fetching from SteamGridDB and VNDB
 - **Import** — import games from Steam, Heroic, and Lutris libraries

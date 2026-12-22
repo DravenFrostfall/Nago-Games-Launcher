@@ -462,7 +462,7 @@ def prefix_location_error(pfx) -> str:
             f"prefix on the wrong disk.")
 
 
-def prepare_prefix_for_run(game: dict, override: str = "", *, exclusive=False) -> "tuple[str, str]":
+def prepare_prefix_for_run(game: dict, override: str = "") -> "tuple[str, str]":
     """Prepare a tool's current dropdown choice or the saved launch prefix.
 
     Only NAGO's default root may be created. A missing custom root can mean
@@ -475,7 +475,7 @@ def prepare_prefix_for_run(game: dict, override: str = "", *, exclusive=False) -
     error = prefix_location_error(pfx)
     if error:
         return "", error
-    if not exclusive and pfx.is_dir():
+    if pfx.is_dir():
         return str(pfx), ""
     parent = pfx.parent
     if not parent.is_dir() and os.path.realpath(parent) == os.path.realpath(PREFIXES_PATH):
@@ -484,7 +484,7 @@ def prepare_prefix_for_run(game: dict, override: str = "", *, exclusive=False) -
         except OSError as e:
             return "", f"Couldn't create NAGO's prefixes folder:\n{parent}\n\n{e}"
     try:
-        pfx.mkdir(exist_ok=not exclusive)
+        pfx.mkdir(exist_ok=True)
     except OSError as e:
         return "", f"Couldn't create the prefix folder:\n{pfx}\n\n{e}"
     return str(pfx), ""

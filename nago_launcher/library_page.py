@@ -29,7 +29,6 @@ from .prefix import (
     PrefixLookupError, _trash_or_delete_path,
     prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix, slugify,
 )
-from .prefix_recovery import tool_prefix
 from .optiscaler import optiscaler_forget_game, reconcile_steam
 from .tools import SteamPlaytimeWorker
 from . import backup_engine as _engine
@@ -571,17 +570,10 @@ class LibraryPage(QWidget, LibraryThumbnails):
             # the is_tool=0 filter, so a full rebuild does both.
             _was_tool = bool(game.get("is_tool"))
             _now_tool = bool(d.get("is_tool"))
-            # Keep the runner, tool prefix and edited playtime in one transaction.
+            # Keep the settings and edited playtime in one transaction.
             try:
                 with closing(db_con()) as con, con:
                     db_update_game(con, game["id"], d)
-                    if _now_tool:
-                        choice = (d.get("_prefix_dropdown_choice") or "").strip()
-                        if choice or d.get("_new_tool_prefix"):
-                            d["prefix_path"], d["prefix_owned"] = tool_prefix(
-                                con, game, d["name"], choice, d.get("_prepared_tool_prefix"))
-                            con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
-                                        (d["prefix_path"], d["prefix_owned"], game["id"]))
                     if "playtime_minutes" in d:
                         con.execute("UPDATE games SET playtime_minutes=? WHERE id=?",
                                     (int(d["playtime_minutes"]), game["id"]))
@@ -593,8 +585,6 @@ class LibraryPage(QWidget, LibraryThumbnails):
                 return
             if game.get("game_type") == "steam" and "steam_opts" in d:
                 reconcile_steam(game.get("steam_opti_id") or game["id"])
-            if "prefix_path" in d and d["prefix_path"] != game.get("prefix_path"):
-                self.prefixes_changed.emit()
             # Update the card in-place — no full rebuild, no flash.
             card = self._cards.get(game["id"])
             if card:

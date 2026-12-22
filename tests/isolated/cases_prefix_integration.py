@@ -1,9 +1,8 @@
 """Cross-check prefix layouts and late edits across editor, installer and launch."""
-from pathlib import Path
 from unittest.mock import patch
 
 from cases_dialog import DialogCase
-from nago_launcher import config, db, install_detect, prefix, prefix_install, prefix_recovery, saves
+from nago_launcher import config, db, install_detect, prefix, prefix_install, saves
 from nago_launcher.prefix_paths import has_wine_layout, remap_prefix_path
 from profile_case import ProfileCase
 
@@ -85,51 +84,26 @@ class PrefixIntegrationTests(ProfileCase):
         self.assertEqual(path, str(pending))
         self.assertEqual(db.db_get_game(gid)["prefix_path"], str(pending))
 
-    def test_replaced_tool_prefix_is_rejected(self):
-        folder = self.folder / "Demo@1"
-        folder.mkdir()
-        prepared = str(folder), (folder.stat().st_dev, folder.stat().st_ino)
-        folder.rename(self.root / "original")
-        folder.mkdir()
-        with self.assertRaises(OSError):
-            prefix_recovery.tool_prefix(self.con, dict(id=1), "Demo", "", prepared)
-
 
 class PrefixEditorTests(DialogCase):
-    def test_editor_and_save_keep_original_path_when_selecting_an_alias(self):
-        top = self.root / "shared"
-        (top / "pfx").mkdir(parents=True)
-        self.con.execute("UPDATE games SET is_tool=1, prefix_owned=1, prefix_path=? WHERE id=1",
-                         (str(top),))
-        self.con.commit()
+    def test_edit_utility_shows_its_prefix_but_cannot_change_it(self):
+        pfx = self.root / "Launcher@1"
+        pfx.mkdir()
+        for owned in (1, 0):
+            with self.subTest(owned=owned):
+                self.con.execute("UPDATE games SET is_tool=1, prefix_owned=?, prefix_path=? WHERE id=1",
+                                 (owned, str(pfx)))
+                self.con.commit()
 
-        def change(dialog):
-            index = dialog._add_or_select_custom_prefix(str(top / "pfx"))
-            dialog._prefix_combo.setCurrentIndex(index)
-            self.assertEqual(dialog._prepare_editor_prefix(), (str(top), ""))
+                def change(dialog):
+                    field = dialog._prefix_dropdown_widget
+                    self.assertFalse(hasattr(dialog, "_prefix_combo"))
+                    self.assertTrue(field.isReadOnly())
+                    self.assertEqual(field.text(), "Launcher@1")
+                    self.assertIn(str(pfx), field.toolTip())
+                    self.assertEqual(dialog._prepare_editor_prefix(), (str(pfx), ""))
+                    dialog.name_input.setPlainText("Renamed Tool")
 
-        row = self.edit(change)
-        self.assertEqual((row["prefix_path"], row["prefix_owned"]), (str(top), 1))
-
-    def test_new_tool_prefix_survives_title_change_and_preserves_existing_folder(self):
-        config.merge_save_config({"prefixes_path": str(self.root)})
-        existing = self.root / "Demo@1"
-        existing.mkdir()
-        self.con.execute("UPDATE games SET is_tool=1, prefix_owned=0, prefix_path=? WHERE id=1",
-                         (str(self.root / "borrowed"),))
-        self.con.commit()
-        used = []
-
-        def change(dialog):
-            dialog._prefix_combo.setCurrentIndex(0)
-            path, error = dialog._prepare_editor_prefix(installer=True)
-            self.assertFalse(error)
-            self.assertNotEqual(path, str(existing))
-            self.assertTrue(Path(path).is_dir())
-            used.append(path)
-            dialog.name_input.setPlainText("Renamed Tool")
-            self.assertEqual(dialog._prepare_editor_prefix(), (path, ""))
-
-        row = self.edit(change)
-        self.assertEqual((row["prefix_path"], row["prefix_owned"]), (used[0], 1))
-        self.assertTrue(existing.is_dir())
+                row = self.edit(change)
+                self.assertEqual((row["name"], row["prefix_path"], row["prefix_owned"]),
+                                 ("Renamed Tool", str(pfx), owned))

@@ -201,11 +201,10 @@ class EditGameLayout:
             _inst_wrap.setVisible(False)
         _inst_wrap.setParent(self._park)
         self._install_dir_widget = _inst_wrap
-        # Wine Prefix dropdown — Edit Tool only, added below the (hidden)
-        # install-dir row in the same card, per the Add-flow's equivalent.
+        # The prefix is chosen when a Utility is added. Edit only shows it.
         self._prefix_dropdown_widget = None
         if self._entity == "tool":
-            self._prefix_dropdown_widget = self._build_prefix_dropdown_widget()
+            self._prefix_dropdown_widget = self._build_locked_prefix_widget()
             self._prefix_dropdown_widget.setParent(self._park)
 
     def _v2_field(self, label: str, widget, right: "QWidget | None" = None) -> QWidget:

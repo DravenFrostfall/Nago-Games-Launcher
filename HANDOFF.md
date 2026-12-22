@@ -447,6 +447,9 @@ or replacing working implementations.
   drive_c and exe identities before insertion. Keep base GOG IDs. Non-GOG
   Lutris Wine games use Proton. History remaps custom drive_c paths across
   flat/nested prefixes and restores auto-backup for valid configurations.
+- **Utility prefix.** Chosen in Add Utility only. Edit shows it read-only on
+  purpose, for every Utility: switching orphaned the old folder and left the
+  program in the wrong prefix (owner's decision, 22 Dec).
 - **Restyle.** Use theme.restyle_app, never app.setStyleSheet directly: it
   pauses gc so a collected dialog can't segfault the widget walk.
 - **Windows sessions.** programs.py shares launcher identities. Snapshot

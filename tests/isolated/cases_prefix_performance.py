@@ -65,14 +65,13 @@ class PrefixPerformanceTests(DesktopCase):
     def test_pinned_dropdown_no_scan_or_path_resolution(self):
         pin = self.root / "unmounted" / "Game"
         self.add("Game", pin)
-        self.ui.game = dict(id=2, prefix_owned=0, prefix_path=str(pin))
         with (patch.object(os, "scandir") as scan, patch.object(Path, "resolve") as resolve,
               patch.object(saves, "_ludusavi_steam_root") as steam):
             self.ui._populate_prefix_combo()
             scan.assert_not_called()
             resolve.assert_not_called()
             steam.assert_not_called()
-        self.assertEqual(self.ui._prefix_combo.currentData(), str(pin))
+        self.assertGreaterEqual(self.ui._prefix_combo.findData(str(pin)), 0)
 
     def test_ambiguous_snapshot_expires_on_reopen(self):
         self.add("Game")

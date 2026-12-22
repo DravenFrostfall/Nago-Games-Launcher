@@ -244,8 +244,6 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
                                            separators=(",", ":"), sort_keys=True)
                                 if db_game_type == "steam" else ""),
         "_prefix_dropdown_choice": choice if choice != "__new__" else None,
-        "_new_tool_prefix": choice == "__new__" and dialog.game.get("prefix_owned") == 0,
-        "_prepared_tool_prefix": getattr(dialog, "_prepared_tool_prefix", None),
         "proton_path":         entry.proton_path,
         "umu_enabled":         1,  # unconditional for Proton
         "umu_gameid":          "",

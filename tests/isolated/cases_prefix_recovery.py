@@ -71,11 +71,6 @@ class RecoveryTests(ProfileCase):
         self.assertEqual(recovery.history_prefix(self.con, h, 1), (str(alias), 0))
         self.assertEqual(recovery.history_prefix(self.con, {}, 1, str(alias)), (str(alias), 0))
 
-    def test_tool_reselecting_same_folder_keeps_ownership(self):
-        game = db.db_get_game(1)
-        self.assertEqual(recovery.tool_prefix(self.con, game, "Demo", str(self.pin / "pfx")), (str(self.pin), 1))
-        self.assertEqual(recovery.tool_prefix(self.con, game, "Demo", str(self.old)), (str(self.old), 0))
-
     def test_installer_takes_priority_over_history(self):
         self.archive(self.old)
         removal.restore_from_history(self.con, 1, "proton", "", "Demo.exe", "Demo",

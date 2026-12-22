@@ -34,33 +34,9 @@ def history_prefix(con, h, gid, inferred=""):
     return path, 1
 
 
-def selected_tool_prefix(game, choice):
-    """Keep the original path and ownership when the selection is an alias."""
-    if game.get("id"):
-        current = resolve_prefix(game, persist=False)
-        if _norm_prefix_path(choice) == _norm_prefix_path(current):
-            return str(current), int(game.get("prefix_owned", 1) or 0)
-    return choice, 0
-
-
-def tool_prefix(con, game, name, choice, prepared=None):
-    """Resolve the editor selection or verify a folder reserved by Run."""
-    if choice:
-        return selected_tool_prefix(game, choice)
-    if prepared:
-        path, expected = prepared
-        identity = directory_identity(path)
-        if not identity or identity[:2] != expected or not available(path, prefix_claims(con, game["id"])):
-            raise OSError(f"The new tool prefix was replaced or claimed by another entry: {path}")
-        return path, 1
-    return str(fresh_prefix(con, name, game["id"], avoid=game.get("prefix_path"))), 1
-
-
-def prefix_claims(con, gid, *, avoid=None):
+def prefix_claims(con, gid):
     # No empty fallback on SQL failure. The caller must skip recovery.
     ids, roots, files = set(), set(), set()
-    if avoid:
-        roots.add(_norm_prefix_path(avoid))
     rows = con.execute("""SELECT id, prefix_path, exe_path, install_dir FROM games WHERE id!=?
                          UNION ALL SELECT NULL, prefix_path, exe_path, install_dir FROM history
                          UNION ALL SELECT NULL, target, NULL, NULL FROM prefix_moves WHERE game_id!=?""",
@@ -84,10 +60,10 @@ def available(path, claims):
             and not any(_path_within(p, real) for p in files))
 
 
-def fresh_prefix(con, name, gid, *, avoid=None):
+def fresh_prefix(con, name, gid):
     """A fresh add must not implicitly adopt a pre-existing folder on Skip."""
     target = derive_prefix_path(name, gid)
-    claims = prefix_claims(con, gid, avoid=avoid)
+    claims = prefix_claims(con, gid)
     for index in range(1, 101):
         path = target if index == 1 else target.with_name(f"{slugify(name)}_{index}@{gid}")
         if not os.path.lexists(path) and available(path, claims):
