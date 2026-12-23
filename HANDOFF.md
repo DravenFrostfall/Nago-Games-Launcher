@@ -179,7 +179,8 @@ they are never stored: save and run own_text(), not text().
 The API seen last time is always one launch behind, so it never blocks ReShade
 or its names (owner): Vulkan or DirectX 8 last time is only a note in the row.
 
-**Game tab** — Cards like Display's: files, links, ReShade, footer. The program
+**Game tab** — Cards like Display's: files, store page, companion
+app, ReShade, footer. NW.js's switch sits beside the exe caption to save a row. The program
 and the install folder are editable dropdowns (path_fields.py). The line's
 text() is always the full path. The short path is only painted while it isn't
 being edited, so never read the label. The program list is scanned in the

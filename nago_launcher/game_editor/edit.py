@@ -433,7 +433,7 @@ class EditGameLayout:
 
     def _build_game_page(self, _add, cur, is_steam, is_tool):
         # ── Game ────────────────────────────────────────────────────────────
-        # Cards: the game's files, its links, ReShade.
+        # Cards: the game's files, store page, companion app, ReShade.
         pg, v = section_page()
         v.setSpacing(10 if is_steam else 11)
         files, links = [], []
@@ -453,14 +453,15 @@ class EditGameLayout:
             _exe_lbl = (f"{UTIL_NOUN} executable" if is_tool else
                         "GOG game" if (cur == "gog" and getattr(self, "_gog_mode", "") == "import")
                         else "Game executable")
-            files.append(self._v2_field(_exe_lbl, self._src_stack))
+            # RPG Maker only (the tooltip says so). Beside the caption: with
+            # ReShade's warning on, this tab has no room for its own row.
+            self._use_nwjs_cb._SW_ROW_H = 0     # as low as the switch itself
+            self._use_nwjs_cb.setSwitch("", label="NW.js runtime")
+            files.append(self._v2_field(_exe_lbl, self._src_stack, self._use_nwjs_cb))
             if not is_tool:
                 files.append(self._v2_field("Install folder", self._install_dir_widget))
             if getattr(self, "_prefix_dropdown_widget", None) is not None:
                 files.append(self._v2_field("Wine prefix", self._prefix_dropdown_widget))
-            self._use_nwjs_cb.setSwitch("Runs RPG Maker MV/MZ without Wine",
-                                        label="NW.js runtime")
-            files.append(self._use_nwjs_cb)
         files.append(self._store_hint_widget)
         if not is_steam:
             self.store_url_input.setPlaceholderText("Shown in the card's right-click menu")
@@ -472,7 +473,8 @@ class EditGameLayout:
         # 8, not Display's 10: an RPG Maker game with a ReShade warning just fits.
         pad = 8
         v.addWidget(self._v2_card(files, pad, 10))
-        v.addWidget(self._v2_card(links, pad, 10))
+        for link in links:
+            v.addWidget(self._v2_card([link], pad, 10))
         if not is_tool and cur in ("proton", "gog", "steam"):
             from .reshade import ReShadeField
             self.reshade = ReShadeField(self)

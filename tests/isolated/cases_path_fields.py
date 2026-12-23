@@ -149,6 +149,10 @@ class PathFieldCases(DialogCase):
                 self.assertEqual(page.verticalScrollBar().maximum(), 0)
                 self.assertGreaterEqual(len([f for f in page.widget().findChildren(QFrame)
                                              if f.objectName() == "displayCard"]), 2)
+                if getattr(d, "companion", None) is not None and kind != "steam":
+                    card = d.companion.parentWidget().parentWidget()    # field, card
+                    self.assertEqual(card.objectName(), "displayCard")
+                    self.assertFalse(card.isAncestorOf(d.store_url_input))
 
 
 if __name__ == "__main__":
