@@ -77,7 +77,8 @@ See the [test guide](tests/README.md) and
 **Midnight** — Settings → General → Theme stores `midnight` as a
 third built-in choice. Keep the dark/light widget mode separate from the
 palette. Update DARK_TOKENS in place for modules holding references.
-Midnight surfaces have a subtle blue tint. Cards are #22262d (owner). Keep the sidebar and toolbar
+Midnight surfaces have a subtle blue tint. Cards are #22262d (owner). In Dark, input fields show as #161719 (owner).
+Keep the sidebar and toolbar
 dividers softer than hover fills via the Midnight BORDER3 and SEPARATOR tokens.
 Theme and accent share a preview timer. Cancel restores both. Refresh live
 icons from _apply_stylesheet on palette changes, including preview and revert.

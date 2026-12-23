@@ -33,7 +33,7 @@ _MIDNIGHT_GROUPS = {
     "#121419": ("#18181b", "#19191c"),
     "#1c1f25": ("#222227", "#1f1f24", "#26262b"),
     "#22262d": ("#242429", "#2a2a30", "#2c2c32"),
-    "#0f1115": ("#1b1b1c", "#141417", "#111114"),
+    "#0f1115": ("#171718", "#1b1b1c", "#141417", "#111114"),
     "#3b424a": ("#3d3d43", "#333338", "#3a3a42", "#45454e", "#3d3d42"),
     "#3b424b": ("#2d2d32", "#3a3a40", "#3a3a43"),
     "#48505b": ("#353539", "#424248", "#444448", "#32323a"),
@@ -245,7 +245,7 @@ DARK_TOKENS: dict[str, str] = {
     "__T_BG__":              "#18181b",
     "__T_SIDEBAR_BG__":      "#222227",
     "__T_SURFACE__":         "#2d2d32",
-    "__T_SURFACE2__":        "#1b1b1c",
+    "__T_SURFACE2__":        "#171718",
     "__T_SURFACE_HOVER__":   "#353539",
     "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
     "__T_TOPBAR_BG__":       "#19191c",
@@ -600,7 +600,7 @@ def _apply_palette(app: "QApplication", cfg: dict):
         pal.setColor(QPalette.ColorRole.ButtonText,      _c("#f4f4f5"))
         pal.setColor(QPalette.ColorRole.BrightText,      _c("#ffffff"))
         if theme == "midnight":
-            pal.setColor(QPalette.ColorRole.Base, _c("#1b1b1c"))
+            pal.setColor(QPalette.ColorRole.Base, _c("#171718"))
             pal.setColor(QPalette.ColorRole.Link, QColor(ACCENT_COLORS.get(accent, DEFAULT_ACCENT2)))
             pal.setColor(QPalette.ColorRole.Highlight, QColor(accent))
             pal.setColor(QPalette.ColorRole.HighlightedText, QColor(_on_accent(accent)))
