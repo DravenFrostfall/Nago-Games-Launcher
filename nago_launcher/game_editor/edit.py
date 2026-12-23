@@ -350,12 +350,12 @@ class EditGameLayout:
         # Name — same QTextEdit every caller already reads, restyled for the art.
         self._name_align = Qt.AlignmentFlag.AlignLeft
         self.name_input.setStyleSheet(
-            "QTextEdit#dlgNameInput { font-size: 20px; font-weight: 700; color: #ffffff;"
+            "QTextEdit#dlgNameInput { font-size: 23px; font-weight: 700; color: #ffffff;"
             " background: transparent; border: none;"
             " selection-background-color: #3b5f8a; }")
         self.name_input._ph_align = Qt.AlignmentFlag.AlignLeft
         _nf = QFont(self.name_input.font())
-        _nf.setPixelSize(20)
+        _nf.setPixelSize(23)
         _nf.setBold(True)
         self.name_input.setFont(_nf)
         self.name_input.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)

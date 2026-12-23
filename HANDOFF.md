@@ -78,8 +78,7 @@ See the [test guide](tests/README.md) and
 third built-in choice. Keep the dark/light widget mode separate from the
 palette. Update DARK_TOKENS in place for modules holding references.
 Midnight surfaces have a subtle blue tint. Cards are #22262d (owner). In Dark, input fields show as #161719 (owner).
-Keep the sidebar and toolbar
-dividers softer than hover fills via the Midnight BORDER3 and SEPARATOR tokens.
+Keep the sidebar and toolbar dividers softer than hover fills via the Midnight BORDER3 and SEPARATOR tokens.
 Theme and accent share a preview timer. Cancel restores both. Refresh live
 icons from _apply_stylesheet on palette changes, including preview and revert.
 Pass a (dark, light) pair to ph_icon for themed colours. Literals stay fixed.
@@ -181,7 +180,8 @@ The API seen last time is always one launch behind, so it never blocks ReShade
 or its names (owner): Vulkan or DirectX 8 last time is only a note in the row.
 
 **Game tab** — Cards like Display's: files, store page, companion
-app, ReShade, footer. NW.js's switch sits beside the exe caption to save a row. The program
+app, ReShade, footer. NW.js's switch sits beside the exe caption to save a row.
+The name in the banner is 23px in Add and Edit (owner). The program
 and the install folder are editable dropdowns (path_fields.py). The line's
 text() is always the full path. The short path is only painted while it isn't
 being edited, so never read the label. The program list is scanned in the

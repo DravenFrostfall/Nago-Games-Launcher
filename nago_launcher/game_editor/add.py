@@ -239,14 +239,14 @@ class AddGameLayout:
         # placeholder-text-color here, not setPalette: the app QSS sets the
         # placeholder colour on polish and would override a palette tweak.
         self.name_input.setStyleSheet(
-            "QTextEdit#dlgNameInput { font-size: 20px; font-weight: 700; color: #ffffff;"
+            "QTextEdit#dlgNameInput { font-size: 23px; font-weight: 700; color: #ffffff;"
             " background: transparent; border: none;"
             " selection-background-color: #3b5f8a;"
             " placeholder-text-color: rgba(255,255,255,0.45); }")
         self.name_input._ph_align = Qt.AlignmentFlag.AlignLeft
         self.name_input.setPlaceholderText(f"New {UTIL_NOUN}" if is_tool else "New Game")
         _nf = QFont(self.name_input.font())
-        _nf.setPixelSize(20)
+        _nf.setPixelSize(23)
         _nf.setBold(True)
         self.name_input.setFont(_nf)
         self.name_input.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
