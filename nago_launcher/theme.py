@@ -248,6 +248,8 @@ DARK_TOKENS: dict[str, str] = {
     "__T_SURFACE2__":        "#171718",
     "__T_BTN_BG__":          "#34343a",
     "__T_BTN_BORDER__":      "#46464d",
+    "__T_PRIMARY_OFF_BG__":  "#2d2d32",
+    "__T_PRIMARY_OFF_BORDER__": "#2d2d32",
     "__T_PANEL_BG__":        "#242429",   # Edit Game's cards
     "__T_SURFACE_HOVER__":   "#353539",
     "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
@@ -342,6 +344,9 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_SURFACE2__":        "#ffffff",
     "__T_BTN_BG__":          "#ffffff",
     "__T_BTN_BORDER__":      "#cfcfd7",
+    # A greyed-out accent button looks like any other greyed-out button.
+    "__T_PRIMARY_OFF_BG__":  "#e6e6ea",
+    "__T_PRIMARY_OFF_BORDER__": "#cfcfd7",
     # Same grey as Settings: white cards vanished on the white window.
     "__T_PANEL_BG__":        "#ececf1",
     "__T_SURFACE_HOVER__":   "#e8e8ec",

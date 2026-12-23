@@ -347,6 +347,8 @@ class PersistenceTests(DesktopCase):
             (3.4, ("TEXT4", "TEXT5", "TEXT6", "TEXT8", "EMPTY"),
              ("BG", "SIDEBAR_BG", "SECTION_BG", "TOPBAR_BG", "DIALOG_BG")),
         )
+        for name in ("light", "paper"):
+            self.assertEqual(palettes[name]["__T_PRIMARY_OFF_BG__"], palettes[name]["__T_DISABLED_BG__"])
         for name in ("light", "paper"):     # Edit Game's cards show, and so do their fields
             tokens = palettes[name]
             panel = tokens["__T_PANEL_BG__"]

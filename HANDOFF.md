@@ -78,7 +78,7 @@ See the [test guide](tests/README.md) and
 third built-in choice. Keep the dark/light widget mode separate from the
 palette. Update DARK_TOKENS in place for modules holding references.
 Midnight surfaces have a subtle blue tint. Cards are #22262d (owner). In Dark, input fields show as #161719 (owner).
-Buttons use BTN_BG and BTN_BORDER. Edit Game's cards use PANEL_BG: the Settings
+Buttons use BTN_BG and BTN_BORDER, greyed-out accent buttons PRIMARY_OFF_*. Edit Game's cards use PANEL_BG: the Settings
 grey in Light, #efe7d8 on #fffcf5 in Paper, so fields and buttons stand out (owner).
 Off switches in Light and Paper are dark enough to see on those cards (owner).
 Keep the sidebar and toolbar dividers softer than hover fills via the Midnight BORDER3 and SEPARATOR tokens.

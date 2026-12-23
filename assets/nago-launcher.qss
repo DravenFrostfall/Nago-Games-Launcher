@@ -181,9 +181,11 @@ QPushButton#secondary:disabled {
     border-color: __T_BORDER2__;
 }
 QPushButton#primary:disabled {
-    background: __T_SURFACE__;
+    background: __T_PRIMARY_OFF_BG__;
     color: __T_TEXT_DISABLED__;
-    border-color: transparent;
+    /* 1px less padding than when enabled, so the outline adds no size. */
+    border: 1px solid __T_PRIMARY_OFF_BORDER__;
+    padding: 7px 19px;
 }
 QPushButton#danger {
     background: __T_BTN_BG__;
