@@ -937,9 +937,9 @@ class NAGOCheckBox(QWidget):
         if on:
             track = QColor(accent2 if (self._hovered and en) else accent)
         else:
-            track = QColor(_light_tint("#d4d4da") if lt else _tint("#3a3a40"))
+            track = QColor(_light_tint("#b6b6c0") if lt else _tint("#3a3a40"))
             if self._hovered and en:
-                track = QColor(_light_tint("#c6c6ce") if lt else _tint("#45454c"))
+                track = QColor(_light_tint("#a6a6b1") if lt else _tint("#45454c"))
         if not en:
             track.setAlphaF(0.45)
         p.setPen(Qt.PenStyle.NoPen)
