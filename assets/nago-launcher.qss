@@ -157,9 +157,9 @@ QPushButton#primary:hover {
 }
 
 QPushButton#secondary {
-    background: __T_SURFACE__;
+    background: __T_BTN_BG__;
     color: __T_TEXT7__;
-    border: 1px solid __T_BORDER2__;
+    border: 1px solid __T_BTN_BORDER__;
     border-radius: 8px;
     padding: 8px 16px;
     font-weight: 600;
@@ -186,9 +186,9 @@ QPushButton#primary:disabled {
     border-color: transparent;
 }
 QPushButton#danger {
-    background: __T_SURFACE__;
+    background: __T_BTN_BG__;
     color: #f87171;
-    border: 1px solid __T_BORDER2__;
+    border: 1px solid __T_BTN_BORDER__;
     border-radius: 8px;
     padding: 8px 16px;
     font-weight: 600;
@@ -388,9 +388,9 @@ QPushButton#envDelBtn:hover {
 /* The env list's + (Add variable): filled box with the same hover and
    pressed colours as the other Nago buttons (compatBtn: Winecfg, Install...). */
 QPushButton#envAddBtn {
-    background: __T_SURFACE__;
+    background: __T_BTN_BG__;
     color: __T_TEXT2__;
-    border: 1px solid __T_BORDER2__;
+    border: 1px solid __T_BTN_BORDER__;
     border-radius: 6px;
     font-size: 14px;
     padding: 0px;
@@ -445,6 +445,9 @@ QFrame#toolTile, QFrame#displayCard {
     background: __T_CARD_BG__;
     border: 1px solid __T_BORDER__;
     border-radius: 9px;
+}
+QFrame#displayCard {
+    background: __T_PANEL_BG__;
 }
 QFrame#settingsSection {
     background: __T_SECTION_BG__;
@@ -828,9 +831,9 @@ QPushButton#iconBtn:hover {
 
 /* ── Compat tool buttons ── */
 QPushButton#compatBtn {
-    background: __T_SURFACE__;
+    background: __T_BTN_BG__;
     color: __T_TEXT2__;
-    border: 1px solid __T_BORDER2__;
+    border: 1px solid __T_BTN_BORDER__;
     border-radius: 6px;
     padding: 5px 12px;
     font-size: 13px;

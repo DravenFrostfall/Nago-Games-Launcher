@@ -282,7 +282,7 @@ class GameGraphics:
         self._opti_warn_lbl = QLabel("")
         self._opti_warn_lbl.setObjectName("fieldHint")
         self._opti_warn_lbl.setWordWrap(True)
-        self._opti_warn_lbl.setStyleSheet("color: #fbbf24;")
+        self._opti_warn_lbl.setStyleSheet(f"color: {_t('#fbbf24', '#92400e')};")
         self._opti_warn_lbl.setVisible(False)
         for _w in (self._fsr_detect_lbl, self._fsr4_cb, self._opti_cb,
                    self._opti_dll_combo,
@@ -633,8 +633,8 @@ class GameGraphics:
         # versions and extras stay neutral so the line reads as information,
         # not status. The old green "upgrade relevant" highlight is gone — the
         # text itself says when the FSR 4 upgrade applies.
-        brand = {"FSR": _t("#f05454", "#d42a2a"),
-                 "DLSS": _t("#76b900", "#4f8a00"),
+        brand = {"FSR": _t("#f05454", "#bf2222"),
+                 "DLSS": _t("#76b900", "#406f00"),
                  "XeSS": _t("#3b9cff", "#0068b5"),
                  "OptiScaler": _t("#fbbf24", "#92400e")}
         plain = _t("#a1a1aa", "#52525b")

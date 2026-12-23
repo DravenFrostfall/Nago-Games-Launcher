@@ -533,6 +533,7 @@ class _CardHoverOverlay(QWidget):
         self._is_running = False
         self._play_visible = True
         self._btn_hovered = False  # True when cursor is inside the play circle
+        self._btn_pressed = False  # a press began inside the play circle
         self.setMouseTracking(True)
 
     def set_accent(self, color: str):
@@ -597,18 +598,25 @@ class _CardHoverOverlay(QWidget):
             return
         # Accept press inside the circle to prevent it falling through to drag,
         # but don't launch yet — wait for release.
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._btn_pressed = False
         if event.button() == Qt.MouseButton.LeftButton and not self._is_running and self._play_visible:
             r = self._btn_radius()
             delta = event.pos() - self._btn_center()
             if delta.x() ** 2 + delta.y() ** 2 <= r ** 2:
+                self._btn_pressed = True
                 event.accept()
                 return
         event.ignore()
 
     def mouseReleaseEvent(self, event):
-        # Only launch if the button was released inside the circle —
-        # dragging away from the circle cancels the action.
-        if event.button() == Qt.MouseButton.LeftButton and not self._is_running and self._play_visible:
+        # Only launch if the button was pressed and released inside the circle:
+        # dragging away cancels, and dropping a dragged card there isn't a click.
+        pressed = self._btn_pressed
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._btn_pressed = False
+        if (event.button() == Qt.MouseButton.LeftButton and pressed
+                and not self._is_running and self._play_visible):
             r = self._btn_radius()
             delta = event.pos() - self._btn_center()
             if delta.x() ** 2 + delta.y() ** 2 <= r ** 2:

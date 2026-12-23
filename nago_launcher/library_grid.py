@@ -1,7 +1,7 @@
 """_LibraryGrid, the grid that lays out game cards."""
 
 from PyQt6.QtCore import pyqtSignal, QEvent, QPoint, QRect, QRectF, Qt, QTimer
-from PyQt6.QtGui import QPainter, QPainterPath, QPixmap
+from PyQt6.QtGui import QEnterEvent, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
 
 from .theme import _card_shadow_px, _SHADOW_M, _SHADOW_OY
@@ -413,8 +413,15 @@ class _LibraryGrid(QWidget):
             return True   # consume — don't let the card/viewport also handle it
         if t == QEvent.Type.MouseButtonRelease:
             if event.button() == Qt.MouseButton.LeftButton:
+                card = self._drag_src_card
                 self._end_drag(commit=True)
-                return True
+                # Hover for a card dropped under the cursor: Qt still counts
+                # the mouse as inside it, so it sends no new Enter.
+                if card.rect().contains(card.mapFromGlobal(event.globalPosition().toPoint())):
+                    QApplication.sendEvent(card, QEnterEvent(
+                        event.position(), event.scenePosition(), event.globalPosition()))
+                # Don't consume the release: Qt would think the button is still
+                # down and leave hover stuck on the dropped card.
         return False
 
     def mousePressEvent(self, event):
@@ -466,6 +473,9 @@ class _LibraryGrid(QWidget):
             # Hide source card, build ghost
             src.hide()
             self._ghost = self._make_ghost(src)
+            # Qt sends no Leave to a card hidden while the button is down, so
+            # its hover would outlive the drag. _end_drag puts it back.
+            QApplication.sendEvent(src, QEvent(QEvent.Type.Leave))
             self._move_ghost(pos)
 
             # Compute initial gap — pass 0 as current_ins (no gap yet)

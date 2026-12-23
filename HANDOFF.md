@@ -78,6 +78,8 @@ See the [test guide](tests/README.md) and
 third built-in choice. Keep the dark/light widget mode separate from the
 palette. Update DARK_TOKENS in place for modules holding references.
 Midnight surfaces have a subtle blue tint. Cards are #22262d (owner). In Dark, input fields show as #161719 (owner).
+Buttons use BTN_BG and BTN_BORDER. Edit Game's cards use PANEL_BG: the Settings
+grey in Light, #efe7d8 on #fffcf5 in Paper, so fields and buttons stand out (owner).
 Keep the sidebar and toolbar dividers softer than hover fills via the Midnight BORDER3 and SEPARATOR tokens.
 Theme and accent share a preview timer. Cancel restores both. Refresh live
 icons from _apply_stylesheet on palette changes, including preview and revert.
@@ -381,7 +383,8 @@ Disabling upscaling preserves both settings.
   Step 5 uses opaque palette painting and interrupts obsolete batches.
   Production burst p95 was 8 ms at 200% offscreen versus 25 ms pooled.
   Check real hover animations and mixed-scale monitor moves. Test fast
-  jumps and reversals with detailed covers at 200%. Drag still assumes every
+  jumps and reversals with detailed covers at 200%. A drag must let Qt see
+  the mouse release, or hover sticks to one card. Drag still assumes every
   card exists. The pooled renderer stays in benchmarks.
 - [Step 6 idle measurements](docs/performance-phase4.md#step-6--idle-cpu-and-memory)
   showed 31.65 MiB less RSS for 1,000 plain games before interaction.

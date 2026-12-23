@@ -347,6 +347,13 @@ class PersistenceTests(DesktopCase):
             (3.4, ("TEXT4", "TEXT5", "TEXT6", "TEXT8", "EMPTY"),
              ("BG", "SIDEBAR_BG", "SECTION_BG", "TOPBAR_BG", "DIALOG_BG")),
         )
+        for name in ("light", "paper"):     # Edit Game's cards show, and so do their fields
+            tokens = palettes[name]
+            panel = tokens["__T_PANEL_BG__"]
+            for other in ("DIALOG_BG", "SURFACE2", "BTN_BG"):
+                self.assertGreaterEqual(theme._contrast(tokens[f"__T_{other}__"], panel), 1.15, (name, other))
+            for text in ("#bf2222", "#406f00", "#0068b5", "#92400e", "#0369a1"):
+                self.assertGreaterEqual(theme._contrast(text, panel), 4.5, (name, text))
         for name, tokens in palettes.items():
             for floor, texts, surfaces in checks:
                 for text in texts:

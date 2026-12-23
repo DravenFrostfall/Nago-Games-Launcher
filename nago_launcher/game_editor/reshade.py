@@ -29,7 +29,7 @@ class _HintLabel(_ElideLabel):
     def _elide(self):
         shown = self.fontMetrics().elidedText(
             self._full, Qt.TextElideMode.ElideRight, max(0, self.width()))
-        colour, out, at = _t("#fbbf24", "#b45309"), "", 0
+        colour, out, at = _t("#fbbf24", "#92400e"), "", 0
         for m in self._MARK.finditer(shown):
             out += (html.escape(shown[at:m.start()])
                     + f'<span style="color:{colour};">{html.escape(m[0])}</span>')

@@ -246,6 +246,9 @@ DARK_TOKENS: dict[str, str] = {
     "__T_SIDEBAR_BG__":      "#222227",
     "__T_SURFACE__":         "#2d2d32",
     "__T_SURFACE2__":        "#171718",
+    "__T_BTN_BG__":          "#34343a",
+    "__T_BTN_BORDER__":      "#46464d",
+    "__T_PANEL_BG__":        "#242429",   # Edit Game's cards
     "__T_SURFACE_HOVER__":   "#353539",
     "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
     "__T_TOPBAR_BG__":       "#19191c",
@@ -320,6 +323,8 @@ _MIDNIGHT_TOKENS.update({
     "__T_BORDER3__": "#3c4450",
     "__T_SEPARATOR__": "#343b45",
     "__T_INPUT_DIS_BG__": _MIDNIGHT_TOKENS["__T_SURFACE2__"],
+    "__T_BTN_BG__": _MIDNIGHT_TOKENS["__T_SURFACE__"],
+    "__T_BTN_BORDER__": _MIDNIGHT_TOKENS["__T_BORDER2__"],
     "__T_TEXT_DISABLED__": "#777e88",
     "__T_PLACEHOLDER__": "#9ba2ab",
 })
@@ -335,6 +340,10 @@ LIGHT_TOKENS: dict[str, str] = {
     "__T_SIDEBAR_BG__":      "#dcdce2",
     "__T_SURFACE__":         "#ffffff",
     "__T_SURFACE2__":        "#ffffff",
+    "__T_BTN_BG__":          "#ffffff",
+    "__T_BTN_BORDER__":      "#cfcfd7",
+    # Same grey as Settings: white cards vanished on the white window.
+    "__T_PANEL_BG__":        "#ececf1",
     "__T_SURFACE_HOVER__":   "#e8e8ec",
     "__T_SURFACE_CHK__":     "__ACCENT_BG__",  # expands in 2nd pass
     "__T_TOPBAR_BG__":       "#fafafa",
@@ -410,6 +419,7 @@ _PAPER_TOKENS.update({
     "__T_PLACEHOLDER_HI__": "#7d6e58",
     "__T_CAT_BADGE_FG__":   "#5a482c",
     "__T_CAT_BADGE_BG__":   "#ebdfc6",
+    "__T_PANEL_BG__":       "#efe7d8",     # owner's pick, on the #fffcf5 window
 })
 
 

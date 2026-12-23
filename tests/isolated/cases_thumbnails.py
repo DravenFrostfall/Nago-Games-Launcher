@@ -2,7 +2,7 @@
 import threading
 import time
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QImage
 from PyQt6.QtTest import QTest
 
@@ -145,6 +145,58 @@ class ThumbnailTests(DesktopCase):
         card.set_prefix_running(False)
         card.show()
         self.assertFalse(timer.isActive())
+
+    def test_hover_follows_the_mouse_after_a_drag(self):
+        # Window-level events: Qt's own button and hover tracking is the point.
+        page, left = self.page, Qt.MouseButton.LeftButton
+        page.reload()
+        self.drain()
+        grid, window = page.container, page.window().windowHandle()
+        launched = []
+
+        def at(card):
+            return card.mapTo(page.window(), QPoint(card.width() // 2, card.height() - 40))
+
+        def move(pos):
+            QTest.mouseMove(window, pos)
+            QTest.qWait(10)
+
+        for target in (0, 1, 2):
+            with self.subTest(target=target):
+                card, second = grid._ordered[0], at(grid._ordered[1])
+                card.launch_requested.connect(launched.append)
+                start = at(card)
+                end = at(grid._ordered[target]) + QPoint(0 if target else 25, 0)
+                move(QPoint(2, 2))
+                move(start)
+                self.assertTrue(card._hovered)
+                QTest.mousePress(window, left, pos=start)
+                move((start + end) / 2 + QPoint(0, 12))
+                move(end)
+                self.assertIs(grid._drag_src_card, card)
+                self.assertFalse(card._hovered)
+                QTest.mouseRelease(window, left, pos=end)
+                self.assertIs(grid._ordered[target], card)
+                self.assertTrue(card._hovered)          # dropped under the mouse
+                move(QPoint(2, 2))
+                self.assertEqual([c for c in grid._ordered if c._hovered], [])
+                move(second)
+                self.assertEqual([c for c in grid._ordered if c._hovered], [grid._ordered[1]])
+        self.assertEqual(launched, [])
+
+    def test_only_a_press_on_the_play_button_launches(self):
+        self.page.reload()
+        self.drain()
+        card = self.page.container._ordered[0]
+        card._apply_hover()
+        overlay, left, played = card._hover_overlay, Qt.MouseButton.LeftButton, []
+        overlay.set_play_visible(True)
+        overlay.play_clicked.disconnect()
+        overlay.play_clicked.connect(lambda: played.append(1))
+        QTest.mouseRelease(overlay, left, pos=overlay._btn_center())
+        self.assertEqual(played, [])
+        QTest.mouseClick(overlay, left, pos=overlay._btn_center())
+        self.assertEqual(played, [1])
 
     def test_card_hover_drag_and_launch_target_after_scroll(self):
         page = self.page
