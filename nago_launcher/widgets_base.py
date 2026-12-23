@@ -12,7 +12,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QMessageBox, QProxyStyle,
+    QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProxyStyle,
     QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QSlider, QStyle, QVBoxLayout,
     QWidget,
 )
@@ -89,13 +89,25 @@ def fit_wrapped_labels(dialog, labels) -> None:
             dialog.resize(dialog.width(), h)
 
 
+def _nago_window():
+    """The window a message belongs over: the open dialog, else the main
+    window. None before the main window is up or while it's in the tray."""
+    top = QApplication.activeModalWidget()
+    if top is not None and top.isVisible():
+        return top
+    return next((w for w in QApplication.topLevelWidgets()
+                 if isinstance(w, QMainWindow) and w.isVisible()), None)
+
+
 class _NAGODialog(QDialog):
     """Base class for all NAGO dialogs — adds a painted drop shadow and dragging."""
     _SHADOW = 12
     _SCRIM_ALPHA = 128            # ~50% black behind the dialog; tune here
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        # Without a parent the desktop doesn't know it belongs to NAGO, and may
+        # open it on another monitor.
+        super().__init__(parent if parent is not None else _nago_window())
         self._scrim = None
 
     def _show_scrim(self):

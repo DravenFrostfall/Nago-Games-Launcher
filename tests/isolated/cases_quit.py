@@ -18,6 +18,7 @@ from PyQt6.QtTest import QTest
 from nago_launcher import config, db, display, gog, install_detect, launch, main_window, processes, removal
 from nago_launcher.lifecycle import monitor
 from nago_launcher.logs import _NAGOLog
+from nago_launcher.widgets_base import NAGOMessageBox
 from profile_case import DesktopCase, ProfileCase
 
 
@@ -86,6 +87,28 @@ class ThemeSwitchTests(WindowCase):
                 if icons and "ph_icon" in icons[-1]:
                     with self.subTest(file=path.name, button=button):
                         self.assertIn("ON_ACCENT", icons[-1])
+
+
+class MessageOwnerTests(WindowCase):
+    def owner(self, parent=None):
+        box = NAGOMessageBox("warning", "Launch Error", "Text", parent)
+        self.addCleanup(box.deleteLater)
+        return box.parent()
+
+    def test_a_message_without_a_parent_belongs_to_the_open_window(self):
+        # A window with no owner opens on whichever monitor the desktop picks.
+        self.assertIsNone(self.owner())          # NAGO isn't open yet, or in the tray
+        self.win.show()
+        self.assertIs(self.owner(), self.win)
+        self.assertIs(self.owner(self.win.library_page), self.win.library_page)
+        dialog = NAGOMessageBox("warning", "Edit Game", "Text", self.win)
+        self.addCleanup(dialog.deleteLater)
+        dialog.setModal(True)
+        dialog.show()
+        self.assertIs(self.owner(), dialog)
+        dialog.hide()
+        self.win.hide()
+        self.assertIsNone(self.owner())
 
 
 class QuitTests(WindowCase):

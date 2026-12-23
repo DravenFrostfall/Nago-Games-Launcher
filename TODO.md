@@ -32,6 +32,8 @@ dropdowns, dialogs and the main window's rounded corners.
   OptiScaler on too, and one through Steam. The Game Log says whether it loaded,
   and the game folder is clean after quitting. Also a game that has its own
   dxgi.dll: Auto should load ReShade as d3d11.dll or d3d12.dll instead.
+- Two monitors on KDE Wayland, NAGO on the second one: launch errors, Settings,
+  Add/Edit Game, menus, tooltips and file pickers all open on NAGO's monitor.
 - Run `python3 add_to_menu.py` on Fedora KDE: NAGO opens from the menu with its
   icon, no terminal window, and the bouncing cursor stops.
 - Quit NAGO while a GOG game with comet runs (achievements arrive) and while
