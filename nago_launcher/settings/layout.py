@@ -95,7 +95,7 @@ class SettingsLayout:
         # ── General ──────────────────────────────────────────────────────────
         pg, v = section_page()
         v.addWidget(section_title("Appearance"))
-        self._theme_bar = NAGOChoiceBar(("Dark", "Light", "Midnight Grey", "Paper"))
+        self._theme_bar = NAGOChoiceBar(("Dark", "Light", "Midnight", "Paper"))
         self._theme_bar.setFixedWidth(365)  # same right edge as the accent swatches
         self._theme_dark = self._theme_bar.button(0)
         self._theme_light = self._theme_bar.button(1)

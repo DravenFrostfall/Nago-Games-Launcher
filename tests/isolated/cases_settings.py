@@ -238,7 +238,7 @@ class PersistenceTests(DesktopCase):
         self.assertEqual(self.app.palette().window().color().name(), "#121419")
         self.assertEqual(self.app.palette().highlight().color().name(), "#16a34a")
         self.assertEqual(self.app.palette().link().color().name(), "#4ade80")
-        self.assertEqual(theme._t(theme.DARK_CARD_BG, "#ffffff"), "#262a32")
+        self.assertEqual(theme._t(theme.DARK_CARD_BG, "#ffffff"), "#22262d")
         self.assertEqual(theme.DARK_TOKENS["__T_SURFACE2__"], "#0f1115")
         self.assertEqual(theme.DARK_TOKENS["__T_SIDEBAR_BG__"], "#1c1f25")
         self.assertEqual(theme.DARK_TOKENS["__T_BORDER3__"], "#3c4450")

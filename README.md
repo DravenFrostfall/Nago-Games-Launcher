@@ -31,7 +31,7 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 - **Custom launch options** — pre/post launch commands, environment variable overrides
 - **Categories** — organize your library with custom categories
 - **Drag and drop** — reorder game cards by dragging
-- **Appearance** — preview Dark, Light, Midnight Grey or Paper with your preferred accent in Settings → General
+- **Appearance** — preview Dark, Light, Midnight or Paper with your preferred accent in Settings → General
 - **Modern UI** — custom Qt stylesheet, bundled Inter font, Phosphor icon font, custom-styled comboboxes and dropdowns
 - Built primarily for **KDE Wayland**, but should work on all desktop environments (more testing needed)
 - No direct installer yet

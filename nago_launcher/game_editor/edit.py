@@ -669,15 +669,8 @@ class EditGameLayout:
                 for _b in (self._opti_ini_edit_btn, self._opti_ini_reset_btn):
                     _b.setFixedWidth(self._V2_PAIR_BTN_W)
                     _prh.addWidget(_b, 0, Qt.AlignmentFlag.AlignVCenter)
-                _orow = QWidget()
-                _oh = QHBoxLayout(_orow)
-                _oh.setContentsMargins(0, 0, 0, 0)
-                _oh.setSpacing(12)
-                _omid = Qt.AlignmentFlag.AlignVCenter
                 self._opti_cb.setSwitch("Replaces the game's upscaler")
-                _oh.addWidget(self._opti_cb, 1, _omid)
-                self._opti_dll_combo.setFixedWidth(self._V2_COMBO_W)
-                _oh.addWidget(self._v2_field("Load method", self._opti_dll_combo), 0, _omid)
+                _orow = self._v2_row(self._opti_cb, self._opti_dll_combo)
                 # The divider and warning share a two-line slot. Switching
                 # between them keeps the controls on both sides stationary.
                 warning = self._opti_warn_lbl

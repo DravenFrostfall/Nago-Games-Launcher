@@ -7,7 +7,7 @@ Keep unresolved checks from both tools until verified.
 
 ## Where to resume
 
-The 22 Dec merge to `main` includes the work through Midnight Grey, live icon
+The 22 Dec merge to `main` includes the work through Midnight, live icon
 refresh and the stable Save backups layout. The Paper theme came after it and
 is only on `develop`, as are the fixes from the 22 Dec whole-app review.
 Continue there. Check Git for
@@ -62,7 +62,7 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   11.0-20261204, no game run yet.
 - **Latest verification** — The full suite passed offscreen on Python 3.10,
   3.13 and 3.14.
-  Old and new screenshots of Dark, Light and Midnight Grey matched apart from
+  Old and new screenshots of Dark, Light and Midnight matched apart from
   the wider theme bar. Paper was checked in the library, History, logs,
   Settings, Add/Edit Game, menus, tooltips and message boxes. Real desktop
   checks remain open. The 22 Dec readability change was measured and compared
@@ -74,10 +74,10 @@ See the [test guide](tests/README.md) and
 <details>
 <summary>Appearance, settings, Steam and companion apps</summary>
 
-**Midnight Grey** — Settings → General → Theme stores `midnight` as a
+**Midnight** — Settings → General → Theme stores `midnight` as a
 third built-in choice. Keep the dark/light widget mode separate from the
 palette. Update DARK_TOKENS in place for modules holding references.
-Midnight surfaces have a subtle blue tint. Keep the sidebar and toolbar
+Midnight surfaces have a subtle blue tint. Cards are #22262d (owner). Keep the sidebar and toolbar
 dividers softer than hover fills via the Midnight BORDER3 and SEPARATOR tokens.
 Theme and accent share a preview timer. Cancel restores both. Refresh live
 icons from _apply_stylesheet on palette changes, including preview and revert.

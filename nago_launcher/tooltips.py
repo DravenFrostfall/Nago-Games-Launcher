@@ -838,7 +838,7 @@ OPTI_CHANNEL = ("Which OptiScaler NAGO downloads.\n\n"
 OPTI_TOOL = "Turn it on per game in Edit → Display."
 ASI_TOOL = ("A separate project (ThirteenAG's), not part of OptiScaler.\n\n"
             "Only needed for games set to load OptiScaler through an ASI loader "
-            "(Edit → Display → OptiScaler → Load as). NAGO puts it next to the "
+            "(Edit → Display). NAGO puts it next to the "
             "game's exe under the name you pick, while the game runs.")
 RESHADE_TOOL = ("Turn it on per game in Edit → Game.\n\n"
                 "Downloads the standard and add-on versions with ReShade's default effects. "
