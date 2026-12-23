@@ -1252,7 +1252,7 @@ class ManualPathsDialog(_ResizableDialog):
         cancel.setObjectName("secondary")
         cancel.clicked.connect(self.reject)
         ok = QPushButton(f"  {ok_label}")
-        ok.setIcon(ph_icon("floppy-disk", 18))
+        ok.setIcon(ph_icon("floppy-disk", 18, ON_ACCENT))
         ok.setIconSize(QSize(18, 18))
         ok.setObjectName("primary")
         ok.clicked.connect(self.accept)

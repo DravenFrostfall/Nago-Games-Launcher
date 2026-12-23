@@ -58,6 +58,36 @@ class WindowCase(DesktopCase):
         return event.isAccepted()
 
 
+class ThemeSwitchTests(WindowCase):
+    def test_the_eye_icon_looks_the_same_after_a_theme_switch(self):
+        from nago_launcher import theme
+        self.win.show()
+        eye = self.win._show_hidden_btn
+        for checked in (False, True):
+            eye.setChecked(checked)
+            for name in ("light", "midnight", "paper", "dark"):
+                with self.subTest(theme=name, checked=checked):
+                    cfg = dict(self.win.config, theme=name)
+                    theme._apply_stylesheet(self.app, cfg)
+                    self.win._repaint_icon()
+                    after = eye.icon().pixmap(20, 20).toImage()
+                    self.win._sync_topbar_hidden(self.win._active_grid())
+                    self.assertEqual(after, eye.icon().pixmap(20, 20).toImage())
+
+    def test_icons_on_accent_buttons_follow_the_accent(self):
+        """The normal icon colour is dark on blue in Light and Paper."""
+        import re
+        for path in Path(main_window.__file__).parent.rglob("*.py"):
+            source = path.read_text()
+            for button in re.findall(r'([\w.]+)\.setObjectName\("primary"\)', source):
+                # The last icon set before the name: `ok` is used more than once per file.
+                before = source[:source.index(f'{button}.setObjectName("primary")')]
+                icons = re.findall(rf"(?<![\w.]){re.escape(button)}\.setIcon\((.*)\)", before)
+                if icons and "ph_icon" in icons[-1]:
+                    with self.subTest(file=path.name, button=button):
+                        self.assertIn("ON_ACCENT", icons[-1])
+
+
 class QuitTests(WindowCase):
     def test_running_utility_asks_before_quitting(self):
         self.win.show()

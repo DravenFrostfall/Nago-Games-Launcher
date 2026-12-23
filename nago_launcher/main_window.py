@@ -909,7 +909,7 @@ class MainWindow(QMainWindow):
         return icon
 
     def _repaint_icon(self):
-        # The composite Add and checked eye icons own their colours.
+        # The composite Add icon and the eye's styling own their colours.
         self._refresh_add_icon()
         self._apply_hidden_btn_style(QApplication.instance().property("nagoAccent"))
 
@@ -1741,7 +1741,6 @@ class MainWindow(QMainWindow):
         ac = QColor(accent)
         is_light = _current_theme() == "light"
         if is_light:
-            icon_col   = _light_tint("#52525b")
             bg_hover   = _light_tint("#e4e4e8")
             bg_active  = QColor(
                 ac.red()   + (255 - ac.red())   * 7 // 8,
@@ -1749,14 +1748,13 @@ class MainWindow(QMainWindow):
                 ac.blue()  + (255 - ac.blue())  * 7 // 8,
             ).name()
         else:
-            icon_col   = "#71717a"
             bg_hover   = _tint("#3d3d42")
             bg_active  = QColor(ac.red() // 5, ac.green() // 5, ac.blue() // 5).name()
 
-        # Re-render icon with correct color for current theme
+        # The same icon a click or a page change gives it.
         checked = self._show_hidden_btn.isChecked()
         icon_name = "eye" if checked else "eye-slash"
-        self._show_hidden_btn.setIcon(ph_icon(icon_name, 20, accent if checked else icon_col))
+        self._show_hidden_btn.setIcon(ph_icon(icon_name, 20))
 
         if checked:
             bg_active = QColor(ac.red() // 5, ac.green() // 5, ac.blue() // 5).name()

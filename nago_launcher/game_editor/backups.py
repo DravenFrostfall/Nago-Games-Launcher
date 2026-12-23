@@ -15,7 +15,7 @@ from ..common import _fmt_stamp_short, NAGO_MANUAL_BACKUPS
 from ..logs import _NAGOLog
 from .. import editor_data
 from ..theme import FIELD_HEIGHT, _t
-from ..icons import ph_icon
+from ..icons import ON_ACCENT, ph_icon
 from ..widgets_base import _HairLine, FixedSlotLabel, NAGOCheckBox, NAGOMessageBox
 from ..tools import find_ludusavi
 from ..saves import _find_install_dir
@@ -208,7 +208,7 @@ class GameBackups:
         btn_row.setSpacing(6)
         _BK_BTN_CSS = "padding-left: 8px; padding-right: 8px;"
         self._bk_backup_btn = QPushButton("  Back up")
-        self._bk_backup_btn.setIcon(ph_icon("floppy-disk", 18))
+        self._bk_backup_btn.setIcon(ph_icon("floppy-disk", 18, ON_ACCENT))
         self._bk_backup_btn.setIconSize(QSize(18, 18))
         self._bk_backup_btn.setObjectName("primary")
         self._bk_backup_btn.setStyleSheet(_BK_BTN_CSS)

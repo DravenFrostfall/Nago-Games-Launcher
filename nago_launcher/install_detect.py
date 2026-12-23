@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .icons import ph_icon
+from .icons import ON_ACCENT, ph_icon
 from .prefix_paths import wine_data_root
 from .widgets_base import _ResizableDialog, LeftDoubleClickList, NAGOCheckBox
 
@@ -539,7 +539,7 @@ class _InstalledExePicker(_ResizableDialog):
         cancel.setObjectName("secondary")
         cancel.clicked.connect(self.reject)
         ok = QPushButton("  Use this exe")
-        ok.setIcon(ph_icon("check", 18))
+        ok.setIcon(ph_icon("check", 18, ON_ACCENT))
         ok.setIconSize(QSize(18, 18))
         ok.setObjectName("primary")
         ok.clicked.connect(self._accept)
