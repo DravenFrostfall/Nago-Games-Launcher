@@ -94,8 +94,12 @@ Wayland. Its Remember position rule is a desktop setting, outside NAGO.
 KWin places a window over NAGO only if it has a parent. One without can open
 on another monitor, so _NAGODialog falls back to the open dialog or main window
 (_nago_window). Checked on KWin 5.27 and 6.6 with two virtual screens: message
-boxes, Settings and Add/Edit. Right-click menus weren't. After hiding to the
+boxes, Settings, Add/Edit, right-click menus and tooltips. After hiding to the
 tray, KWin picks the monitor NAGO returns on.
+A KWin position rule for the class nago-launcher also moves every NAGO dialog to
+that spot, even onto another monitor. Reproduced on 6.6 with Apply Initially. The
+rule needs window title "NAGO", exact match, so keep the main window's title.
+The owner still sees the bug on 23 Dec: awaiting whether such a rule is set.
 
 **Paper** — `paper` is a warm palette on top of the light theme, so
 _current_theme() still says "light" (theme.LIGHT_THEMES). _paper_tint maps every
