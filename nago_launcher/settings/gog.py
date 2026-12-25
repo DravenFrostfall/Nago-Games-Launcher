@@ -4,7 +4,6 @@ from PyQt6.QtCore import QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from ..licenses import ensure_tool_licenses
 from ..gog import gog_extract_code, gog_is_logged_in, GOG_LOGIN_URL, gog_logout, GOG_REDIRECT_RE
 from ..widgets_base import NAGOMessageBox
 from ..tools import (
@@ -72,7 +71,6 @@ class GogTools:
 
     def _on_comet_installed(self, tag: str):
         self._tool_installed("comet")
-        ensure_tool_licenses()          # its license into licenses/
         try:
             self._comet_install_btn.setEnabled(True)
             _invalidate_comet_version_cache()

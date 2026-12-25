@@ -162,6 +162,58 @@ class QuitTests(WindowCase):
                 self.assertEqual(self.app.exec(), 0)
                 stuck.stop()
 
+    def test_a_system_signal_saves_and_quits_without_asking(self):
+        from nago_launcher import app
+        from PyQt6.QtCore import QTimer
+        page = self.win.library_page
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        self.addCleanup(signal.set_wakeup_fd, -1)
+        kept = app._quit_on_signals(self.win)
+        self.replace(self.win, "_force_quit", False)
+        self.win.config["tray_on_close"] = True
+        self.win.show()
+        self.running(page, 1)
+        page.lifecycle._session_starts[1] = time.monotonic() - 125
+        QTimer.singleShot(50, lambda: os.kill(os.getpid(), signal.SIGTERM))
+        stuck = QTimer(self.win, singleShot=True)
+        stuck.timeout.connect(lambda: self.app.exit(9))
+        stuck.start(5000)
+        self.assertEqual(self.app.exec(), 0)
+        stuck.stop()
+        self.box.assert_not_called()
+        self.assertEqual(self.connect().execute(
+            "SELECT playtime_minutes FROM games WHERE id=1").fetchone()[0], 2)
+        self.assertIn("window", json.loads(config.CFG_PATH.read_text()))
+        for end in kept[:2]:
+            end.close()
+
+    def test_a_second_signal_does_not_cut_a_save_job_short(self):
+        self.win.show()
+        gate = self.save_job()
+        closed = self.replace(self.win, "close", side_effect=self.win.close)
+        self.win.quit_from_signal()
+        self.win.quit_from_signal()
+        closed.assert_called_once()
+        gate.set()
+        QTest.qWait(300)
+
+    def test_page_is_written_once_at_quit_and_nothing_when_unchanged(self):
+        written = self.replace(config, "_write_locked", side_effect=config._write_locked)
+        replaced = self.replace(config.os, "replace", side_effect=os.replace)
+        self.win._show_history()
+        self.win._show_tools()
+        written.assert_not_called()
+        self.assertTrue(self.close())
+        self.assertEqual(json.loads(config.CFG_PATH.read_text())["last_view"], "tools")
+        before = replaced.call_count
+        self.win._force_quit = False
+        self.assertTrue(self.close())
+        self.assertEqual(replaced.call_count, before)
+        config.CFG_PATH.unlink()
+        self.assertTrue(self.close())
+        self.assertTrue(config.CFG_PATH.exists())
+
     def test_opening_nago_again_calls_off_the_quit(self):
         self.win.show()
         gate = self.save_job()

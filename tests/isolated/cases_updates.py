@@ -134,8 +134,7 @@ class UpdateTests(DesktopCase):
         install.assert_not_called()
         page._wt_install_btn.click()
         install.assert_called_once()
-        with patch.object(runners, "ensure_tool_licenses"):
-            page._on_winetricks_installed("20260125-next")
+        page._on_winetricks_installed("20260125-next")
         self.assertEqual(page._wt_install_btn.text(), "Check")
         self.assertNotIn("latest", updates._read_checks()["wt"])
         page._lud_install_btn.click()

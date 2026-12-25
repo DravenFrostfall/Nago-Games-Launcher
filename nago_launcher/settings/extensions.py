@@ -6,7 +6,6 @@ from pathlib import Path
 from PyQt6.QtWidgets import QFileDialog
 
 from ..config import browse_dir, get_setting, remember_browse_dir
-from ..licenses import ensure_tool_licenses
 from ..widgets_base import NAGOMessageBox
 from ..optiscaler import (
     get_optiscaler_version, OptiScalerInstallWorker, get_asi_loader_version,
@@ -161,7 +160,6 @@ class ExtensionTools:
 
     def _on_opti_installed(self, tag: str):
         self._tool_installed(self._opti_install_key)
-        ensure_tool_licenses()          # its license into licenses/
         self._opti_channel_bar.setEnabled(True)
         self._opti_worker = None        # done: the pill shows the result again
         try:
@@ -216,7 +214,6 @@ class ExtensionTools:
 
     def _xt_installed(self, kind: str):
         self._tool_installed(kind)
-        ensure_tool_licenses()          # its license into licenses/
         try:
             self._xt(kind)["btn"].setEnabled(True)
             self._xt_refresh(kind)

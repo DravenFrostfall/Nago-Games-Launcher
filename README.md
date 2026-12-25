@@ -361,6 +361,5 @@ Bundled with NAGO:
 NAGO is free software, released under the [GNU General Public License v3.0](LICENSE).
 Copyright © 2026 DravenFrostfall.
 
-Third-party licenses are in the [`licenses/`](licenses) folder next to `nago.py`. It
-ships with the Inter and Phosphor licenses; when NAGO installs or updates one of the
-tools above, it saves that tool's license there too.
+The licenses of the bundled fonts and of every tool above that NAGO can download are
+in the [`licenses/`](licenses) folder next to `nago.py`.

@@ -18,7 +18,6 @@ from PyQt6.QtWidgets import (
 
 from . import art_store, controllers, playtime
 from .config import get_setting, load_config, merge_save_config
-from .licenses import ensure_tool_licenses
 from .wine_reg import restore_stale_dpi
 from .common import (
     _fmt_stamp_short, APP_NAME, build_display, CFG_PATH, NAGO_HOME,
@@ -125,13 +124,14 @@ class MainWindow(QMainWindow):
         # Drag / resize state
         self._resize_margin = 6
         self._force_quit = False   # set by _tray_quit to bypass tray-intercept in closeEvent
+        self._signal_quit = False  # logout, shutdown or Ctrl+C (quit_from_signal)
+        self._save_wait = None     # timer while quitting waits for a save job
         self._confirmed_quit = False  # set when user clicks "Quit Anyway" in running-games dialog
         self.setMouseTracking(True)
         self._build()
         self._restore_last_view()
         self._install_edge_filter()
         self._setup_tray()
-        ensure_tool_licenses()      # any installed tool's missing license
         restore_stale_dpi()         # DPI a crash left scaled (no-op without the file)
 
     def _setup_tray(self):
@@ -222,11 +222,22 @@ class MainWindow(QMainWindow):
         self._tray.hide()
         self._close_and_quit()
 
+    def quit_from_signal(self):
+        """Logout, shutdown or Ctrl+C. Nobody may be there to answer, so
+        nothing is asked. A save backup or restore still gets to finish."""
+        if self._save_wait is None:
+            _NAGOLog.session("[quit] asked by the system")
+            self._force_quit = self._confirmed_quit = self._signal_quit = True
+            self._close_and_quit()
+
     def _close_and_quit(self):
         """Closing a window that is already hidden doesn't end the app: Qt only
         counts visible ones. NAGO stayed running with no window and no tray."""
         if self.close():
-            QApplication.quit()
+            if self._signal_quit:
+                QApplication.exit(0)    # quit() would let an open dialog ask first
+            else:
+                QApplication.quit()
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger,
@@ -411,11 +422,14 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
 
-        # Persist window geometry
+        # Persist window geometry and the open page. Only here, not on every
+        # page click: each save is a synced write to disk.
         was_max = self.isMaximized()
         # When maximized, save the *normal* geometry so restore works on next launch
         geo = self.normalGeometry() if was_max else self.geometry()
-        # Merge-save ONLY the window key — self.config is a snapshot that may
+        view = {self.tools_page: "tools", self.history_page: "history"}.get(
+            self.stack.currentWidget(), "library" if self._active_cat_id is None else "category")
+        # Merge-save ONLY these keys — self.config is a snapshot that may
         # be older than what workers/dialogs wrote during this session. Saving
         # it wholesale reverts their keys (umu_version, last_browse_dir, ...).
         # See merge_save_config(). Refresh self.config so it stays consistent.
@@ -425,7 +439,7 @@ class MainWindow(QMainWindow):
             "width":         geo.width(),
             "height":        geo.height(),
             "maximized":     was_max,
-        }})
+        }, "last_view": view, "last_category_id": self._active_cat_id})
         super().closeEvent(event)
 
     def _quit_after_saves(self):
@@ -434,7 +448,7 @@ class MainWindow(QMainWindow):
         self.hide()
         # A message box closing over the hidden window must not end NAGO early.
         QApplication.setQuitOnLastWindowClosed(False)
-        timer = QTimer(self)
+        timer = self._save_wait = QTimer(self)
         timer.setInterval(100)
 
         def check():
@@ -443,9 +457,10 @@ class MainWindow(QMainWindow):
                 return
             timer.stop()
             timer.deleteLater()
+            self._save_wait = None
             QApplication.setQuitOnLastWindowClosed(True)
             if opened:
-                self._force_quit = self._confirmed_quit = False
+                self._force_quit = self._confirmed_quit = self._signal_quit = False
             else:
                 self._force_quit = True     # past the tray, this is the quit asked for
                 self._close_and_quit()
@@ -1327,8 +1342,6 @@ class MainWindow(QMainWindow):
         # the Library's own state — otherwise a filter typed on the Tools page
         # would linger in the box while the Library filters by its own text.
         self._enter_grid(self.library_page, cat_id)
-        # Save the last category immediately so it survives an unexpected exit.
-        merge_save_config({"last_view": "category", "last_category_id": cat_id}, live=self.config)
 
     def _cat_context_menu(self, pos, cat_id: int, btn: QPushButton):
         menu = QMenu(self)
@@ -1436,7 +1449,6 @@ class MainWindow(QMainWindow):
         self._set_actions_apply(True)
         self._set_add_label("Add game")
         self._enter_grid(self.library_page, None)
-        merge_save_config({"last_view": "library", "last_category_id": None}, live=self.config)
 
     def _show_tools(self):
         """Tools grid — top-level peer of Library, fed by is_tool=1. Flat grid:
@@ -1454,7 +1466,6 @@ class MainWindow(QMainWindow):
         self._set_actions_apply(True)
         self._set_add_label(f"Add {UTIL_NOUN.lower()}")
         self._enter_grid(self.tools_page, None)
-        merge_save_config({"last_view": "tools", "last_category_id": None}, live=self.config)
 
     def _show_history(self):
         """History list — not a card grid: the search box and the hidden
@@ -1474,7 +1485,6 @@ class MainWindow(QMainWindow):
         self._set_actions_apply(True, add=False)
         self._sync_topbar_hidden(self.history_page)
         self.history_page.refresh()
-        merge_save_config({"last_view": "history", "last_category_id": None}, live=self.config)
 
     def _history_changed(self):
         self.history_page.changed()

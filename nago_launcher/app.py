@@ -1,6 +1,7 @@
 """Startup: single-instance lock, main() and the Qt application run loop."""
 
 import os
+import signal
 import socket
 import struct
 import sys
@@ -201,6 +202,34 @@ def _report_failed_start(exc: Exception) -> None:
             print(f"Could not show the startup error: {err}", file=sys.stderr)
 
 
+def _quit_on_signals(win: MainWindow) -> tuple:
+    """Logging out, shutting down and Ctrl+C in a terminal end programs with a
+    signal. Quit properly on it, so playtime and the window are saved.
+
+    Python runs its signal handlers between lines of Python, and an idle Qt
+    loop runs none. So the signal also lands in a socket that Qt watches."""
+    from PyQt6.QtCore import QSocketNotifier
+    inbox, outbox = socket.socketpair()
+    for end in (inbox, outbox):
+        end.setblocking(False)
+    signal.set_wakeup_fd(outbox.fileno(), warn_on_full_buffer=False)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:      # nohup: stay running
+            signal.signal(sig, lambda *_: None)
+    notifier = QSocketNotifier(inbox.fileno(), QSocketNotifier.Type.Read, win)
+
+    def arrived(*_):
+        try:
+            # Other signals are written here too; only these mean quit.
+            asked = set(inbox.recv(64)) & {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
+        except OSError:
+            return
+        if asked:
+            win.quit_from_signal()
+    notifier.activated.connect(arrived)
+    return inbox, outbox, notifier
+
+
 def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     global _window_opened
     _m0 = _since_launch_ms()           # Python start-up + imports + module code
@@ -289,6 +318,7 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     _emitter.listen()
     win.show()
     _window_opened = True
+    win._quit_signals = _quit_on_signals(win)      # kept as long as the window
     if damaged:
         QTimer.singleShot(300, lambda: win.report_damaged_settings(damaged))
     QTimer.singleShot(400, win.offer_interrupted_restores)

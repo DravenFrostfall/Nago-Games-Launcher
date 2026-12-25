@@ -55,6 +55,8 @@ dropdowns, dialogs and the main window's rounded corners.
 - [ ] Artwork with the real SteamGridDB: search "Fate/stay night", pick art in Edit
   and press Save at once, then pick two covers quickly by right-click. The last
   one should stay. Try a transparent PNG as a hero and a large render as a cover.
+- [ ] Log out of KDE with NAGO in the tray and a game running, then check that
+  its playtime was saved.
 
 ## Launch and display measurements
 

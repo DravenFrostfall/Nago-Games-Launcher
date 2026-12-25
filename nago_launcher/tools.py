@@ -259,7 +259,9 @@ class UmuLatestVersionWorker(_NAGOThread):
 
 class UmuVersionSubprocessWorker(_NAGOThread):
     """Runs `umu-run --version` in a background thread for system installs.
-    Emits got_version(str) with the version string, or 'installed' on failure."""
+    Emits got_version(str) with the version string, or 'installed' on failure.
+    The answer is remembered until the program file changes, not asked again
+    on every start."""
     got_version = pyqtSignal(str)
 
     def run(self):
@@ -268,6 +270,12 @@ class UmuVersionSubprocessWorker(_NAGOThread):
             self.got_version.emit("")
             return
         try:
+            real = os.path.realpath(binary)
+            key = f"{real}|{os.stat(real).st_mtime_ns}"
+            memo = read_config("umu_sys_version")
+            if isinstance(memo, dict) and memo.get("key") == key and memo.get("ver"):
+                self.got_version.emit(memo["ver"])
+                return
             out = subprocess.run([binary, "--version"],
                                  capture_output=True, text=True, timeout=5)
             text = (out.stdout + out.stderr).strip()
@@ -275,6 +283,8 @@ class UmuVersionSubprocessWorker(_NAGOThread):
                 line = line.strip()
                 if not line or line.lower().startswith(("usage", "error")):
                     continue
+                if out.returncode == 0:
+                    merge_save_config({"umu_sys_version": {"key": key, "ver": line}})
                 self.got_version.emit(line)
                 return
         except Exception as e:

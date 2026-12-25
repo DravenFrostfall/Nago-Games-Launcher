@@ -1,7 +1,6 @@
 """Managed umu, Winetricks and Ludusavi status, checks and installation."""
 
 from ..config import load_config
-from ..licenses import ensure_tool_licenses
 from ..logs import _NAGOLog
 from ..widgets_base import NAGOMessageBox
 from ..prefix import (
@@ -62,7 +61,6 @@ class RunnerTools:
 
     def _on_umu_installed(self, version: str):
         self._tool_installed("umu")
-        ensure_tool_licenses()          # its license into licenses/
         # The worker wrote umu_version to disk — invalidate the module-level
         # cache so _refresh_umu_status() picks up the freshly installed version.
         _invalidate_umu_version_cache()
@@ -97,7 +95,6 @@ class RunnerTools:
 
     def _on_winetricks_installed(self, version: str):
         self._tool_installed("wt")
-        ensure_tool_licenses()          # its license into licenses/
         _invalidate_winetricks_version_cache()
         self._refresh_winetricks_status()
         self._wt_install_btn.clearFocus()
@@ -127,7 +124,6 @@ class RunnerTools:
 
     def _on_ludusavi_installed(self, version: str):
         self._tool_installed("lud")
-        ensure_tool_licenses()          # its license into licenses/
         _invalidate_ludusavi_version_cache()
         self.config = load_config()
         self._refresh_ludusavi_status()

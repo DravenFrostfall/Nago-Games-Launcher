@@ -127,6 +127,8 @@ def clean_sgdb_key(value: str) -> str:
 
 def _write_locked(profile: dict):
     global _config_cache
+    if profile == _config_cache and CFG_PATH.exists():
+        return                      # nothing changed: leave the disk alone
     # Prepare the cache and serialized data before replacing the old file.
     # A failed save must leave both the file and the previous cache usable.
     cached = deepcopy(profile)
