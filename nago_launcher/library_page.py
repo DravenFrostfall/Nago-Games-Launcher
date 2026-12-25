@@ -13,13 +13,13 @@ from PyQt6.QtWidgets import (
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from . import library_model, theme
+from . import art_store, library_model, theme
 from .library_thumbnails import LibraryThumbnails
 from .config import browse_dir, clean_sgdb_key, get_setting, remember_browse_dir
-from .common import _pil_image, _util, _utils, ART_PATH
+from .common import _util, _utils
 from .logs import _NAGOLog
 from .db import (
-    db_category_positions, db_get_game, db_update_game, _save_icon_bytes, db_con,
+    db_category_positions, db_get_game, db_update_game, db_con,
     db_get_categories, db_get_game_categories, db_set_game_categories,
 )
 from .theme import _set_card_style_flags
@@ -27,7 +27,7 @@ from .icons import ph_icon
 from .widgets_base import _NAGODialog, NAGOCheckBox, NAGOMessageBox, NAGOSmoothScroller
 from .prefix import (
     PrefixLookupError, _trash_or_delete_path,
-    prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix, slugify,
+    prefix_in_use_reason, prepare_prefix_for_run, resolve_prefix,
 )
 from .optiscaler import optiscaler_forget_game, reconcile_steam
 from .reshade import reshade_forget_game
@@ -49,10 +49,9 @@ from .removal import (
     _safe_prefix_folder,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
-from .art_workers import SGDBWorker
 from .cards import GameCard
 from .game_dialog import GameDialog
-from .art_dialogs import _art_src_of, _set_art_src, ArtPickerDialog
+from .art_dialogs import ArtPickerDialog
 from .lifecycle import LaunchController
 from .launch_env import prefix_tool_env
 
@@ -113,6 +112,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
         self.lifecycle.game_launched.connect(self.game_launched)
         self.lifecycle.game_exited.connect(self.game_exited)
         self.lifecycle.running_changed.connect(self.running_changed)
+        art_store.events.game.connect(self._art_changed)
         self._build()
         # MainWindow loads cards after the first frame. A zero-delay timer can run before
         # the compositor shows it. Fall back if the frame signal never arrives.
@@ -553,8 +553,8 @@ class LibraryPage(QWidget, LibraryThumbnails):
         if not fresh:
             NAGOMessageBox.warning(self, "Edit Game", "Could not read the library entry. Please retry.")
             return
-        for key in ("steam_opti_id", "steam_opts", "companion_name", "companion_path", "dx_seen", "dx_key", "dx_last", "cover_path", "hero_path",
-                    "banner_zoom", "banner_pos", "banner_pos_x", "prefix_owned", "prefix_path"):
+        for key in ("steam_opti_id", "steam_opts", "companion_name", "companion_path", "dx_seen", "dx_key", "dx_last", "prefix_owned", "prefix_path",
+                    *art_store.ART_COLUMNS):
             game[key] = fresh[key]
         for k in ("backup_key", "ludusavi_title", "ludusavi_confirmed", "use_ludusavi",
                   "custom_save_paths", "auto_backup", "last_backup", "backup_summary",
@@ -578,8 +578,6 @@ class LibraryPage(QWidget, LibraryThumbnails):
                     if "playtime_minutes" in d:
                         con.execute("UPDATE games SET playtime_minutes=? WHERE id=?",
                                     (int(d["playtime_minutes"]), game["id"]))
-                    cover_row = con.execute("SELECT cover_path FROM games WHERE id=?",
-                                            (game["id"],)).fetchone()
             except (sqlite3.Error, OSError, ValueError) as exc:
                 _NAGOLog.session(f"[error] edit game {game['id']} failed: {exc}")
                 NAGOMessageBox.warning(self, "Edit Game", "Could not save game settings. Please retry.")
@@ -592,17 +590,10 @@ class LibraryPage(QWidget, LibraryThumbnails):
                 card.update_game_data(d)
                 if "playtime_minutes" in d:
                     card.update_playtime(int(d["playtime_minutes"]))
-            # Refresh cover if it changed — re-read from DB to get the committed path
-            new_cover = cover_row[0] if cover_row else ""
-            if new_cover and Path(new_cover).exists():
-                self._refresh_single_cover(game["id"], new_cover)
-            elif card and not new_cover:
-                self._refresh_single_cover(game["id"], "")
             # Keep master game list in sync for DnD / sort order
             for g in self._all_games:
                 if g["id"] == game["id"]:
                     g.update(d)
-                    g["cover_path"] = new_cover
                     break
             # Library<->Tools conversion: full rebuild so the card appears in or
             # disappears from the Library grid to match its new is_tool state.
@@ -654,6 +645,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
         this page tracked for it, card included. On-disk leftovers are the
         caller's business."""
         gid = game["id"]
+        art_store.cancel_jobs(gid)
         _wipe_entry_data(game)
         steam = game.get("game_type") == "steam"
         files_id = (game.get("steam_opti_id") or gid) if steam else gid
@@ -1277,191 +1269,23 @@ class LibraryPage(QWidget, LibraryThumbnails):
                                "icon": _cur("icon_path")}, self.parent(),
                               current_src={k: row.get(f"{k}_src") or ""
                                            for k in ("cover", "hero", "icon")},
-                              icons=not (row.get("is_tool") or game.get("is_tool")))
+                              icons=not (row.get("is_tool") or game.get("is_tool")),
+                              removed=("hero",) if row.get("hero_path") == "-" else ())
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        ch = dlg.choice()
-        sel = ch.get("cover")
-        if sel:
-            if sel[0] == "url":
-                self._download_cover(sel[1], game)
-                _w = getattr(self, "_dw", None)
-                if _w is not None:
-                    _w.cover_downloaded.connect(
-                        lambda _g, _p, u=sel[1], gid=game["id"]: _set_art_src(gid, "cover", u))
-            elif sel[0] == "local":
-                self._use_local_cover(sel[1], game)
-                _set_art_src(game["id"], "cover", "")
-            else:
-                self._clear_cover_art(game)
-                _set_art_src(game["id"], "cover", "")
-        for kind in ("hero", "icon"):
-            if ch.get(kind):
-                self._save_art_direct(row, kind, ch[kind], key)
+        for kind, choice in dlg.choice().items():
+            art_store.apply_choice(game["id"], kind, choice)
 
-    def _save_art_direct(self, game: dict, kind: str, sel, key: str):
-        """Hero or icon from the right-click art window, written to the game
-        now. Files: heroes/<slug>_<id>.jpg, icons/<slug>_<id>.png."""
-        gid, name = game["id"], game.get("name") or "game"
-        col = "hero_path" if kind == "hero" else "icon_path"
-
-        def _store(path: str):
-            try:
-                con = db_con()
-                old = con.execute(f"SELECT {col} FROM games WHERE id=?", (gid,)).fetchone()
-                old = (old[0] if old else "") or ""
-                con.execute(f"UPDATE games SET {col}=? WHERE id=?", (path, gid))
-                con.commit()
-                con.close()
-                if old and old != path:
-                    _op = Path(old)
-                    if _op.exists() and ART_PATH in _op.parents:
-                        _op.unlink()
-            except Exception as e:
-                _NAGOLog.session(f"[warn] saving {kind} for game {gid}: {e}")
-                return
-            for g in self._all_games:
-                if g["id"] == gid:
-                    g[col] = path
-            _set_art_src(gid, kind, _art_src_of(sel) or "")
-            self.status_message.emit(f"{'Hero' if kind == 'hero' else 'Icon'} saved")
-
-        if sel[0] == "clear":
-            _store("")
+    def _art_changed(self, gid: int, kind: str):
+        """art_store saved or removed one of this page's pictures."""
+        game = next((g for g in self._all_games if g["id"] == gid), None)
+        row = self._entry_row(gid) if game else None
+        if not row:
             return
-        if sel[0] == "local":
-            try:
-                if kind == "icon":
-                    _store(_save_icon_bytes(Path(sel[1]).read_bytes(), gid, name))
-                else:
-                    (ART_PATH / "heroes").mkdir(parents=True, exist_ok=True)
-                    dest = ART_PATH / "heroes" / f"{slugify(name)}_{gid}.jpg"
-                    _Img = _pil_image()
-                    img = _Img.open(sel[1]).convert("RGB")
-                    if img.width > 1600:
-                        img = img.resize((1600, max(1, round(img.height * 1600 / img.width))),
-                                         getattr(getattr(_Img, "Resampling", _Img), "LANCZOS"))
-                    img.save(str(dest), "JPEG", quality=88, optimize=True)
-                    _store(str(dest))
-            except Exception as e:
-                self.status_message.emit(f"{kind.title()} error: {e}")
-            return
-        if not hasattr(self, "_art_workers"):
-            self._art_workers = set()
-        w = SGDBWorker(key)
-        self._art_workers.add(w)
-        w.finished.connect(lambda w=w: self._art_workers.discard(w))
-        w.finished.connect(w.deleteLater)
-        w.error.connect(lambda e: self.status_message.emit(f"{kind.title()} error: {e}"))
-        if kind == "hero":
-            w.hero_downloaded.connect(lambda _g, p: _store(p))
-            w.download_hero(sel[1], gid, name)
-        else:
-            w.icon_downloaded.connect(lambda _g, p: _store(p))
-            w.download_icon(sel[1], gid, name)
-
-    def _download_cover(self, url: str, game: dict):
-        self.status_message.emit("Downloading cover…")
-        if hasattr(self, "_dw") and self._dw is not None:
-            # Old code did quit()+deleteLater() here — broken for this worker:
-            # SGDBWorker.run() blocks inside requests.get (up to a 30s cover
-            # download), so quit() (which only stops a Qt event loop) does
-            # nothing, and deleteLater() then destroys a still-running thread,
-            # which Qt turns into a fatal abort. stop_safely() disconnects,
-            # waits briefly, and parks it to finish detached if it's still
-            # mid-download — the same crash-proof teardown every worker now
-            # has from the _NAGOThread base.
-            self._dw.stop_safely()
-            self._dw = None
-        self._dw = SGDBWorker(get_setting("sgdb_key", self.config))
-        self._dw.cover_downloaded.connect(self._on_cover_downloaded)
-        self._dw.error.connect(lambda e: (
-            self.status_message.emit(f"Cover error: {e}"),
-            _NAGOLog.session(f"[warn] Auto cover fetch failed: {e}"),
-        ))
-        self._dw.finished.connect(self._dw.deleteLater)
-        self._dw.download_cover(url, game["id"], game.get("name", ""))
-
-    def _on_cover_downloaded(self, gid: int, path: str):
-        con = db_con()
-        # Delete old cover file if different from the new one
-        row = con.execute("SELECT cover_path FROM games WHERE id=?", (gid,)).fetchone()
-        if row and row[0] and row[0] != path:
-            try:
-                p = Path(row[0])
-                if p.exists() and ART_PATH in p.parents:
-                    p.unlink()
-            except Exception as e:
-                _NAGOLog.session(f"[warn] _on_cover_downloaded: failed to delete old cover for game {gid}: {e}")
-        # Persist the new path — this write went missing at some point (the
-        # bare commit below was the tell). Without it the cover only lived in
-        # _all_games: Edit Game (which re-reads the DB) showed no cover, and
-        # Save Changes then wiped it off the card via _set_placeholder.
-        con.execute("UPDATE games SET cover_path=? WHERE id=?", (path, gid))
-        con.commit()
-        con.close()
-        for g in self._all_games:
-            if g["id"] == gid:
-                g["cover_path"] = path
-                break
-        self.status_message.emit("Cover saved!")
-        self._refresh_single_cover(gid, path)
-
-    def _use_local_cover(self, src_path: str, game: dict):
-        """Copy a local image into the NAGO artwork folder and update the DB."""
-        try:
-            ART_PATH.mkdir(parents=True, exist_ok=True)
-            slug = slugify(game.get("name", "game"))
-            filename = f"{slug}_{game['id']}.png"
-            out_path = ART_PATH / filename
-            img = _pil_image().open(src_path).convert("RGBA")
-            img.save(str(out_path), "PNG")
-            con = db_con()
-            # Delete old cover if different
-            old = game.get("cover_path", "")
-            if old and old != str(out_path):
-                try:
-                    p = Path(old)
-                    if p.exists() and ART_PATH in p.parents:
-                        p.unlink()
-                except Exception as e:
-                    _NAGOLog.session(f"[warn] _use_local_cover: failed to delete old cover for game {game.get('id')}: {e}")
-            # Persist — same lost write as _on_cover_downloaded (see there).
-            con.execute("UPDATE games SET cover_path=? WHERE id=?",
-                        (str(out_path), game["id"]))
-            con.commit()
-            con.close()
-            for g in self._all_games:
-                if g["id"] == game["id"]:
-                    g["cover_path"] = str(out_path)
-                    break
-            self.status_message.emit("Cover saved!")
-            self._refresh_single_cover(game["id"], str(out_path))
-        except Exception as e:
-            self.status_message.emit(f"Cover error: {e}")
-
-
-    def _clear_cover_art(self, game: dict):
-        """Remove cover art — clear DB and delete file if it's in NAGO's artwork folder."""
-        old_path = game.get("cover_path", "")
-        con = db_con()
-        con.execute("UPDATE games SET cover_path='' WHERE id=?", (game["id"],))
-        con.commit()
-        con.close()
-        if old_path:
-            try:
-                p = Path(old_path)
-                if p.exists() and ART_PATH in p.parents:
-                    p.unlink()
-            except Exception as e:
-                _NAGOLog.session(f"[warn] _clear_cover_art: failed to delete cover for game {game.get('id')}: {e}")
-        gid = game["id"]
-        for g in self._all_games:
-            if g["id"] == gid:
-                g["cover_path"] = ""
-                break
-        if gid in self._cards:
-            self._refresh_single_cover(gid, "")
+        for g in (game, self._cards[gid].game if gid in self._cards else game):
+            g.update({key: row[key] for key in art_store.ART_COLUMNS})
+        if kind == "cover":
+            self._refresh_single_cover(gid, row["cover_path"] or "")
 
 
 # ── Category Assign Dialog (shown when editing/adding a game) ─────────────────

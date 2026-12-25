@@ -266,7 +266,6 @@ def collect(dialog, entry: ValidatedEntry) -> dict:
         "post_exit_cmd":       dialog.post_exit_input.text().strip(),
         "auto_backup":         1 if (hasattr(dialog, "_bk_auto_cb") and dialog._bk_auto_cb.isChecked()) else 0,
         "use_ludusavi":        (1 if dialog._bk_use_ludusavi_cb.isChecked() else 0) if hasattr(dialog, "_bk_use_ludusavi_cb") else 1,
-        "pending_cover_path":  dialog._pending_cover_path,
         "upscale_model":       dialog._upscale_model,
         "upscale_crop":        dialog._upscale_crop,
         "fps_limit":           (dialog._fps_limit_combo.currentData()

@@ -419,16 +419,11 @@ class EditGameLayout:
         self._banner.icon_btn.clicked.connect(self._open_icon_picker)
         self._banner.hero_btn.hide()
         self._banner.icon_btn.hide()
-        self._pending_icon_path = ""
-        self._iw = None
         self._banner.setFraming(self.game.get("banner_zoom") or 1.0,
                                 50.0 if self.game.get("banner_pos") is None
                                 else self.game.get("banner_pos"),
                                 pos_x=50.0 if self.game.get("banner_pos_x") is None
                                 else self.game.get("banner_pos_x"))
-        self._pending_hero_path = ""
-        self._hw = None
-        self._auto_hw = None
         self._v2_refresh_banner()
 
     def _build_game_page(self, _add, cur, is_steam, is_tool):

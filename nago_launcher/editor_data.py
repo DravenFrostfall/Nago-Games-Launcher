@@ -106,6 +106,9 @@ class ArtworkChange:
     icon_path: str | None = None
     cover_path: str | None = None
     hero_path: str | None = None
+    icon_src: str | None = None
+    cover_src: str | None = None
+    hero_src: str | None = None
     banner_zoom: float | None = None
     banner_pos: float | None = None
     banner_pos_x: float | None = None

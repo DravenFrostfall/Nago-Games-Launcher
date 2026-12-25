@@ -15,12 +15,12 @@ from PyQt6.QtWidgets import (
     QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from . import controllers, playtime
+from . import art_store, controllers, playtime
 from .config import get_setting, load_config, merge_save_config
 from .licenses import ensure_tool_licenses
 from .wine_reg import restore_stale_dpi
 from .common import (
-    _fmt_stamp_short, APP_NAME, ART_PATH, build_display, CFG_PATH, NAGO_HOME,
+    _fmt_stamp_short, APP_NAME, build_display, CFG_PATH, NAGO_HOME,
     UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
 )
 from .threads import _NAGOThread
@@ -47,7 +47,7 @@ from .icons import (
 from .widgets_base import _HairLine, _NAGODialog, NAGOCheckBox, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet
 from .prefix import (
-    _since_launch_ms, _trash_or_delete_path, slugify,
+    _since_launch_ms, _trash_or_delete_path,
 )
 from .prefix_recovery import claim_recovered, history_prefix, recovery_options
 from .keepawake import _ControllerKeepAwake
@@ -379,7 +379,7 @@ class MainWindow(QMainWindow):
         # which is a primary cause of SIP use-after-free crashes on shutdown.
         all_worker_attrs = (
             "_umu_worker",
-            "_worker", "_cworker", "_dw", "_tw", "_steam_pt_worker",
+            "_worker", "_cworker", "_tw", "_steam_pt_worker",
             "_umu_ver_worker", "_wt_worker", "_lud_worker",
             "_upscaler_worker", "_winetricks_worker", "_run_in_prefix_worker",
             "_comet_worker", "_gog_worker",
@@ -830,6 +830,7 @@ class MainWindow(QMainWindow):
         # frame, for a page that only shows when Settings is opened.
         self.logs_page     = LogsPage()
         self.library_page.status_message.connect(self._set_status)
+        art_store.events.message.connect(self._set_status)
         self.library_page.status_warning.connect(lambda m: self._set_status(m, warn=True))
         self.library_page.launch_notes_changed.connect(self._refresh_game_log_head)
         self.library_page.game_launched.connect(self._on_game_launched)
@@ -2037,6 +2038,7 @@ class MainWindow(QMainWindow):
                     new_id, _installed_pfx, warning = insert_entry(con, d, _prefix_override_path)
                 except (sqlite3.Error, OSError) as exc:
                     _NAGOLog.session(f"[error] add failed: {exc}")
+                    d["art"].discard()
                     folder = d.get("tmp_prefix_path") or ""
                     NAGOMessageBox.critical(self, "Could Not Finish Adding",
                                             f"Your installation files were kept.\n{folder}\n\n{exc}")
@@ -2063,72 +2065,9 @@ class MainWindow(QMainWindow):
                     f'  install_dir={d.get("install_dir", "") or "(none)"}'
                 )
 
-                # If a cover was picked before saving, rename it from _0 to _<real_id>
-                pending = d.get("pending_cover_path", "")
-                if pending and Path(pending).exists():
-                    name   = d["name"]
-                    slug   = slugify(name)
-                    ext    = Path(pending).suffix or ".png"
-                    final  = ART_PATH / f"{slug}_{new_id}{ext}"
-                    Path(pending).rename(final)
-                    con.execute("UPDATE games SET cover_path=? WHERE id=?",
-                                (str(final), new_id))
-                    con.commit()
-
-                # Hero art + banner framing picked in the Add dialog.
-                _ph = d.get("pending_hero_path", "")
-                if _ph and _ph != "__cleared__" and Path(_ph).exists():
-                    _hfinal = ART_PATH / "heroes" / f"{slugify(d['name'])}_{new_id}.jpg"
-                    Path(_ph).replace(_hfinal)
-                    con.execute("UPDATE games SET hero_path=? WHERE id=?",
-                                (str(_hfinal), new_id))
-                for _k, _v in (d.get("pending_src") or {}).items():
-                    if _k in ("cover", "hero", "icon"):
-                        con.execute(f"UPDATE games SET {_k}_src=? WHERE id=?", (_v or "", new_id))
-                # Icon picked in the Add dialog (History list).
-                _pi = d.get("pending_icon_path", "")
-                if _pi and _pi != "__cleared__" and Path(_pi).exists():
-                    _ifinal = ART_PATH / "icons" / f"{slugify(d['name'])}_{new_id}.png"
-                    Path(_pi).replace(_ifinal)
-                    con.execute("UPDATE games SET icon_path=? WHERE id=?",
-                                (str(_ifinal), new_id))
-                if d.get("banner_zoom") is not None:
-                    con.execute("UPDATE games SET banner_zoom=?, banner_pos=?, banner_pos_x=? "
-                                "WHERE id=?",
-                                (d.get("banner_zoom"), d.get("banner_pos", 50.0),
-                                 d.get("banner_pos_x", 50.0), new_id))
+                # The art picked in the dialog, and downloads still running.
                 con.commit()
-
-                # If a cover download was still in flight when Save was pressed,
-                # reconnect the live worker to apply the cover once it finishes.
-                cover_worker = d.get("cover_worker")
-                if cover_worker is not None:
-                    _slug = slugify(d["name"])
-                    _nid  = new_id
-                    def _bg_cover_done(_gid_ignored: int, path: str,
-                                       slug=_slug, nid=_nid):
-                        try:
-                            ART_PATH.mkdir(parents=True, exist_ok=True)
-                            ext   = Path(path).suffix or ".png"
-                            final = ART_PATH / f"{slug}_{nid}{ext}"
-                            if Path(path).exists() and Path(path) != final:
-                                Path(path).rename(final)
-                            _con = db_con()
-                            _con.execute("UPDATE games SET cover_path=? WHERE id=?",
-                                         (str(final), nid))
-                            _con.commit()
-                            _con.close()
-                            page = self.tools_page if nid in self.tools_page._cards else self.library_page
-                            for g in page._all_games:
-                                if g["id"] == nid:
-                                    g["cover_path"] = str(final)
-                                    break
-                            page._refresh_single_cover(nid, str(final))
-                            self._set_status("Cover saved!")
-                        except Exception as e:
-                            _NAGOLog.session(f"[warn] _add_game bg cover: {e}")
-                    cover_worker.cover_downloaded.connect(_bg_cover_done)
-                    cover_worker.finished.connect(cover_worker.deleteLater)
+                d.pop("art").save(new_id, d["name"], d.pop("art_framing"))
 
                 # Import Steam playtime immediately for Steam-type games
                 if d["game_type"] == "steam" and d.get("exe_path"):
@@ -2246,7 +2185,7 @@ class MainWindow(QMainWindow):
                 card = lp._make_card(new_game)
                 card.setVisible(False)
                 lp._cards[new_id] = card
-                # Load cover if one was saved (pending cover already renamed above)
+                # Load the cover if one was saved above.
                 cover = new_game.get("cover_path", "")
                 if cover and Path(cover).exists():
                     lp._refresh_single_cover(new_id, cover)

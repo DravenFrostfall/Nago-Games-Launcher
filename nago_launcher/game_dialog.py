@@ -62,13 +62,12 @@ class GameDialog(
         self.setMaximumWidth(620 + self._SHADOW * 2)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self._pending_cover_path = ""
+        self._init_art()
         self._tmp_prefix_identity = None
         self._tmp_prefix_path: "Path | None" = None   # prefix created before game is saved
         self._browse_exe_stash: str = ""   # exe path stashed when switching to Install mode
         self._run_in_prefix_worker = None   # set while an installer/exe is running in the prefix
         self._runner_btns = []
-        self._dw = None
         # Tracks whether gog_combo.currentIndexChanged is wired to _on_gog_game_picked.
         # PyQt6's connect() does NOT raise on a duplicate, so we can't rely on
         # try/except to stay single-connected — we track state explicitly instead.
@@ -382,25 +381,17 @@ class GameDialog(
         elif self.game:
             for field in ("companion_name", "companion_path"):
                 self.result_data[field] = self.game.get(field) or ""
-        self._v2_commit_banner()
-        self._commit_cover()
+        self._commit_art()
         self.accept()
 
     def reject(self):
-        """Clean up any pending cover — DB was never touched so nothing to restore.
+        """Drop any picked art. The database was never touched, so nothing to restore.
         If a temporary prefix was created during Add Game, ask the user whether to keep it."""
         if self._prefix_job_running():
             NAGOMessageBox.warning(self, "Prefix In Use",
                                    "Finish the installer or close the Wine tool before closing this window.")
             return
-        # Stop any in-flight cover-download worker first so it can't fire into the
-        # dialog as it tears down.
-        self._teardown_cover_worker()
-        self._v2_discard_banner()
-        if self._pending_cover_path and self._pending_cover_path != "__cleared__":
-            if Path(self._pending_cover_path).exists():
-                Path(self._pending_cover_path).unlink(missing_ok=True)
-        self._pending_cover_path = ""
+        self._discard_art()
 
         # Warn about orphaned tmp prefix
         if self._tmp_prefix_path and self._tmp_prefix_path.exists():

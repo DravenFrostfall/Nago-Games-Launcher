@@ -1,13 +1,12 @@
-"""SQLite database setup and access, Steam playtime, categories, and stored icons."""
+"""SQLite database setup and access, Steam playtime and categories."""
 
 from contextlib import closing
-import io
 import re
 import sqlite3
 from pathlib import Path
 
 from .common import (
-    _pil_image, _requests, ART_PATH, DB_PATH, HISTORY_ICONS, HISTORY_ICONS_OLD,
+    _requests, ART_PATH, DB_PATH, HISTORY_ICONS, HISTORY_ICONS_OLD,
     OPTISCALER_GAMES, OPTISCALER_GAMES_OLD, PREFIXES_PATH, TOOLS_HOME, XDG_DATA,
 )
 from .logs import _NAGOLog
@@ -469,25 +468,26 @@ def init_db():
     con.close()
     _finish_pending_wipes()
 
-    # Clean up orphaned temp covers (slug_0.png) left by crashes during Add/Edit Game.
-    # These are pending covers that were never committed because NAGO didn't exit cleanly.
+    # Clean up pictures that never reached a game, because NAGO was closed during a
+    # download. They wait in covers/pending. Older versions named them slug_0.
     if ART_PATH.exists():
         referenced = set()
         try:
             c = sqlite3.connect(DB_PATH)
-            for row in c.execute("SELECT cover_path FROM games WHERE cover_path != ''"):
-                if row[0]:
-                    referenced.add(row[0])
+            cols = {row[1] for row in c.execute("PRAGMA table_info(games)")}
+            for col in {"cover_path", "hero_path", "icon_path"} & cols:
+                referenced.update(row[0] for row in c.execute(f"SELECT {col} FROM games") if row[0])
             c.close()
         except Exception as e:
-            _NAGOLog.session(f"[warn] init_db: failed to query referenced covers: {e}")
+            _NAGOLog.session(f"[warn] init_db: failed to query referenced art: {e}")
             return  # Cannot identify orphans safely.
-        for f in ART_PATH.glob("*_0.*"):
+        for f in (*ART_PATH.glob("*_0.*"), *ART_PATH.glob("heroes/*_0.jpg"),
+                  *ART_PATH.glob("icons/*_0.png"), *ART_PATH.glob("pending/*")):
             if str(f) not in referenced:
                 try:
                     f.unlink()
                 except Exception as e:
-                    _NAGOLog.session(f"[warn] init_db: failed to remove orphan cover {f.name}: {e}")
+                    _NAGOLog.session(f"[warn] init_db: failed to remove orphan art {f.name}: {e}")
 
     _move_old_folders()
 
@@ -877,33 +877,3 @@ def db_set_game_categories(game_id: int, category_ids: list[int]):
         con.commit()
     finally:
         con.close()
-
-# ── SteamGridDB Worker ─────────────────────────────────────────────────────────
-_ICON_PX = 64      # stored size: crisp at the History list's 28 px up to 2x
-
-
-def _save_icon_bytes(data: bytes, local_game_id: int, name: str, out=None) -> str:
-    """Store an icon (PNG, ICO, JPEG…) as a 64 px square PNG under
-    ART_PATH/icons, or at `out` (History keeps its own). ICO files carry
-    several sizes; PIL opens the largest. Transparency is kept; a non-square
-    icon is centred, not stretched."""
-    from .prefix import slugify  # late import: prefix imports this module
-    _Img = _pil_image()
-    img = _Img.open(io.BytesIO(data))
-    try:
-        if getattr(img, "format", "") == "ICO" and hasattr(img, "ico"):
-            sizes = sorted(img.ico.sizes(), key=lambda s: s[0] * s[1])
-            if sizes:
-                img.size = sizes[-1]
-    except Exception:
-        pass
-    img = img.convert("RGBA")
-    img.thumbnail((_ICON_PX, _ICON_PX),
-                  getattr(getattr(_Img, "Resampling", _Img), "LANCZOS"))
-    canvas = _Img.new("RGBA", (_ICON_PX, _ICON_PX), (0, 0, 0, 0))
-    canvas.paste(img, ((_ICON_PX - img.width) // 2, (_ICON_PX - img.height) // 2), img)
-    if out is None:
-        out = ART_PATH / "icons" / f"{slugify(name or 'game', fallback='game')}_{local_game_id}.png"
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(str(out), "PNG", optimize=True)
-    return str(out)

@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 23 Dec 2026 by Claude Code on `develop`._
+_Last updated 25 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -36,6 +36,16 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   deletes and lost playtime. See "Quitting, tray and startup" below. Tests are
   in cases_quit.py. None of it has run on a real desktop. The UI modules were
   covered by tools and screenshots, not read line by line.
+- **Artwork review, 25 Dec** — Covers, heroes and icons now share one route, art_store.py.
+  An ArtJob downloads or reads a picture on its own thread into covers/pending,
+  then save_art moves it over the old one. Choosing again cancels the job, so the
+  last choice wins. Don't write into covers/, heroes/ or icons/ anywhere else.
+  ArtEdits holds Add and Edit's picks until Save. A download still running then
+  finishes into the game. Pages refresh from art_store.events.
+  hero_path "-" means removed on purpose: never fetched or auto-picked again.
+  Covers are shrunk to fill 2000 × 3000, small icons enlarged to 64 px. Icons saved
+  before this stay small until picked again. CoverPickerDialog has no button left.
+  Tests are in cases_artwork.py, with stand-in downloads: see TODO.md.
 - **Automatic tests** — .github/workflows/tests.yml runs the suite on every
   push to develop and main (Python 3.10 and 3.14). Check it after pushing.
   test_profiles.py runs each cases_*.py file in its own process, side by side.

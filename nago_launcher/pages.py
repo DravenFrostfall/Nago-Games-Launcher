@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 from .config import clean_sgdb_key, get_setting
 from .common import ART_PATH, _home_short, _human_size
 from .logs import _NAGOLog
-from . import terminal_capture
+from . import art_store, terminal_capture
 from .db import db_con, format_playtime
 from .theme import _t
 from .icons import ph_icon
@@ -363,6 +363,7 @@ class HistoryPage(QWidget):
         self._rows = []
         self._filter = ""
         self._sort = ("moved", True)         # newest moves first
+        art_store.events.history.connect(self._icon_changed)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -554,14 +555,14 @@ class HistoryPage(QWidget):
         self._restyle_heads()
         self._rebuild()
 
+    def _icon_changed(self, _hid: int):
+        self.refresh()
+
     def _change_icon(self, row: dict):
         """Right-click › Change icon…: the art window with only its Icons row
         (SteamGridDB search, a file of your own, or Remove). Saved straight
         to covers/icons/history_<id>.png, next to the Library's icons."""
         from .art_dialogs import ArtPickerDialog
-        from .art_workers import SGDBWorker
-        from .common import ART_PATH
-        from .db import _save_icon_bytes
         hid, name = int(row["id"]), row.get("name") or ""
         cur = (row.get("icon_path") or "").strip()
         key = clean_sgdb_key(get_setting("sgdb_key"))
@@ -569,43 +570,7 @@ class HistoryPage(QWidget):
                               self.window(), only=("icon",))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        sel = dlg.choice().get("icon")
-        if not sel:
-            return
-        dest = ART_PATH / "icons" / f"history_{hid}.png"
-
-        def _store(path: str):
-            try:
-                con = db_con()
-                con.execute("UPDATE history SET icon_path=? WHERE id=?", (path, hid))
-                con.commit()
-                con.close()
-                if cur and cur != path:
-                    Path(cur).unlink(missing_ok=True)     # an older file name
-            except Exception as e:
-                _NAGOLog.session(f"[history] icon for {hid}: {e}")
-            self.refresh()
-
-        if sel[0] == "clear":
-            if dest.is_file():
-                dest.unlink(missing_ok=True)
-            _store("")
-        elif sel[0] == "local":
-            try:
-                _store(_save_icon_bytes(Path(sel[1]).read_bytes(), hid, name, out=dest))
-            except Exception as e:
-                NAGOMessageBox.warning(self, "Icon", f"Couldn't use that file:\n{e}")
-        else:
-            w = SGDBWorker(key)
-            if not hasattr(self, "_icon_workers"):
-                self._icon_workers = set()
-            self._icon_workers.add(w)
-            w.finished.connect(lambda w=w: self._icon_workers.discard(w))
-            w.finished.connect(w.deleteLater)
-            w.icon_downloaded.connect(lambda _i, p: _store(p))
-            w.error.connect(lambda e: NAGOMessageBox.warning(
-                self, "Icon", f"Couldn't download the icon:\n{e}"))
-            w.download_icon(sel[1], hid, name, out=dest)
+        art_store.apply_choice(("history", hid), "icon", dlg.choice().get("icon"))
 
     def _remove(self, hid: int):
         import html
@@ -654,6 +619,7 @@ class HistoryPage(QWidget):
             from .optiscaler import optiscaler_forget_game
             optiscaler_forget_game(opti_id)
         self.prefixes_changed.emit()
+        art_store.cancel_jobs(("history", hid))
         _hi = (row.get("icon_path") or "").strip()
         if _hi and Path(_hi).resolve().is_relative_to(ART_PATH.resolve()):
             try:

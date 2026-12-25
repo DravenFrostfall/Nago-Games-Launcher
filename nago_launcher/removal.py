@@ -767,10 +767,9 @@ def _wipe_entry_data(game: dict) -> None:
             continue
         try:
             p = Path(v)
-            if k == "hero_path":
-                for f in _hero_cache_files(v):
-                    f.unlink(missing_ok=True)
-            else:
+            for f in _hero_cache_files(v):      # a game with no hero shows its cover there
+                f.unlink(missing_ok=True)
+            if k == "cover_path":
                 dprs = {1.0}
                 app = QApplication.instance()
                 if app is not None:

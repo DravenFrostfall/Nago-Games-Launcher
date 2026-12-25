@@ -50,6 +50,9 @@ dropdowns, dialogs and the main window's rounded corners.
 - Program scaling (Settings › Wine & Proton): Utility launches, installers
   into a brand-new prefix, System Wine prefixes (Inter fallback), the
   crash-restore at the next start.
+- [ ] Artwork with the real SteamGridDB: search "Fate/stay night", pick art in Edit
+  and press Save at once, then pick two covers quickly by right-click. The last
+  one should stay. Try a transparent PNG as a hero and a large render as a cover.
 
 ## Launch and display measurements
 

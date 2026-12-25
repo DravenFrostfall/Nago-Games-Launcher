@@ -20,13 +20,12 @@ from .common import (
     _force_ipv4, _img_session, _is_net_unreachable, _pil_image, _requests,
 )
 from .logs import _NAGOLog
-from . import editor_data
 from .theme import _accent_text, _current_theme, _on_accent, _t, DARK_TOKENS, LIGHT_TOKENS
 from .icons import ON_ACCENT, ph_icon
 from .widgets_base import _ElideLabel, _NAGODialog, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet, _MenuHoverSync
 from .threads import _NAGOThread
-from .art_workers import SGDBWorker
+from .art_workers import SGDBWorker, site_error
 from .combos import NAGOComboBox
 from .widgets import NAGOChoiceBar
 from . import tooltips as tips
@@ -62,8 +61,7 @@ class VNDBWorker(_NAGOThread):
                 timeout=15,
             )
             if r.status_code != 200:
-                self.error.emit(f"HTTP {r.status_code}")
-                return
+                raise RuntimeError(f"HTTP {r.status_code}")
             data = r.json()
             covers = []
             for vn in data.get("results", []):
@@ -83,7 +81,8 @@ class VNDBWorker(_NAGOThread):
                 })
             self.results_ready.emit(covers)
         except Exception as exc:
-            self.error.emit(str(exc))
+            _NAGOLog.session(f"[art] VNDB: {type(exc).__name__}: {exc}")
+            self.error.emit(site_error("VNDB", exc))
 
 
 class VNDBArtWorker(_NAGOThread):
@@ -150,7 +149,8 @@ class VNDBArtWorker(_NAGOThread):
                         _add(im, im.get("type") or "release")
             self.results_ready.emit(out)
         except Exception as exc:
-            self.error.emit(str(exc))
+            _NAGOLog.session(f"[art] VNDB: {type(exc).__name__}: {exc}")
+            self.error.emit(site_error("VNDB", exc))
 
 
 # ── Cover Picker Dialog ────────────────────────────────────────────────────────
@@ -405,7 +405,7 @@ class CoverPickerDialog(_NAGODialog):
         self._worker.results_ready.connect(
             lambda results: self._on_sgdb_search_results(results, gen)
         )
-        self._worker.error.connect(lambda e: self.status_lbl.setText(f"Error: {e}"))
+        self._worker.error.connect(self.status_lbl.setText)
         self._worker.finished.connect(self._worker.deleteLater)
         self._worker.finished.connect(lambda: setattr(self, "_worker", None))
         self._worker.search_game(query)
@@ -419,7 +419,7 @@ class CoverPickerDialog(_NAGODialog):
         self._worker = VNDBWorker(query)
         self._worker.results_ready.connect(lambda covers: self._on_vndb_results(covers, gen))
         self._worker.error.connect(lambda e: (
-            self.status_lbl.setText(f"VNDB error: {e}"),
+            self.status_lbl.setText(e),
             self.game_combo.setEnabled(True),
         ))
         self._worker.finished.connect(self._worker.deleteLater)
@@ -536,7 +536,7 @@ class CoverPickerDialog(_NAGODialog):
         self._aworker = VNDBArtWorker(vid)
         self._aworker.results_ready.connect(
             lambda art, g=gen, i=idx: self._on_vndb_art(art, g, i))
-        self._aworker.error.connect(lambda e: self.status_lbl.setText(f"VNDB error: {e}"))
+        self._aworker.error.connect(lambda e: self.status_lbl.setText(e))
         self._aworker.finished.connect(self._aworker.deleteLater)
         self._aworker.finished.connect(lambda: setattr(self, "_aworker", None))
         self._aworker.start()
@@ -612,7 +612,7 @@ class CoverPickerDialog(_NAGODialog):
             self._cworker = None
         self._cworker = SGDBWorker(self.api_key)
         self._cworker.covers_ready.connect(self._on_covers_ready)
-        self._cworker.error.connect(lambda e: self.status_lbl.setText(f"Error: {e}"))
+        self._cworker.error.connect(self.status_lbl.setText)
         self._cworker.finished.connect(self._cworker.deleteLater)
         self._cworker.finished.connect(lambda: setattr(self, "_cworker", None))
         if self._kind == "hero":
@@ -661,17 +661,18 @@ class CoverPickerDialog(_NAGODialog):
 
     def _teardown_workers(self):
         """Stop both worker threads before the dialog is destroyed, via the
-        base class's stop_safely() (disconnect + quit + brief wait, then park
-        if still running). This is the guard that prevents the
-        ~QThread-while-running fatal abort. Called from both done() (every
-        accept/reject path) and closeEvent (window X)."""
+        base class's stop_safely() (disconnect, then park if still running).
+        No waiting: a request can't be interrupted, so it only froze NAGO.
+        This is the guard that prevents the ~QThread-while-running fatal
+        abort. Called from both done() (every accept/reject path) and
+        closeEvent (window X)."""
         for attr in ("_worker", "_cworker", "_aworker"):
             w = getattr(self, attr, None)
             if w is None:
                 continue
             setattr(self, attr, None)
             try:
-                w.stop_safely()
+                w.stop_safely(grace_ms=0)
             except Exception:
                 pass
 
@@ -691,23 +692,6 @@ class CoverPickerDialog(_NAGODialog):
         # (nulls each attr as it goes), so running it twice is harmless.
         self._teardown_workers()
         super().closeEvent(event)
-
-
-def _set_art_src(gid: int, kind: str, url: str) -> None:
-    """Remember where a game's cover/hero/icon came from ('' = local/none)."""
-    if kind not in ("cover", "hero", "icon") or not gid:
-        return
-    try:
-        editor_data.set_art_source(gid, kind, url)
-    except Exception as e:
-        _NAGOLog.session(f"[warn] art source for game {gid}: {e}")
-
-
-def _art_src_of(sel) -> "str | None":
-    """What a choice means for *_src: the URL, '' for local/clear, None = keep."""
-    if not sel:
-        return None
-    return sel[1] if sel[0] == "url" else ""
 
 
 class _ArtRowScroll(QScrollArea):
@@ -1009,7 +993,7 @@ class ArtPickerDialog(_NAGODialog):
 
     def __init__(self, api_key: str, game_name: str, current: dict, parent=None,
                  current_src: "dict | None" = None, icons: bool = True,
-                 only: "tuple | None" = None):
+                 only: "tuple | None" = None, removed: tuple = ()):
         super().__init__(parent)
         self.api_key = api_key
         # icons=False (Utilities): no Icons row, no icon fetch, no icon items
@@ -1030,6 +1014,8 @@ class ArtPickerDialog(_NAGODialog):
         for k in self.KINDS:
             if k not in self._shown:
                 self._declined[k] = True                # never auto-picked either
+            elif k in removed:
+                self._declined[k] = True                # removed on purpose: don't bring one back
         self._sel_meta = {k: None for k in self.KINDS}    # picked tile's item + source
         self._source = self.SOURCE_SGDB
         self._has_api_key = bool(api_key.strip())
@@ -1294,7 +1280,7 @@ class ArtPickerDialog(_NAGODialog):
             self._set_status("Searching VNDB…")
             w = self._start(VNDBWorker(query))
             w.results_ready.connect(lambda covers, g=gen: self._on_vndb_results(covers, g))
-            w.error.connect(lambda e, g=gen: self._search_failed("VNDB", e, g))
+            w.error.connect(lambda e, g=gen: self._search_failed(e, g))
             w.start()
         else:
             if not self._has_api_key:
@@ -1304,15 +1290,13 @@ class ArtPickerDialog(_NAGODialog):
             self._set_status("Searching SteamGridDB…")
             w = self._start(SGDBWorker(self.api_key))
             w.results_ready.connect(lambda r, g=gen: self._on_sgdb_results(r, g))
-            w.error.connect(lambda e, g=gen: self._search_failed("SteamGridDB", e, g))
+            w.error.connect(lambda e, g=gen: self._search_failed(e, g))
             w.search_game(query)
 
-    def _search_failed(self, where: str, err, gen):
+    def _search_failed(self, err, gen):
         if gen != self._search_gen:
             return
-        _NAGOLog.session(f"[art] {where} search failed: {err}")
-        self._set_status("Invalid SteamGridDB key — check Settings." if "API key" in str(err)
-                                else f"{where} search failed — check your connection.")
+        self._set_status(str(err))
 
     @staticmethod
     def _best_match(titles: list, query: str) -> int:
@@ -1388,13 +1372,10 @@ class ArtPickerDialog(_NAGODialog):
 
     def _on_art_error(self, kind, err, gen):
         """A fetch failed. Ignored if a newer search or game has replaced it;
-        otherwise a short note in the column, details in the session log."""
+        otherwise a short note in the column."""
         if gen != self._search_gen:
             return
-        _NAGOLog.session(f"[art] {kind} fetch failed: {err}")
-        msg = ("Invalid SteamGridDB key — check Settings." if "API key" in str(err)
-               else f"Couldn't load {self._NOUN[kind].lower()}s — check your connection.")
-        self.col[kind].clear(msg)
+        self.col[kind].clear(str(err))
         self._auto_pick(kind)
 
     def _on_sgdb_art(self, kind, items, gen):
@@ -1428,7 +1409,7 @@ class ArtPickerDialog(_NAGODialog):
             self._render_vndb(base + [a for a in more if a["url"] not in known])
             self._set_status("")
         w.results_ready.connect(_got)
-        w.error.connect(lambda e, g=gen: self._search_failed("VNDB", e, g))
+        w.error.connect(lambda e, g=gen: self._search_failed(e, g))
         w.start()
 
     def _render_vndb(self, art: list):
@@ -1450,7 +1431,7 @@ class ArtPickerDialog(_NAGODialog):
         for w in list(self._workers):
             self._workers.discard(w)
             try:
-                w.stop_safely()
+                w.stop_safely(grace_ms=0)
             except Exception:
                 pass
 

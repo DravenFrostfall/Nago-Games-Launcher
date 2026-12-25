@@ -75,17 +75,6 @@ def _format_last_played(last_played: str, exact: bool = False) -> str:
 
 
 # ── Add / Edit Game Dialog ─────────────────────────────────────────────────────
-# Module-level keepalive for cover-download workers detached from a closing
-# GameDialog. A dialog can be dismissed (Cancel or Save) while a cover download
-# is still mid-request. SGDBWorker.run() is a blocking network call with no event
-# loop, so it can't be interrupted cleanly — quit()/wait() would either no-op or
-# freeze the GUI for the request timeout. Instead we disconnect the dialog's slots
-# (so nothing fires into the dead dialog) and park the worker here so it isn't
-# garbage-collected while its thread is still alive — which would crash on SIP
-# cleanup. Each worker self-evicts from the set when it finishes.
-_DETACHED_COVER_WORKERS: "set" = set()
-
-
 # ── Installed-exe detection ───────────────────────────────────────
 # After a Proton install finishes, diff the prefix's .exe set to find what the
 # installer added, so the user doesn't have to hunt through Program Files for

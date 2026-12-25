@@ -823,14 +823,12 @@ class DialogTests(DialogCase):
         dialog.name_input.setPlainText("Utility")
         dialog._prefix_combo.setCurrentIndex(dialog._add_or_select_custom_prefix(str(shared)))
         with (patch.object(saving, "NAGOMessageBox") as prompt,
-              patch.object(dialog, "_v2_commit_banner") as banner,
-              patch.object(dialog, "_commit_cover") as cover):
+              patch.object(dialog, "_commit_art") as art):
             prompt.return_value.exec.return_value = False
             dialog._save()
             prompt.assert_called_once()
             self.assertEqual(prompt.call_args.args[1], "Prefix Mismatch")
-            banner.assert_not_called()
-            cover.assert_not_called()
+            art.assert_not_called()
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertEqual(dialog._tmp_prefix_path, temp)
         self.assertEqual(exe.read_bytes(), b"fixture")

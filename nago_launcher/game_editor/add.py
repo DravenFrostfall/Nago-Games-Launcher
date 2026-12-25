@@ -274,11 +274,6 @@ class AddGameLayout:
         self._banner.icon_btn.clicked.connect(self._open_icon_picker)
         self._banner.hero_btn.hide()
         self._banner.icon_btn.hide()
-        self._pending_hero_path = ""
-        self._pending_icon_path = ""
-        self._iw = None
-        self._hw = None
-        self._auto_hw = None
         self._v2_refresh_banner()
 
         # ── Body: runner bar + pane (same frame as Edit) ────────────────────
