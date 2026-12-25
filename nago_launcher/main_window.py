@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from . import playtime
+from . import controllers, playtime
 from .config import get_setting, load_config, merge_save_config
 from .licenses import ensure_tool_licenses
 from .wine_reg import restore_stale_dpi
@@ -204,6 +204,13 @@ class MainWindow(QMainWindow):
             if _pg.lifecycle.tracked_ids():
                 return
         self._tray_restore()
+
+    def _controllers_off_after_game(self):
+        """Settings → Controller off after games, once no other game is open or starting."""
+        games = self.library_page.lifecycle
+        if (get_setting("controllers_off_on_exit", self.config)
+                and not games.tracked_ids() and not games._launching_games):
+            controllers.turn_off_in_background()
 
     def _tray_quit(self):
         # _force_quit bypasses the tray-intercept in closeEvent but NOT the
@@ -832,6 +839,9 @@ class MainWindow(QMainWindow):
         self.tools_page.game_launched.connect(self._on_game_launched)
         for _pg in (self.library_page, self.tools_page):
             _pg.game_exited.connect(self._on_game_exited)
+        # Games only: closing a utility says nothing about the controller.
+        self.library_page.game_exited.connect(
+            lambda _: QTimer.singleShot(0, self._controllers_off_after_game))
         # Library<->Tools conversion: the edited page rebuilds itself; the
         # sibling page must rebuild too so the entry appears on / vanishes from
         # the other grid. Cross-wire each page's converted signal to the other.

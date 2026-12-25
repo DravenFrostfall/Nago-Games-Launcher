@@ -56,6 +56,8 @@ class GeneralSettings:
         self._hover_details_chk = self._setting_switch("card_hover_details", "Card details")
         self._hover_details_chk.setToolTip(tips.HOVER_DETAILS)
         self._smooth_scroll_chk.setToolTip(tips.SMOOTH_SCROLL)
+        self._controllers_off_chk = self._setting_switch("controllers_off_on_exit", "Controller off after games")
+        self._controllers_off_chk.setToolTip(tips.CONTROLLERS_OFF)
 
         self._tray_on_game_run = self._setting_switch("tray_on_game_run", "Send to tray on launch")
         self._tray_on_close = self._setting_switch("tray_on_close", "Send to tray on close")

@@ -294,6 +294,69 @@ class TrayTests(WindowCase):
         self.assertFalse(self.win.isMinimized())
 
 
+class ControllersOffTests(WindowCase):
+    def setUp(self):
+        super().setUp()
+        self.off = self.replace(main_window.controllers, "turn_off_in_background")
+
+    def exited(self, page, on=True):
+        self.off.reset_mock()
+        self.win.config["controllers_off_on_exit"] = on
+        page.game_exited.emit(1)
+        QTest.qWait(20)
+        return self.off.called
+
+    def test_only_after_the_last_game_and_only_when_switched_on(self):
+        library, tools = self.win.library_page, self.win.tools_page
+        self.assertFalse(config.DEFAULTS["controllers_off_on_exit"])
+        self.assertFalse(self.exited(library, on=False))
+        self.assertTrue(self.exited(library))
+        self.assertFalse(self.exited(tools))
+        self.running(tools, 2)                          # an open utility changes nothing
+        self.assertTrue(self.exited(library))
+        library.lifecycle._launching_games.add(3)       # switching to another game
+        self.assertFalse(self.exited(library))
+        library.lifecycle._launching_games.clear()
+        self.running(library, 3)
+        self.assertFalse(self.exited(library))
+
+
+class BluetoothTests(ProfileCase):
+    def test_only_connected_controllers_are_disconnected(self):
+        from nago_launcher import controllers
+        devices = {
+            "dev_1": dict(Icon="input-gaming", Alias="Xbox", Connected=True),
+            "dev_2": dict(Icon="input-gaming", Alias="Old pad", Connected=False),
+            "dev_3": dict(Icon="audio-headset", Address="AA", Connected=True),
+            "dev_4": dict(Icon="input-keyboard", Address="AA", Connected=True),
+            "dev_5": dict(Address="AA", Alias="Pad without an icon", Connected=True),
+            "dev_6": dict(Address="BB", Alias="Unknown", Connected=True),
+            "dev_7": dict(Icon="input-gaming", Alias="Fails", Connected=True)}
+        dropped = []
+
+        def call(path, iface, method, *args):
+            name = path.rsplit("/", 1)[1]
+            if method == "Introspect":
+                return "".join(f'<node name="{n}"/>' for n in
+                               (["hci0"] if name == "bluez" else ["other", *devices]))
+            if method == "GetAll":
+                return devices[name]
+            self.assertEqual(method, "Disconnect")
+            dropped.append(name)
+            if name == "dev_7":
+                raise OSError("busy")
+        self.replace(controllers, "_call", side_effect=call)
+        self.replace(controllers, "_gamepad_addresses", return_value={"AA"})
+        self.assertEqual(controllers.turn_off(), ["Xbox", "Pad without an icon"])
+        self.assertEqual(dropped, ["dev_1", "dev_5", "dev_7"])
+
+    def test_no_bluetooth_is_only_logged(self):
+        from nago_launcher import controllers
+        self.replace(controllers, "_call", side_effect=OSError("no service"))
+        controllers.turn_off_in_background()
+        self.assertTrue(wait_for(lambda: "Bluetooth not available" in _NAGOLog.session_text()))
+
+
 class DamagedSettingsTests(ProfileCase):
     def test_unreadable_settings_are_kept_and_nago_starts(self):
         for raw in (b"", b'{"theme":', b"[]", b"\xff\xfe\x00"):

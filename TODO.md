@@ -34,6 +34,8 @@ dropdowns, dialogs and the main window's rounded corners.
   dxgi.dll: Auto should load ReShade as d3d11.dll or d3d12.dll instead.
 - Custom paths backups with a real game: old backups show up with their dates,
   Back up twice makes one, playing and quitting adds an On exit one, restore works.
+- Controller off after games on: the Xbox controller switches off when a game closes and
+  Bluetooth stays on. The Session log has a "[controllers]" line either way.
 - Quit NAGO right after closing a game with a big save folder and Back up on exit on:
   the window goes away, the backup is there at the next start. Then Quit from the tray
   icon with the window hidden: no NAGO process stays behind.

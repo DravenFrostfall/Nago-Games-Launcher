@@ -123,20 +123,16 @@ class SettingsLayout:
         self._show_play_btn_chk.setSwitch("", label="Play button")
         self._show_rating_chk.setSwitch("", label="Rating")
         self._smooth_scroll_chk.setSwitch("", label="Smooth scroll")
-        _g1 = QHBoxLayout()
-        _g1.setSpacing(12)
-        for _c in (self._show_play_btn_chk, self._show_rating_chk, self._hover_details_chk):
-            _g1.addWidget(_c, 1)
-        v.addLayout(_g1)
-        # Second row on the same three columns (empty slots keep it aligned
-        # with the row above).
         self._hover_details_chk.setSwitch("", label="Card details")
-        _g1b = QHBoxLayout()
-        _g1b.setSpacing(12)
-        _g1b.addWidget(self._smooth_scroll_chk, 1)
-        _g1b.addWidget(QWidget(), 1)
-        _g1b.addWidget(QWidget(), 1)
-        v.addLayout(_g1b)
+        self._controllers_off_chk.setSwitch("", label="Controller off after games")
+        lib = QGridLayout()
+        lib.setSpacing(12)
+        for _i, _c in enumerate((self._show_play_btn_chk, self._show_rating_chk, self._hover_details_chk)):
+            lib.setColumnStretch(_i, 1)
+            lib.addWidget(_c, 0, _i)
+        lib.addWidget(self._smooth_scroll_chk, 1, 0)
+        lib.addWidget(self._controllers_off_chk, 1, 1, 1, 2)
+        v.addLayout(lib)
         v.addWidget(section_divider())
 
         v.addWidget(section_title("System tray"))

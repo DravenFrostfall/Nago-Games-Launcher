@@ -796,6 +796,8 @@ TRAY_SHOW_ON_EXIT = ("Bring NAGO back when the last running game closes.\n\n"
                      "This works with Hide on launch. If you leave it off, click the tray "
                      "icon to reopen NAGO.")
 TRAY_MENU_ICONS = "Show icons beside recent games, Show NAGO and Quit in the tray menu."
+CONTROLLERS_OFF = ("Turn off Bluetooth controllers when you close a game.\n\n"
+                   "Bluetooth and your other devices stay on.")
 TRAY_ON_CLOSE = ("Keep NAGO running in the system tray when you close the window. It will "
                  "keep tracking playtime and backing up saves.\n\n"
                  "To exit completely, choose Quit from the tray icon’s menu.\n\n"

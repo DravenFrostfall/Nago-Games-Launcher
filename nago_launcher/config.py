@@ -37,6 +37,7 @@ DEFAULTS = MappingProxyType({
     "tray_on_close": False,
     "tray_show_on_exit": True,
     "tray_menu_icons": True,
+    "controllers_off_on_exit": False,
     "last_view": "library",
     "last_category_id": None,
     "logs_drawer_h": 300,
