@@ -29,7 +29,7 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 - **MangoHud** — per game, kept off store launcher windows
 - **ReShade** — downloaded once from Settings → Tools, turned on per game, and linked next to the game's exe only while it runs. See [ReShade](#reshade)
 - **Custom launch options** — pre/post launch commands, environment variable overrides
-- **Controller off after games** — turns off Bluetooth controllers when you close a game (Settings → General, off by default)
+- **Controller off on exit** — turns off Bluetooth controllers when you close a game (Settings → General, off by default)
 - **Categories** — organize your library with custom categories
 - **Drag and drop** — reorder game cards by dragging
 - **Appearance** — preview Dark, Light, Midnight or Paper with your preferred accent in Settings → General

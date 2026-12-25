@@ -206,7 +206,7 @@ class MainWindow(QMainWindow):
         self._tray_restore()
 
     def _controllers_off_after_game(self):
-        """Settings → Controller off after games, once no other game is open or starting."""
+        """Settings → Controller off on exit, once no other game is open or starting."""
         games = self.library_page.lifecycle
         if (get_setting("controllers_off_on_exit", self.config)
                 and not games.tracked_ids() and not games._launching_games):

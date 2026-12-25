@@ -286,7 +286,7 @@ Ludusavi titles go after `--`. ludusavi_folder_name copies Ludusavi's folder nam
 _safe_name is NAGO's own and must not change, old copies are filed under it.
 A saved entry's prefix can't be changed in Edit, so custom paths never need moving there.
 
-**Controller off after games** (25 Dec) — controllers.py disconnects Bluetooth
+**Controller off on exit** (25 Dec) — controllers.py disconnects Bluetooth
 controllers over D-Bus when the last Library game closes. Settings, General, off by
 default. Owner's rule: controllers only, never another device, never Bluetooth itself.
 BlueZ's Icon decides; the kernel's gamepad list only when there is no Icon. Utilities

@@ -124,7 +124,7 @@ class SettingsLayout:
         self._show_rating_chk.setSwitch("", label="Rating")
         self._smooth_scroll_chk.setSwitch("", label="Smooth scroll")
         self._hover_details_chk.setSwitch("", label="Card details")
-        self._controllers_off_chk.setSwitch("", label="Controller off after games")
+        self._controllers_off_chk.setSwitch("", label="Controller off on exit")
         lib = QGridLayout()
         lib.setSpacing(12)
         for _i, _c in enumerate((self._show_play_btn_chk, self._show_rating_chk, self._hover_details_chk)):
