@@ -9,6 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from nago_launcher.app import main
+from nago_launcher.instance import claim
 
-main()
+lock = claim()     # ends here when NAGO is already open
+
+from nago_launcher.app import main  # noqa: E402  (loads everything, so only now)
+
+main(lock)

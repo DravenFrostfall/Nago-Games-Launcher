@@ -355,6 +355,41 @@ def _comet_reap(proc, quit_grace: float = 90.0,
         pass
 
 
+def _runs(pid, target: Path) -> bool:
+    try:
+        return Path(f"/proc/{pid}/exe").resolve() == target
+    except OSError:
+        return False   # process died mid-scan, or not ours to read
+
+
+def _comets(target: Path) -> list:
+    return [int(entry.name) for entry in Path("/proc").iterdir()
+            if entry.name.isdigit() and _runs(entry.name, target)]
+
+
+def _of_another_nago(pid: int) -> bool:
+    """Whether a different, live NAGO started this process. After a crash the
+    parent is the system's service manager instead."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+        parent = int(stat.rsplit(")", 1)[1].split()[1])
+        if parent == os.getpid():
+            return False
+        args = Path(f"/proc/{parent}/cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError, IndexError):
+        return False
+    return any(a == b"nago_launcher" or a.rsplit(b"/", 1)[-1] == b"nago.py" for a in args)
+
+
+def _wait_for_closing_nago(seconds: float = 9.0) -> None:
+    """A NAGO that is quitting still holds comet's port while achievements
+    upload. That comet no longer takes games, so don't reuse it."""
+    deadline = time.monotonic() + seconds
+    target = COMET_BIN.resolve()
+    while any(map(_of_another_nago, _comets(target))) and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
 def sweep_orphan_comets(grace: float = 3.0) -> int:
     """Stop any process running NAGO's own comet binary. Returns the count.
     SIGINT first, so comet can still sync achievements (see _comet_reap).
@@ -367,7 +402,8 @@ def sweep_orphan_comets(grace: float = 3.0) -> int:
     named.
 
     Only catches escapees. Tracked instances are stopped by _stop_comet long
-    before this runs.
+    before this runs. One whose NAGO is still alive is left alone: NAGO can be
+    opened again while the last one is still waiting for comet's upload.
     """
     try:
         target = COMET_BIN.resolve()
@@ -377,13 +413,9 @@ def sweep_orphan_comets(grace: float = 3.0) -> int:
         return 0
 
     def ours(pid) -> bool:
-        try:
-            return Path(f"/proc/{pid}/exe").resolve() == target
-        except OSError:
-            return False   # process died mid-scan, or not ours to read
+        return _runs(pid, target)
 
-    victims = [int(entry.name) for entry in Path("/proc").iterdir()
-               if entry.name.isdigit() and ours(entry.name)]
+    victims = [pid for pid in _comets(target) if not _of_another_nago(pid)]
 
     for pid in victims:
         try:
@@ -441,6 +473,8 @@ def spawn_comet(config: dict):
         return None, "comet needs a player name — set one in Settings > Tools, under comet."
 
     # Avoid a network token refresh when a second instance cannot bind.
+    if comet_port_in_use():
+        _wait_for_closing_nago()
     if comet_port_in_use():
         return None, ""
 

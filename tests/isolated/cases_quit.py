@@ -12,10 +12,12 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtTest import QTest
 
-from nago_launcher import config, db, display, gog, install_detect, launch, main_window, processes, removal
+from nago_launcher import config, db, display, gog, install_detect, instance, launch, main_window
+from nago_launcher import processes, removal, run_in_prefix, threads
 from nago_launcher.lifecycle import monitor
 from nago_launcher.logs import _NAGOLog
 from nago_launcher.widgets_base import NAGOMessageBox
@@ -57,6 +59,103 @@ class WindowCase(DesktopCase):
         event = QCloseEvent()
         self.win.closeEvent(event)
         return event.isAccepted()
+
+
+class InstanceTests(DesktopCase):
+    """Opening NAGO while it is open, or while the last one is closing."""
+    def setUp(self):
+        super().setUp()
+        self.replace(instance, "NAME", f"\0nago-test-{os.getpid()}-{id(self)}")
+
+    def test_second_start_passes_the_desktop_token_and_ends(self):
+        from nago_launcher.app import _RaiseSignalEmitter
+        first = _RaiseSignalEmitter(instance.claim())
+        self.addCleanup(first.stop)
+        first.listen()
+        asked, ended = [], []
+        first.raise_window.connect(asked.append)
+
+        def second():
+            try:
+                instance.claim().close()
+            except SystemExit as end:
+                ended.append(end.code)
+        with patch.dict(os.environ, {"XDG_ACTIVATION_TOKEN": "kwin-7"}):
+            other = threading.Thread(target=second)
+            other.start()
+            wait = time.monotonic() + 5
+            while other.is_alive() and time.monotonic() < wait:
+                QTest.qWait(10)
+        other.join(1)
+        self.assertEqual((asked, ended), (["kwin-7"], [0]))
+
+    def test_a_closing_nago_hands_the_lock_over(self):
+        first = instance.claim()
+        got = []
+        other = threading.Thread(target=lambda: got.append(instance.claim()))
+        other.start()
+        time.sleep(0.1)         # it has asked by now, and nobody answers
+        first.close()
+        other.join(5)
+        self.assertEqual(len(got), 1)
+        got[0].close()
+
+    def test_an_older_nago_without_an_answer_is_not_started_twice(self):
+        first = instance.claim()
+        self.addCleanup(first.close)
+
+        def old():
+            while True:
+                try:
+                    conn, _ = first.accept()
+                except OSError:
+                    return
+                with conn:
+                    heard.append(conn.recv(16).strip())
+        heard = []
+        first.settimeout(2)
+        threading.Thread(target=old, daemon=True).start()
+        with self.assertRaises(SystemExit):
+            instance.claim()
+        self.assertEqual(heard[0], b"raise")
+
+    def test_the_check_comes_before_anything_big_is_loaded(self):
+        code = ("import sys, nago_launcher.instance\n"
+                "print([m for m in sys.modules if m.startswith('PyQt6')])")
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                             cwd=Path(instance.__file__).parents[1], check=True)
+        self.assertEqual(out.stdout.strip(), "[]")
+
+
+class PrefixOutputTests(ProfileCase):
+    def setUp(self):
+        super().setUp()
+        with_tools = patch.dict(os.environ, {"PATH": "/usr/bin:/bin"})      # for sleep
+        with_tools.start()
+        self.addCleanup(with_tools.stop)
+
+    def test_output_and_exit_code_arrive_also_from_a_child_left_behind(self):
+        lines, procs = [], []
+        code = run_in_prefix.run_logged(
+            ["/bin/sh", "-c", "echo one; (sleep .3; echo two) & exit 3"],
+            env=dict(os.environ), on_line=lines.append, on_proc=procs.append)
+        self.assertEqual((code, lines), (3, ["one", "two"]))
+        self.assertEqual(len(procs), 1)
+        with self.assertRaises(OSError):
+            run_in_prefix.run_logged(["/no/such/program"], env={}, on_line=lines.append)
+
+    def test_a_program_outlives_the_nago_that_started_it(self):
+        done = self.root / "done"
+        script = f"for i in 1 2 3 4 5 6; do echo $i; sleep .1; done; echo ok > '{done}'"
+        code = ("import os, sys, threading\n"
+                "from nago_launcher.run_in_prefix import run_logged\n"
+                "run_logged(['/bin/sh', '-c', sys.argv[1]], env=dict(os.environ),\n"
+                "           on_line=lambda line: os._exit(7))")
+        gone = subprocess.run([sys.executable, "-c", code, script], timeout=20,
+                              cwd=Path(instance.__file__).parents[1], capture_output=True)
+        self.assertEqual(gone.returncode, 7, gone.stderr)
+        self.assertFalse(done.exists())
+        self.assertTrue(wait_for(done.exists))
 
 
 class ThemeSwitchTests(WindowCase):
@@ -213,6 +312,63 @@ class QuitTests(WindowCase):
         config.CFG_PATH.unlink()
         self.assertTrue(self.close())
         self.assertTrue(config.CFG_PATH.exists())
+
+    def test_an_installer_in_a_prefix_asks_before_quitting(self):
+        from nago_launcher.run_in_prefix import _RunInPrefixWorker
+        worker = _RunInPrefixWorker("/bin/true", "/games/setup.exe", {}, "/")
+        self.addCleanup(threads._NAGOThread._running.discard, worker)
+        threads._NAGOThread._running.add(worker)
+        self.win.show()
+        self.box.return_value.result_label.return_value = "Cancel"
+        self.assertFalse(self.close())
+        self.assertIn("setup.exe", self.box.call_args.args[2])
+        self.assertNotIn("Playtime", self.box.call_args.args[2])
+        self.box.return_value.result_label.return_value = "Quit Anyway"
+        self.assertTrue(self.close())
+
+    def test_quitting_waits_for_a_removal_and_its_question(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        threads.FinishThread(lambda: gate.wait(5)).start()
+        self.win.show()
+        self.assertFalse(self.close())
+        self.assertTrue(self.win.isHidden())
+        closed = self.replace(self.win, "close")
+        question = NAGOMessageBox("question", "Trash Unavailable", "Delete?", None)
+        self.addCleanup(question.deleteLater)
+        question.setModal(True)
+        question.show()
+        gate.set()
+        QTest.qWait(500)
+        closed.assert_not_called()
+        question.hide()
+        QTest.qWait(500)
+        closed.assert_called_once()
+        self.assertFalse(threads.quit_must_wait())
+
+    def test_a_stalled_request_does_not_hold_up_the_quit(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        heard = []
+
+        class Slow(threads._NAGOThread):
+            done = pyqtSignal()
+
+            def run(self):
+                gate.wait(5)
+                self.done.emit()
+        worker = Slow()
+        worker.done.connect(lambda: heard.append(1))
+        worker.start()
+        self.win.show()
+        started = time.monotonic()
+        self.assertTrue(self.close())
+        self.assertLess(time.monotonic() - started, 0.4)
+        self.assertTrue(worker.isRunning())         # left alone, not killed
+        gate.set()
+        self.assertTrue(worker.wait(3000))
+        QTest.qWait(30)
+        self.assertEqual(heard, [])
 
     def test_opening_nago_again_calls_off_the_quit(self):
         self.win.show()
@@ -539,6 +695,30 @@ class SmallFixes(DesktopCase):
         self.assertTrue(processes._steam_shaders_busy("70", self.root))
         self.assertFalse(processes._steam_shaders_busy("7", self.root))
         self.assertFalse(processes._steam_shaders_busy("80", self.root))
+
+    def test_sweep_spares_the_comet_of_a_nago_that_is_still_closing(self):
+        tool = self.root / "comet"
+        tool.write_bytes(Path("/bin/sh").resolve().read_bytes())
+        tool.chmod(0o700)
+        self.replace(gog, "COMET_BIN", tool)
+        script = self.root / "nago.py"
+        script.write_text("import subprocess, sys\n"
+                          "p = subprocess.Popen([sys.argv[1], '-c', 'read line'], stdin=subprocess.PIPE)\n"
+                          "print(p.pid, flush=True)\ninput()\np.kill()\np.wait()\n")
+        other = subprocess.Popen([sys.executable, str(script), str(tool)], text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(other.stdout.close)
+        self.addCleanup(other.kill)
+        pid = int(other.stdout.readline())
+        self.assertTrue(wait_for(lambda: gog._runs(pid, tool.resolve())))
+        self.assertEqual(gog.sweep_orphan_comets(), 0)
+        started = time.monotonic()
+        gog._wait_for_closing_nago(0.3)             # still there: gives up in the end
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        other.communicate("\n", timeout=5)
+        started = time.monotonic()
+        gog._wait_for_closing_nago()
+        self.assertLess(time.monotonic() - started, 1)
 
     def test_sweep_stops_an_orphan_gently_and_without_a_fixed_wait(self):
         tool = self.root / "comet"

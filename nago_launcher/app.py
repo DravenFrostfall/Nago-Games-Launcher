@@ -1,4 +1,4 @@
-"""Startup: single-instance lock, main() and the Qt application run loop."""
+"""Startup: main() and the Qt application run loop."""
 
 import os
 import signal
@@ -24,7 +24,7 @@ from .menus import NAGOEditMenuFilter
 from .prefix import _since_launch_ms
 from .display import invalidate_display_probe
 from .main_window import MainWindow
-from . import terminal_capture
+from . import instance, terminal_capture
 
 
 # Quit-path refcount pin: _run_app() parks (app, win) here so QApplication is
@@ -34,28 +34,10 @@ _PINNED_QT_ROOTS = None
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────
-# ── Single-instance lock ──────────────────────────────────────────────────────
-# A Linux abstract-namespace Unix socket, one name per user:
-# "\0nago-launcher-<uid>". Abstract names have no file behind them, so:
-#  • bind() IS the lock, and it's atomic — two NAGOs started at the same
-#    moment can't both win (the old connect → unlink → bind on a file in /tmp
-#    could: both saw no listener, the second unlinked the first's socket);
-#  • the kernel drops the name the instant the process dies, crash included
-#    — no stale socket to detect and clean up;
-#  • nothing in /tmp shared between users, no path to derive.
-# Second instance: bind fails with EADDRINUSE → connect, send "raise", exit.
-# The first instance listens through a QSocketNotifier on the GUI event loop
-# — no thread parked in accept() for the app's lifetime. Connections from
-# another user (abstract names have no file permissions) are ignored via
-# SO_PEERCRED. Abstract names are per network namespace, which a desktop
-# session shares.
-_INSTANCE_NAME = f"\0nago-launcher-{os.getuid()}"
-
-
 class _RaiseSignalEmitter(QObject):
     """Owns the listening socket; emits raise_window when a second instance
     asks. listen() needs the QApplication, so _run_app calls it."""
-    raise_window = pyqtSignal()
+    raise_window = pyqtSignal(str)      # the desktop's permission, or ""
 
     def __init__(self, srv: socket.socket):
         super().__init__()
@@ -68,6 +50,12 @@ class _RaiseSignalEmitter(QObject):
         self._notifier = QSocketNotifier(self._srv.fileno(),
                                          QSocketNotifier.Type.Read, self)
         self._notifier.activated.connect(self._on_ready)
+
+    def stop(self) -> None:
+        """Give the lock up: from here a new start opens a NAGO of its own."""
+        if self._notifier is not None:
+            self._notifier.setEnabled(False)
+        self._srv.close()
 
     def _on_ready(self, *_a) -> None:
         while True:
@@ -84,43 +72,18 @@ class _RaiseSignalEmitter(QObject):
                     if struct.unpack("3i", cred)[1] != os.getuid():
                         continue
                     conn.settimeout(0.5)
-                    if conn.recv(16).strip() == b"raise":
-                        self.raise_window.emit()
+                    asked = conn.recv(512)
+                    if asked[:16].strip() == b"raise":
+                        self.raise_window.emit(asked[16:].decode("ascii", "ignore"))
+                        conn.sendall(instance.OK)
                 except OSError:
                     pass
 
 
-def _acquire_instance_lock() -> socket.socket:
-    """Try to become the first instance; return the bound, listening socket.
-    Exits the process (sys.exit) if another instance is already running —
-    after asking it to raise its window."""
-    for _attempt in range(3):
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            srv.bind(_INSTANCE_NAME)
-            srv.listen(4)
-            return srv
-        except OSError:
-            srv.close()
-        # Name taken — another NAGO is running. Ask it to come forward.
-        try:
-            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c.settimeout(0.5)
-            c.connect(_INSTANCE_NAME)
-            c.sendall(b"raise")
-            c.close()
-            sys.exit(0)  # second instance — exit silently
-        except OSError:
-            # It was exiting between our bind and connect; try to take over.
-            time.sleep(0.1)
-    # Couldn't settle it (should not happen): run without the guard rather
-    # than refuse to start.
-    return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-
-
-def main():
-    # Single-instance check — exits here if another instance is running
-    _srv = _acquire_instance_lock()
+def main(lock: "socket.socket | None" = None):
+    # nago.py claims the lock before it loads this file. Exits here if another
+    # instance is running.
+    _srv = lock or instance.claim()
     # From here everything NAGO (and what it starts) prints also goes to the
     # logs drawer's Terminal tab (after the lock, so a second instance's
     # message stays plain).
@@ -130,7 +93,7 @@ def main():
     os.environ.setdefault("QT_QPA_PLATFORMTHEME", "")
     # NAGOStyle (installed in _run_app) wraps Fusion — no need to pre-set it here.
 
-    # _safe_excepthook is already installed at module level above.
+    # common.py has already installed _safe_excepthook.
 
     # Top-level guard: if anything raises before or after app.exec(), we catch it
     # here so the exception is never alive during interpreter shutdown.  Python 3.14
@@ -305,7 +268,7 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     # closeEvent, so yesterday's comet would still hold port 9977 and get
     # silently reused with an hours-stale access token. Path-scoped to
     # COMET_BIN, so Heroic's or a hand-run comet is never touched.
-    # NOTE: with two NAGO instances, the second would sweep the first's comet.
+    # A NAGO that is still closing keeps its comet, see sweep_orphan_comets.
     try:
         sweep_orphan_comets()
     except Exception:
@@ -319,6 +282,8 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     win.show()
     _window_opened = True
     win._quit_signals = _quit_on_signals(win)      # kept as long as the window
+    # Qt has used it by then. Left in place, every game would inherit it.
+    QTimer.singleShot(1000, lambda: os.environ.pop("XDG_ACTIVATION_TOKEN", None))
     if damaged:
         QTimer.singleShot(300, lambda: win.report_damaged_settings(damaged))
     QTimer.singleShot(400, win.offer_interrupted_restores)
@@ -341,6 +306,9 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
               activated=lambda: (win.search_box.clear(), win.search_box.clearFocus()))
 
     exit_code = app.exec()
+    # Before the wait below: with the lock still held, opening NAGO again
+    # reached this one, which has no window left to show.
+    _emitter.stop()
     try:
         win.finish_comets()
     except Exception as e:
@@ -349,8 +317,8 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     # Keep both wrappers alive until main calls os._exit(). Returning with
     # only local references would release QApplication as the frame unwinds.
     # Python 3.14 with SIP 13.11 walks every wrapper at this point, and one
-    # stale wrapper can segfault in cleanup_qobject. _NAGOThread workers have
-    # already stopped. Recheck teardown on Fedora with SIP 13.12 or newer.
+    # stale wrapper can segfault in cleanup_qobject. _NAGOThread workers may
+    # still be running, disconnected. Recheck teardown on Fedora with SIP 13.12 or newer.
     global _PINNED_QT_ROOTS
     _PINNED_QT_ROOTS = (app, win)
 

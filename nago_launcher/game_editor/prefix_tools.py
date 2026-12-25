@@ -2,7 +2,6 @@
 
 import datetime
 import sqlite3
-import subprocess
 import threading
 from pathlib import Path
 
@@ -33,11 +32,17 @@ from ..processes import (
     _prefix_run_log_footer, _prefix_run_log_header,
 )
 from ..wine_reg import _prefix_run_scale, _restore_tool_dpi
-from ..run_in_prefix import _RunInPrefixWorker
+from ..run_in_prefix import _RunInPrefixWorker, run_logged
 from ..stores import _classify_exe, scan_install_dir_for_store, steam_appid_from_exe_path
 from ..theme import _t
 from ..combos import NAGOComboBox, ProtonComboBox
 from .. import tooltips as tips
+
+
+def _tool_line(line: str) -> None:
+    """One line of Winetricks or Winecfg, for Logs › Proton."""
+    _NAGOLog.winetricks(line)
+    _winetricks_bridge.line_ready.emit(line)
 
 
 class PrefixTools:
@@ -482,6 +487,7 @@ class PrefixTools:
         class _WinetricksGUIWorker(_NAGOThread):
             finished_ok = pyqtSignal()
             failed      = pyqtSignal(str)
+            program     = "Winetricks"
 
             def __init__(self, cmd, env):
                 super().__init__()
@@ -490,19 +496,7 @@ class PrefixTools:
 
             def run(self):
                 try:
-                    proc = subprocess.Popen(
-                        self._cmd,
-                        env=self._env,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        errors="replace",
-                    )
-                    for line in proc.stdout:
-                        stripped = line.rstrip()
-                        _NAGOLog.winetricks(stripped)
-                        _winetricks_bridge.line_ready.emit(stripped)
-                    code = proc.wait()
+                    code = run_logged(self._cmd, env=self._env, on_line=_tool_line)
                     if code:
                         self.failed.emit(f"Winetricks exited with code {code}. See the Proton log.")
                     else:
@@ -563,6 +557,7 @@ class PrefixTools:
 
         class _WinecfgWorker(_NAGOThread):
             done = pyqtSignal(str)   # error string, "" on success
+            program = "Winecfg"
 
             def __init__(self, umu_bin, env):
                 super().__init__()
@@ -571,15 +566,8 @@ class PrefixTools:
 
             def run(self):
                 try:
-                    proc = subprocess.Popen(
-                        [self._umu_bin, "winecfg"], env=self._env,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                        text=True, errors="replace")
-                    for line in proc.stdout:
-                        stripped = line.rstrip()
-                        _NAGOLog.winetricks(stripped)
-                        _winetricks_bridge.line_ready.emit(stripped)
-                    code = proc.wait()
+                    code = run_logged([self._umu_bin, "winecfg"], env=self._env,
+                                      on_line=_tool_line)
                     self.done.emit(f"Winecfg exited with code {code}. See the Proton log." if code else "")
                 except Exception as e:
                     self.done.emit(str(e))

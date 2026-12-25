@@ -57,6 +57,11 @@ dropdowns, dialogs and the main window's rounded corners.
   one should stay. Try a transparent PNG as a hero and a large render as a cover.
 - [ ] Log out of KDE with NAGO in the tray and a game running, then check that
   its playtime was saved.
+- [ ] Quit NAGO while a real installer runs from Run File in Prefix: it should finish.
+- [ ] Quit after a GOG game with comet, open NAGO again at once and start a GOG
+  game: NAGO opens, and achievements still work.
+- [ ] With NAGO behind another window or in the tray, start it from the KDE menu:
+  it should come to the front.
 
 ## Launch and display measurements
 

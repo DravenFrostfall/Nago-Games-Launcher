@@ -44,6 +44,7 @@ from .processes import (
 from .wine_reg import _prefix_run_scale, _restore_tool_dpi
 from .run_in_prefix import _RunInPrefixWorker
 from .library_grid import _LibraryGrid
+from .threads import FinishThread
 from .removal import (
     _install_delete_target, _move_to_trash, _identity, prefix_delete_plan, _rmtree_checked,
     _safe_prefix_folder, _shader_cache_target, HISTORY_BACKUPS,
@@ -711,7 +712,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
             except RuntimeError:
                 pass
 
-        threading.Thread(target=_work, daemon=True).start()
+        FinishThread(_work).start()
 
     def _offer_permanent_delete(self, name, job):
         """The Trash refused folders the user chose to delete (Remove). Ask
@@ -753,7 +754,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
                 self.prefixes_changed.emit()
             except RuntimeError:
                 pass
-        threading.Thread(target=_work, daemon=True).start()
+        FinishThread(_work).start()
 
     def _delete_game(self, gid: int):
         if self._refuse_if_running(gid, "remove"):
@@ -851,7 +852,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
             left = _wipe_paths([cache], game, ids)
             if left:                    # no Trash there; the game builds a new one
                 _wipe_paths(left, game, ids, permanent=True)
-        threading.Thread(target=_work, daemon=True).start()
+        FinishThread(_work).start()
 
     def _history_backup(self, game: dict, on_done) -> None:
         """Back up a game's saves after it moves to History: ludusavi when it

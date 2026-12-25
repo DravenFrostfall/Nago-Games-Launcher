@@ -3,6 +3,7 @@
 import os
 import signal
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -15,6 +16,59 @@ from .processes import (
     _kill_wineserver_for_prefix_async, _nago_entries_running_in_prefix,
 )
 from .wine_reg import _scale_in_worker
+
+
+# Copies a program's output to NAGO. Once NAGO is gone it reads on into nothing.
+_RELAY = """import os
+heard = True
+while data := os.read(0, 65536):
+    while heard and data:
+        try:
+            data = data[os.write(1, data):]
+        except OSError:
+            heard = False
+"""
+
+
+def run_logged(cmd, *, env, on_line, cwd=None, on_proc=None) -> int:
+    """Run a program, pass on each line it prints and return its exit code.
+
+    The output goes through a small process that outlives NAGO. Straight
+    into NAGO's own pipe, an installer died at its next line of output when NAGO
+    was closed. A pipe and not a file, because Wine programs can end before the
+    ones they started: the output ends only when the last of them is gone."""
+    ours, theirs = os.pipe()
+    try:
+        relay = subprocess.Popen([sys.executable, "-I", "-S", "-c", _RELAY],
+                                 stdin=ours, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, errors="replace",
+                                 start_new_session=True)
+        try:
+            proc = subprocess.Popen(cmd, env=env, cwd=cwd, stdout=theirs,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        except BaseException:
+            os.close(theirs)
+            theirs = -1
+            relay.communicate()
+            raise
+    finally:
+        for fd in (ours, theirs):
+            if fd >= 0:
+                os.close(fd)
+    if on_proc is not None:
+        on_proc(proc)
+    # Keep ownership until exit even if output capture breaks. A
+    # failure signal releases the prefix and may start DPI recovery.
+    try:
+        with relay.stdout as lines:
+            for line in lines:
+                on_line(line.rstrip())
+        relay.wait()
+    except (OSError, RuntimeError) as exc:
+        _NAGOLog.session(f"[warn] prefix output unavailable: {type(exc).__name__}")
+    finally:
+        proc.wait()
+    return proc.returncode
 
 
 class _RunInPrefixWorker(_NAGOThread):
@@ -37,6 +91,7 @@ class _RunInPrefixWorker(_NAGOThread):
         self.returncode   = None
         self._umu_bin   = umu_bin
         self._exe_path  = exe_path
+        self.program    = Path(exe_path).name
         self._env       = env
         self._cwd       = cwd
         self._proc      = None
@@ -190,28 +245,8 @@ class _RunInPrefixWorker(_NAGOThread):
                 self._finish()
                 return
 
-            proc = subprocess.Popen(
-                cmd,
-                env=self._env,
-                cwd=self._cwd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                start_new_session=True,
-            )
-            self._set_proc(proc)
-            # Keep ownership until exit even if output capture breaks. A
-            # failure signal releases the prefix and may start DPI recovery.
-            try:
-                with proc.stdout:
-                    for line in proc.stdout:
-                        self._log(line.rstrip())
-            except (OSError, RuntimeError) as exc:
-                _NAGOLog.session(f"[warn] prefix output unavailable: {type(exc).__name__}")
-            finally:
-                proc.wait()
-            self.returncode = proc.returncode
+            self.returncode = run_logged(cmd, env=self._env, cwd=self._cwd,
+                                         on_proc=self._set_proc, on_line=self._log)
             self._finish()
         except Exception as e:
             if self._cancelled:

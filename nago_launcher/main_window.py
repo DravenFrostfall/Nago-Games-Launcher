@@ -3,6 +3,7 @@
 from contextlib import closing
 from datetime import datetime
 import html
+import os
 import sqlite3
 import threading
 import time
@@ -23,7 +24,8 @@ from .common import (
     _fmt_stamp_short, APP_NAME, build_display, CFG_PATH, NAGO_HOME,
     UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
 )
-from .threads import _NAGOThread
+from . import widgets_base
+from .threads import _NAGOThread, quit_must_wait
 from .save_safety import interrupted_restores, put_back, restore_folders
 from .saves_ui import _trash_only
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
@@ -125,7 +127,7 @@ class MainWindow(QMainWindow):
         self._resize_margin = 6
         self._force_quit = False   # set by _tray_quit to bypass tray-intercept in closeEvent
         self._signal_quit = False  # logout, shutdown or Ctrl+C (quit_from_signal)
-        self._save_wait = None     # timer while quitting waits for a save job
+        self._save_wait = None     # timer while quitting waits for a save job or removal
         self._confirmed_quit = False  # set when user clicks "Quit Anyway" in running-games dialog
         self.setMouseTracking(True)
         self._build()
@@ -166,8 +168,18 @@ class MainWindow(QMainWindow):
         # Neutral grey: the desktop draws this menu, light or dark.
         self._tray_quit_action.setIcon(ph_icon("sign-out", 16, "#a1a1aa") if icons else QIcon())
 
-    def _raise_window(self):
-        """Bring window to front — called when a second instance is launched."""
+    def _raise_window(self, token: str = ""):
+        """Bring window to front — called when a second instance is launched.
+
+        On Wayland no program may take the focus by itself. The desktop gave
+        the second start a token for it. Qt reads that from the environment."""
+        if token:
+            os.environ["XDG_ACTIVATION_TOKEN"] = token
+
+            def spent():
+                if os.environ.get("XDG_ACTIVATION_TOKEN") == token:
+                    del os.environ["XDG_ACTIVATION_TOKEN"]
+            QTimer.singleShot(1000, spent)
         if self.isHidden():
             self._tray_restore()
         else:
@@ -224,7 +236,7 @@ class MainWindow(QMainWindow):
 
     def quit_from_signal(self):
         """Logout, shutdown or Ctrl+C. Nobody may be there to answer, so
-        nothing is asked. A save backup or restore still gets to finish."""
+        nothing is asked. A save backup, restore or removal still gets to finish."""
         if self._save_wait is None:
             _NAGOLog.session("[quit] asked by the system")
             self._force_quit = self._confirmed_quit = self._signal_quit = True
@@ -329,16 +341,25 @@ class MainWindow(QMainWindow):
                 card = page._cards.get(gid)
                 running_names.append(card.game["name"] if card else f"{noun} #{gid}")
 
+        programs = _NAGOThread.programs()
+
         to_tray = (get_setting("tray_on_close", self.config) and not self._force_quit
                    and self._tray_available())
-        if running_names and not self._confirmed_quit and not to_tray:
-            game_list = "\n".join(f"  • {n}" for n in running_names)
+        if (running_names or programs) and not self._confirmed_quit and not to_tray:
+            parts = []
             hdr = ("\n\nYour display goes back to SDR when the game closes."
                    if any(_HDR_HOLDERS.values()) else "")
-            msg = (f"NAGO is still tracking:\n\n"
-                   f"{game_list}\n\n"
-                   f"Playtime so far is saved. Quitting now stops "
-                   f"tracking and skips post-exit commands and automatic backups.{hdr}")
+            if running_names:
+                game_list = "\n".join(f"  • {n}" for n in running_names)
+                parts.append(f"NAGO is still tracking:\n\n"
+                             f"{game_list}\n\n"
+                             f"Playtime so far is saved. Quitting now stops "
+                             f"tracking and skips post-exit commands and automatic backups.{hdr}")
+            if programs:
+                program_list = "\n".join(f"  • {n}" for n in programs)
+                parts.append(f"Running in a prefix:\n\n{program_list}\n\n"
+                             "This keeps running, but NAGO can't stop it after quitting.")
+            msg = "\n\n".join(parts)
             dlg = NAGOMessageBox(
                 "warning", "Still running", msg, self,
                 buttons=("Cancel", "Quit Anyway"), default_button="Cancel"
@@ -361,12 +382,13 @@ class MainWindow(QMainWindow):
             self._tray.show()
             return
 
-        # ── A save backup or restore is still running ─────────────────────────
-        # Cut off, a backup is lost and a restore leaves half of each save. Out
-        # of sight now, really closed once it is done.
-        if _NAGOThread.saves_busy():
+        # ── A save backup, restore or removal is still running ────────────────
+        # Cut off, a backup is lost, a restore leaves half of each save and a
+        # removed game leaves folders behind. Out of sight now, really closed
+        # once it is done.
+        if quit_must_wait():
             event.ignore()
-            self._quit_after_saves()
+            self._quit_after_jobs()
             return
 
         # Stop monitoring both grids and release Comet without killing the games.
@@ -388,39 +410,15 @@ class MainWindow(QMainWindow):
         for page in (self.library_page, self.tools_page):
             page._thumb_timer.stop()
 
-        # ── 2. Disconnect + stop all background QThreads ──────────────────────
-        # This prevents signals firing into widgets that are being deleted,
-        # which is a primary cause of SIP use-after-free crashes on shutdown.
-        all_worker_attrs = (
-            "_umu_worker",
-            "_worker", "_cworker", "_tw", "_steam_pt_worker",
-            "_umu_ver_worker", "_wt_worker", "_lud_worker",
-            "_upscaler_worker", "_winetricks_worker", "_run_in_prefix_worker",
-            "_comet_worker", "_gog_worker",
-            "_opti_worker", "_patcher_worker", "_asi_worker", "_reshade_worker",
-        )
-        for owner in (getattr(self, "_settings_page_obj", None), self.library_page, self.tools_page,
-                      self.library_page.lifecycle, self.tools_page.lifecycle):
-            if owner is None:
-                continue
-            for check in list(getattr(owner, "_tool_checks", {}).values()):
-                check.stop_safely(grace_ms=0)
-            for attr in all_worker_attrs:
-                w = getattr(owner, attr, None)
-                if w is None:
-                    continue
-                try:
-                    w.disconnect()
-                except Exception:
-                    pass
-                try:
-                    if w.isRunning():
-                        w.quit()
-                        if not w.wait(800):
-                            w.terminate()
-                            w.wait(200)
-                except Exception:
-                    pass
+        # ── 2. Disconnect every background worker ─────────────────────────────
+        # So none reports into a closing window. Never wait for one or stop it
+        # by force: the process ends right after this anyway, and a request to
+        # a slow server used to hold the quit up.
+        settings = getattr(self, "_settings_page_obj", None)
+        for check in list(getattr(settings, "_tool_checks", {}).values()):
+            check.stop_safely(grace_ms=0)
+        for worker in list(_NAGOThread._running):
+            worker.stop_safely(grace_ms=0)
 
         # Persist window geometry and the open page. Only here, not on every
         # page click: each save is a synced write to disk.
@@ -442,18 +440,27 @@ class MainWindow(QMainWindow):
         }, "last_view": view, "last_category_id": self._active_cat_id})
         super().closeEvent(event)
 
-    def _quit_after_saves(self):
-        _NAGOLog.session("[quit] waiting for a save backup or restore to finish")
+    def _quit_after_jobs(self):
+        _NAGOLog.session("[quit] waiting for a save backup, restore or removal to finish")
         self._hidden_for_game = False       # nothing brings the window back but the user
         self.hide()
         # A message box closing over the hidden window must not end NAGO early.
         QApplication.setQuitOnLastWindowClosed(False)
+        quiet = [0]
         timer = self._save_wait = QTimer(self)
         timer.setInterval(100)
 
         def check():
             opened = self.isVisible()       # NAGO was started again meanwhile
-            if not opened and _NAGOThread.saves_busy():
+            # A finished job may still have a question, e.g. when the Trash
+            # refused a folder. Give it one more round to appear.
+            asking = not self._signal_quit and isinstance(
+                QApplication.activeModalWidget(), widgets_base.NAGOMessageBox)
+            if not opened and (quit_must_wait() or asking):
+                quiet[0] = 0
+                return
+            quiet[0] += 1
+            if not opened and quiet[0] < 2:
                 return
             timer.stop()
             timer.deleteLater()

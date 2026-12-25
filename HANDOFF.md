@@ -57,15 +57,9 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   being backed up. sweep_shader_caches clears caches that older versions left.
   Rows are reused, so call _icon_changed when only the picture file changed.
   Tests are in cases_history.py.
-- **Startup and quit review, 25 Dec** — Reproduced, not fixed yet, waiting for the
-  owner's go-ahead. (1) closeEvent waits 800 ms for each busy worker, then
-  terminate()s it. (2) Starting NAGO while the old one still waits for comet does
-  nothing: the lock is held, nobody listens. When releasing it early,
-  sweep_orphan_comets must spare that comet. (3) Quitting doesn't warn about Run File
-  in Prefix, and the closed output pipe can kill the installer. (4) Quitting cuts a
-  permanent delete short. (5) A second start imports everything before it finds
-  the first (0.2 to 0.5 s, 0.02 s with an early check in nago.py). (6) It doesn't
-  pass XDG_ACTIVATION_TOKEN on, so KDE may not raise the window (not testable here).
+- **Startup and quit review, 25 Dec** — Done, see "Quitting, tray and startup".
+  Tests are in cases_quit.py. Bringing NAGO forward was checked in a real KWin 5.27
+  without a screen. Logout, a real installer and comet still need a desktop: TODO.md.
 - **Automatic tests** — .github/workflows/tests.yml runs the suite on every
   push to develop and main (Python 3.10 and 3.14). Check it after pushing.
   test_profiles.py runs each cases_*.py file in its own process, side by side.
@@ -156,9 +150,19 @@ A start and quit with nothing changed writes only a new terminal log: the open p
 is saved at quit, merge_save_config skips identical profiles, and the licenses
 of downloaded tools ship in licenses/ (add one there with each new tool).
 The one request at startup is Steam playtime, only with a key and Steam games.
-Keep it that way. comet gets SIGINT
-in closeEvent and app._run_app waits for its achievement upload (finish_comets) after
-the event loop ends. Never sweep comet inside closeEvent: that killed it mid-upload.
+Keep it that way.
+nago.py claims the lock in instance.py before it imports the app, so keep that file
+free of Qt. The second start sends "raise" plus XDG_ACTIVATION_TOKEN, which KWin
+needs to bring NAGO forward, and takes over when nobody answers.
+closeEvent never waits: workers are disconnected, not stopped or killed. Work that must
+finish keeps NAGO running out of sight (quit_must_wait: writes_saves workers and
+FinishThread, used for removals). Installers and tools in a prefix are asked about
+(program on the worker) and survive, because run_logged puts a small process between
+them and NAGO. Don't pipe them straight into NAGO again.
+comet gets SIGINT in closeEvent and app._run_app waits for its achievement upload
+(finish_comets) after the event loop ends and the lock is given up. Never sweep
+comet inside closeEvent: that killed it mid-upload. The sweep spares a comet whose
+own NAGO is still alive, and spawn_comet waits for that one to finish.
 With an HDR game running, hand_over_hdr starts a small shell process that
 outlives NAGO and restores SDR once the game's processes are gone. A second HDR
 game started from a reopened NAGO can still be switched to SDR by it.

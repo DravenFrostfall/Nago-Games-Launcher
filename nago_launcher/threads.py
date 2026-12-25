@@ -1,8 +1,38 @@
-"""_NAGOThread, the base class for every background worker."""
+"""_NAGOThread, the base class for every background worker, and what quitting
+has to know about background work."""
+
+import threading
 
 from PyQt6.QtCore import QMetaMethod, QThread
 
 from .logs import _NAGOLog
+
+
+class FinishThread(threading.Thread):
+    """A plain thread that quitting waits for, such as a removal: the game is
+    already gone from NAGO, so folders left halfway would stay for good."""
+    _open: set = set()
+
+    def __init__(self, target):
+        super().__init__(target=target, daemon=True)
+
+    def start(self):
+        FinishThread._open.add(self)
+        try:
+            super().start()
+        except RuntimeError:
+            FinishThread._open.discard(self)
+            raise
+
+    def run(self):
+        try:
+            super().run()
+        finally:
+            FinishThread._open.discard(self)
+
+
+def quit_must_wait() -> bool:
+    return _NAGOThread.saves_busy() or bool(FinishThread._open)
 
 
 class _NAGOThread(QThread):
@@ -43,6 +73,13 @@ class _NAGOThread(QThread):
     # True on a worker that writes a save backup or restores one: quitting
     # waits for it (MainWindow.closeEvent), a cut-off restore mixes two saves.
     writes_saves: bool = False
+    # Set on a worker that runs an installer or tool in a prefix: its name, for
+    # the question before quitting.
+    program: str = ""
+
+    @classmethod
+    def programs(cls) -> list:
+        return sorted(w.program for w in _NAGOThread._running if w.program)
 
     @classmethod
     def saves_busy(cls) -> bool:
