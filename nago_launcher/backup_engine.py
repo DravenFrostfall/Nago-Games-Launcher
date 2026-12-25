@@ -256,7 +256,8 @@ class _Session:
             shutil.rmtree(self.dir, ignore_errors=True)
 
     def run(self, args: list, timeout: int = 300, ok_empty: bool = False) -> dict:
-        """Run one Ludusavi --api command; returns its JSON. Raises EngineError
+        """Run one Ludusavi --api command; returns its JSON. Titles go after
+        "--", or one starting with a dash reads as an option. Raises EngineError
         when there is no JSON at all (ok_empty: return {} instead)."""
         cmd = [_bin(), "--config", str(self.dir), "--no-manifest-update"] + list(args)
         try:
@@ -306,7 +307,7 @@ def _save_counts(s: _Session, titles: list) -> dict:
     if not titles:
         return {}
     s.rewrite(titles=titles)
-    data = s.run(["backup", "--preview", "--api"] + titles, timeout=300, ok_empty=True)
+    data = s.run(["backup", "--preview", "--api", "--"] + titles, timeout=300, ok_empty=True)
     found = {t: _file_count(e) for t, e in _games(data).items()}
     return {t: found.get(t, 0) for t in titles}
 
@@ -327,7 +328,7 @@ _FUZZY_MAX = 8
 
 
 def _fuzzy(s: _Session, query: str) -> list:
-    data = s.run(["find", "--api", "--multiple", "--fuzzy", query], timeout=120, ok_empty=True)
+    data = s.run(["find", "--api", "--multiple", "--fuzzy", "--", query], timeout=120, ok_empty=True)
     items = [(t, float((e or {}).get("score") or 0)) for t, e in _games(data).items()]
     items = [x for x in items if x[1] >= _FUZZY_MIN]
     items.sort(key=lambda x: -x[1])
@@ -355,11 +356,11 @@ def match(game: dict) -> Match:
     if gog_id:
         steps.append(("GOG ID", True, ["--multiple", "--gog-id", gog_id]))
     if name:
-        steps.append(("exact name", True, [name]))
-        steps.append(("name", True, ["--multiple", "--normalized", name]))
+        steps.append(("exact name", True, ["--", name]))
+        steps.append(("name", True, ["--multiple", "--normalized", "--", name]))
     if folder and folder != name:
-        steps.append(("folder name", False, [folder]))
-        steps.append(("folder name", False, ["--multiple", "--normalized", folder]))
+        steps.append(("folder name", False, ["--", folder]))
+        steps.append(("folder name", False, ["--multiple", "--normalized", "--", folder]))
 
     result = Match()
     seen: dict = {}          # title -> files, in the order found
@@ -566,7 +567,7 @@ def preview(game: dict, title: str) -> dict:
     if not title:
         return {}
     with _Session(game, [title]) as s:
-        data = s.run(["backup", "--preview", "--api", title], timeout=300, ok_empty=True)
+        data = s.run(["backup", "--preview", "--api", "--", title], timeout=300, ok_empty=True)
     files = {}
     for e in _games(data).values():
         for p, info in ((e or {}).get("files") or {}).items():
@@ -608,15 +609,25 @@ def backup(game: dict, title: str, kind: str = "manual") -> dict:
     root.mkdir(parents=True, exist_ok=True)
     with _lock_for(game), _Session(game, [title], backup_path=root) as s:
         data = s.run(["backup", "--api", "--force", "--full-limit", _FULL_LIMIT,
-                      "--path", str(root), title], timeout=900)
+                      "--path", str(root), "--", title], timeout=900)
     overall = data.get("overall") or {}
-    n = sum(_file_count(e) for e in _games(data).values())
+    games = list(_games(data).values())
+    # A save deleted since the last backup is listed too, as Removed.
+    n = sum(_file_count(e) - sum(1 for i in ((e or {}).get("files") or {}).values()
+                                 if isinstance(i, dict) and i.get("change") == "Removed"
+                                 and not i.get("ignored")) for e in games)
     out = {"fileCount": n, "totalBytes": int(overall.get("totalBytes", 0) or 0),
            "anyFailed": bool((data.get("errors") or {}).get("someGamesFailed")),
-           "title": title, "root": str(root), "kind": kind}
+           "title": title, "root": str(root), "kind": kind,
+           # Same as the newest backup: Ludusavi made no new one.
+           "unchanged": bool(n) and all((e or {}).get("change") == "Same" for e in games)}
     _NAGOLog.session(f"[backup] {game.get('name')!r} as {title!r} ({kind}): "
-                     f"{n} files, {out['totalBytes']} bytes")
+                     f"{n} files, {out['totalBytes']} bytes"
+                     + (", unchanged" if out["unchanged"] else ""))
     return out
+
+
+backup.writes_saves = True
 
 
 # ── Versions ──────────────────────────────────────────────────────────────────
@@ -685,7 +696,7 @@ def _version_time(v):
 def _list_versions(s, kind, root, legacy, t, *, exact=False):
     from datetime import datetime
     out = []
-    data = s.run(["backups", "--api", "--path", str(root), t],
+    data = s.run(["backups", "--api", "--path", str(root), "--", t],
                  timeout=120, ok_empty=True)
     g = _games(data)
     entry = g.get(t)
@@ -802,7 +813,7 @@ def restore_plan(game: dict, title: str, version: dict | None = None) -> dict:
     if version and version.get("name") and version["name"] != ".":
         args += ["--backup", version["name"]]
     with _Session(game, [title], backup_path=root) as s:
-        data = s.run(args + [title], timeout=300, ok_empty=True)
+        data = s.run(args + ["--", title], timeout=300, ok_empty=True)
     plan = _plan_from(game, data)
     _check_recovery(game, title, version, plan)
     return plan
@@ -841,7 +852,7 @@ def backup_names(game: dict, title: str, root) -> set:
     """Names of the backups Ludusavi sees in one folder (after an index
     edit, to check it still reads it)."""
     with _Session(game, [title], backup_path=Path(root)) as s:
-        data = s.run(["backups", "--api", "--path", str(root), title],
+        data = s.run(["backups", "--api", "--path", str(root), "--", title],
                      timeout=60, ok_empty=True)
     g = _games(data)
     entry = g.get(title) or (next(iter(g.values())) if len(g) == 1 else None)
@@ -856,7 +867,7 @@ def version_size(game: dict, title: str, root: str, name: str) -> tuple:
     if name and name != ".":
         args += ["--backup", name]
     with _Session(game, [title], backup_path=Path(root)) as s:
-        data = s.run(args + [title], timeout=120, ok_empty=True)
+        data = s.run(args + ["--", title], timeout=120, ok_empty=True)
     count = sum(len((e or {}).get("files") or {}) for e in _games(data).values())
     return count, int((data.get("overall") or {}).get("totalBytes", 0) or 0)
 
@@ -883,7 +894,7 @@ def restore(game: dict, title: str, version: dict | None = None, approved=None) 
     sel = ["--backup", version["name"]] if version and version.get("name") not in (None, "", ".") else []
     with _lock_for(game), _Session(game, [title], backup_path=root) as s:
         plan = _plan_from(game, s.run(["restore", "--preview", "--api", "--path", str(root)]
-                                      + sel + [title], timeout=300, ok_empty=True))
+                                      + sel + ["--", title], timeout=300, ok_empty=True))
         _check_recovery(game, title, version, plan)
         if (version or {}).get("recovery") and approved is None:
             raise EngineError("Review this previous installation before restoring.")
@@ -899,7 +910,7 @@ def restore(game: dict, title: str, version: dict | None = None, approved=None) 
                 _NAGOLog.session(f"[backup][restore] redirect {rd['source']} -> {rd['target']}")
         _verify_restore_prefix(game)
         with rollback_files(plan["files"]):
-            data = s.run(["restore", "--api", "--force", "--path", str(root)] + sel + [title],
+            data = s.run(["restore", "--api", "--force", "--path", str(root)] + sel + ["--", title],
                          timeout=900)
             failed = any((data.get("errors") or {}).values())
             restored = sum(_file_count(e) for e in _games(data).values())
@@ -910,6 +921,9 @@ def restore(game: dict, title: str, version: dict | None = None, approved=None) 
             "totalBytes": int(overall.get("totalBytes", 0) or 0),
             "anyFailed": bool((data.get("errors") or {}).get("someGamesFailed")),
             "redirected": bool(plan["redirects"])}
+
+
+restore.writes_saves = True
 
 
 # ── Cleanup of the old approach ───────────────────────────────────────────────

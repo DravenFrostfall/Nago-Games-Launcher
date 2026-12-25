@@ -538,6 +538,173 @@ class SaveSafety(DesktopCase):
         self.assertTrue(row["last_auto_backup"])
         self.assertFalse(row["last_backup"])
 
+    def test_path_added_later_does_not_block_older_backups(self):
+        saves_ui.raw_backup(self.game, [self.a])
+        old = saves_ui.raw_source(self.game)
+        self.a.write_text("newer")
+        self.assertFalse(saves_ui.raw_matches_live(old, [self.a, self.b]))
+        self.assertEqual(saves_ui.raw_restore(self.game, [self.a, self.b])["restored"], 1)
+        self.assertEqual((self.a.read_text(), self.b.read_text()), ("first", "second"))
+        with self.assertRaisesRegex(ValueError, "none of the current"):
+            saves_ui.raw_restore(self.game, [self.b])
+
+    def test_path_inside_another_one_is_copied_once(self):
+        folder = self.root / "saves"
+        folder.mkdir()
+        (folder / "slot").write_text("one")
+        for paths in ([folder, folder / "slot"], [folder / "slot", folder]):
+            self.assertEqual(saves_ui.raw_backup(self.game, paths)["fileCount"], 1)
+            (folder / "slot").write_text("two")
+            saves_ui.raw_restore(self.game, paths)
+            self.assertEqual((folder / "slot").read_text(), "one")
+
+    def test_folder_added_around_a_saved_file_keeps_older_backups(self):
+        folder = self.root / "saves"
+        folder.mkdir()
+        (folder / "slot").write_text("one")
+        saves_ui.raw_backup(self.game, [folder / "slot"])
+        (folder / "slot").write_text("two")
+        saves_ui.raw_restore(self.game, [folder, folder / "slot"])
+        self.assertEqual((folder / "slot").read_text(), "one")
+
+    def test_links_in_a_save_folder_are_skipped_not_followed(self):
+        folder, linked = self.root / "saves", self.root / "elsewhere"
+        folder.mkdir()
+        linked.mkdir()
+        (linked / "big").write_text("x")
+        (folder / "z:").symlink_to(linked)
+        with self.assertRaisesRegex(ValueError, "only holds links"):
+            saves_ui.raw_backup(self.game, [folder])
+        (folder / "slot").write_text("one")
+        result = saves_ui.raw_backup(self.game, [folder])
+        self.assertEqual((result["fileCount"], result["links"]), (1, 1))
+        (folder / "slot").write_text("two")
+        saves_ui.raw_restore(self.game, [folder])
+        self.assertEqual((folder / "slot").read_text(), "one")
+        self.assertTrue((folder / "z:").is_symlink())
+
+    def test_a_picked_link_is_backed_up_and_stays_a_link(self):
+        link, file_link = self.root / "link", self.root / "file link"
+        folder = self.root / "real"
+        folder.mkdir()
+        (folder / "slot").write_text("one")
+        link.symlink_to(folder)
+        file_link.symlink_to(self.a)
+        saves_ui.raw_backup(self.game, [link, file_link])
+        (folder / "slot").write_text("two")
+        self.a.write_text("two")
+        saves_ui.raw_restore(self.game, [link, file_link])
+        self.assertEqual(((folder / "slot").read_text(), self.a.read_text()), ("one", "first"))
+        self.assertTrue(link.is_symlink() and file_link.is_symlink())
+
+    def test_half_a_backup_from_a_crash_is_cleared(self):
+        half = saves_ui.raw_root(self.game) / ".new-dead" / "snapshot"
+        half.mkdir(parents=True)
+        saves_ui.raw_backup(self.game, [self.a])
+        self.assertFalse(half.parent.exists())
+        self.assertEqual(len(saves_ui.raw_versions(self.game)), 1)
+
+    def test_cut_off_restore_can_be_put_back(self):
+        self.b.write_text("half")
+        work = save_safety.NAGO_SAVE_BACKUPS / "recovery" / "x"
+        work.mkdir(parents=True)
+        (work / "0").write_text("before")
+        new = self.root / "new"
+        new.write_text("kept")
+        (work / "files.json").write_text(json.dumps({str(self.a): "0", str(new): None}))
+        copying = work.parent / "still-copying"
+        copying.mkdir()
+        self.assertEqual(save_safety.interrupted_restores(), [work])
+        self.assertFalse(copying.exists())
+        self.assertEqual(save_safety.restore_folders(work), [str(self.root)])
+        self.assertEqual(save_safety.put_back(work), [])
+        self.assertEqual((self.a.read_text(), new.read_text()), ("before", "kept"))
+        self.assertEqual(save_safety.interrupted_restores(), [])
+
+    def test_put_back_keeps_the_copy_when_a_folder_is_missing(self):
+        work = save_safety.NAGO_SAVE_BACKUPS / "recovery" / "x"
+        work.mkdir(parents=True)
+        (work / "0").write_text("before")
+        gone = self.root / "drive" / "save"
+        (work / "files.json").write_text(json.dumps({str(gone): "0"}))
+        self.assertEqual(save_safety.put_back(work), [str(gone)])
+        self.assertFalse(gone.parent.exists())
+        self.assertTrue((work / "0").exists())
+
+    def test_ludusavi_folder_names(self):
+        for title, folder in (("F.E.A.R.", "F.E.A.R_"), (".hack//G.U.", "_hack__G.U_"),
+                              ("Demo: Two", "Demo_ Two"), ("Demo", "Demo"),
+                              ("***", "ludusavi-renamed-Kioq")):
+            self.assertEqual(saves_ui.ludusavi_folder_name(title), folder)
+            mapping = self.root / "lud" / folder / "mapping.yaml"
+            mapping.parent.mkdir(parents=True)
+            mapping.write_text("")
+            self.assertEqual(saves_ui.ludusavi_backup_folder(str(self.root / "lud"), title), mapping.parent)
+
+    def test_ludusavi_backup_with_nothing_new_says_so(self):
+        def backup(change, *files):
+            data = {"games": {"-K-": {"change": change, "files": {
+                str(i): {"change": c} for i, c in enumerate(files)}}}}
+            with patch.object(engine, "_Session") as session:
+                run = session.return_value.__enter__.return_value.run
+                run.return_value = data
+                result = engine.backup(self.game, "-K-")
+            self.assertEqual(run.call_args.args[0][-2:], ["--", "-K-"])
+            return result["fileCount"], result["unchanged"]
+        self.assertEqual(backup("Same", "Same", "Same"), (2, True))
+        self.assertEqual(backup("Different", "Same", "Removed"), (1, False))
+        self.assertEqual(backup("New", "New"), (1, False))
+
+    def slow_backup(self):
+        """Edit Game with a Custom paths backup held open until release()."""
+        import threading
+        gate, real = threading.Event(), saves_ui.raw_backup
+        self.addCleanup(gate.set)
+        self.replace(saves_ui, "raw_backup", side_effect=lambda *a: (gate.wait(5), real(*a))[1])
+        con = self.connect()
+        con.execute("INSERT INTO games(id,name,exe_path,game_type,use_ludusavi,custom_save_paths) "
+                    "VALUES (1,'Demo','/g','native',0,?)", (json.dumps([str(self.a)]),))
+        con.commit()
+        from nago_launcher.game_dialog import GameDialog
+        dialog = GameDialog({}, db.db_get_game(1))
+        dialog._bk_backup_btn.click()
+        return dialog, gate
+
+    def saves_done(self):
+        from nago_launcher.threads import _NAGOThread
+        for _ in range(100):
+            if not _NAGOThread.saves_busy():
+                return
+            QTest.qWait(20)
+        self.fail("The save job never finished")
+
+    def test_switching_the_source_does_not_end_a_running_backup(self):
+        from nago_launcher.threads import _NAGOThread
+        dialog, gate = self.slow_backup()
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(_NAGOThread.saves_busy())
+        for source in (0, 1):
+            dialog._bk_source_bar.changed.emit(source)
+            QTest.qWait(20)
+            self.assertFalse(dialog._bk_backup_btn.isEnabled())
+            self.assertFalse(dialog._bk_restore_btn.isEnabled())
+            self.assertIs(dialog._bk_state_stack.currentWidget(), dialog._bk_status)
+        gate.set()
+        self.saves_done()
+        self.assertTrue(dialog._bk_backup_btn.isEnabled())
+        self.assertIs(dialog._bk_state_stack.currentWidget(), dialog._bk_tiles_row)
+        self.assertTrue(dialog._bk_manual_lbl.text().startswith("Backed up"))
+
+    def test_backup_is_recorded_after_its_window_is_gone(self):
+        from PyQt6 import sip
+        dialog, gate = self.slow_backup()
+        sip.delete(dialog)
+        gate.set()
+        self.saves_done()
+        row = db.db_get_game(1)
+        self.assertTrue(row["last_backup"])
+        self.assertEqual(row["backup_summary"], "1 file(s) (0.0 MB) — manual")
+
     def test_restoring_the_same_saves_asks_nothing(self):
         from nago_launcher.game_editor import backups
         saves_ui.raw_backup(self.game, [self.a])

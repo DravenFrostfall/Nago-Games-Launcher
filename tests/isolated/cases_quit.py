@@ -120,6 +120,80 @@ class QuitTests(WindowCase):
         self.assertIn("Mod Manager", self.box.call_args.args[2])
         self.assertFalse(self.win._tray.isVisible())
 
+    def save_job(self):
+        from nago_launcher import backup_ui
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def job():
+            gate.wait(5)
+        job.writes_saves = True
+        backup_ui.run_job(job)
+        return gate
+
+    def test_quitting_waits_for_a_save_job(self):
+        self.win.show()
+        gate = self.save_job()
+        self.assertFalse(self.close())
+        self.assertTrue(self.win.isHidden())
+        self.assertFalse(self.app.quitOnLastWindowClosed())
+        closed = self.replace(self.win, "close")
+        QTest.qWait(250)
+        closed.assert_not_called()
+        gate.set()
+        QTest.qWait(400)
+        closed.assert_called_once()
+        self.assertTrue(self.app.quitOnLastWindowClosed())
+        self.assertTrue(self.close())
+        self.box.assert_not_called()
+
+    def test_quitting_a_hidden_window_ends_the_app(self):
+        from PyQt6.QtCore import QTimer
+        for saving in (False, True):
+            with self.subTest(saving=saving):
+                self.win.show()
+                self.win.hide()
+                if saving:
+                    QTimer.singleShot(300, self.save_job().set)
+                QTimer.singleShot(0, self.win._tray_quit)
+                stuck = QTimer(self.win, singleShot=True)
+                stuck.timeout.connect(lambda: self.app.exit(9))
+                stuck.start(5000)
+                self.assertEqual(self.app.exec(), 0)
+                stuck.stop()
+
+    def test_opening_nago_again_calls_off_the_quit(self):
+        self.win.show()
+        gate = self.save_job()
+        self.assertFalse(self.close())
+        closed = self.replace(self.win, "close")
+        self.win._raise_window()
+        gate.set()
+        QTest.qWait(400)
+        closed.assert_not_called()
+        self.assertTrue(self.win.isVisible())
+        self.assertFalse(self.win._force_quit)
+
+    def test_interrupted_restore_is_offered_at_startup(self):
+        from nago_launcher import save_safety
+        self.replace(save_safety, "NAGO_SAVE_BACKUPS", self.root / "gamesaves")
+        save = self.root / "save"
+        trash = self.replace(main_window, "_trash_only", return_value="")
+        for answer, text in (("Keep as is", "half"), ("", "half"), ("Put back", "before")):
+            work = self.root / "gamesaves" / "recovery" / "x"
+            work.mkdir(parents=True, exist_ok=True)
+            (work / "0").write_text("before")
+            (work / "files.json").write_text(json.dumps({str(save): "0"}))
+            save.write_text("half")
+            trash.reset_mock()
+            # A dismissed box still reports its default button.
+            self.box.return_value.exec.return_value = bool(answer)
+            self.box.return_value.result_label.return_value = answer or "Put back"
+            self.win.offer_interrupted_restores()
+            self.assertEqual(save.read_text(), text)
+            self.assertEqual(trash.called, answer == "Keep as is")
+            self.assertEqual(work.exists(), answer != "Put back")
+
     def test_quit_lets_comet_sync_before_the_sweep(self):
         """The sweep used to kill comet in the middle of its achievement upload."""
         done = self.root / "synced"

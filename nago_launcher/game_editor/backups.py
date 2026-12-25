@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 
+from PyQt6 import sip
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtWidgets import (
     QGraphicsOpacityEffect, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
@@ -32,7 +33,26 @@ from ..widgets import NAGOChoiceBar, _tight_btn
 from .. import tooltips as tips
 
 
+def _record_backup(gid, result: dict, custom: bool) -> None:
+    """Note a new backup's date and size. Apart from the window, which may be
+    closed before the backup is done."""
+    import datetime as _dt
+    n = result.get("fileCount", 0)
+    if not gid or not n or result.get("unchanged") or result.get("anyFailed"):
+        return
+    mb = result.get("totalBytes", 0) / (1024 * 1024)
+    try:
+        editor_data.update_backup(
+            gid, last_backup=result.get("stamp") or _fmt_stamp_short(_dt.datetime.now()),
+            backup_location="manual" if custom else "",
+            backup_summary=f"{n} file(s) ({mb:.1f} MB)" + (" — manual" if custom else ""))
+    except Exception as e:
+        _NAGOLog.session(f"[warn] _record_backup: {e}")
+
+
 class GameBackups:
+    _bk_busy = None         # the status text while a backup or restore runs ("" = none)
+
     def _restore_blocked_by_running(self) -> bool:
         """A running game rewrites its saves on its next autosave or on quit,
         so restoring under it is lost work at best. The backups window still
@@ -662,6 +682,16 @@ class GameBackups:
         self._bk_vers, self._bk_vers_title = None, None
 
     def _refresh_backup_card(self):
+        self._refresh_backup_tiles()
+        if self._bk_busy is not None:
+            # Switching the source or a finished listing refreshes the card too.
+            # Neither ends the backup or restore that is running.
+            self._bk_backup_btn.setEnabled(False)
+            self._bk_restore_btn.setEnabled(False)
+            if self._bk_busy:
+                self._bk_show_status(self._bk_busy)
+
+    def _refresh_backup_tiles(self):
         if getattr(self, "_bk_list_seen", False):
             self._bk_list_load()
         installed = bool(find_ludusavi())
@@ -815,6 +845,7 @@ class GameBackups:
         self._bk_state_stack.setCurrentWidget(self._bk_status)
 
     def _bk_set_busy(self, busy: bool, msg: str = ""):
+        self._bk_busy = msg if busy else None
         if busy:
             self._bk_backup_btn.setEnabled(False)
             self._bk_restore_btn.setEnabled(False)
@@ -907,25 +938,26 @@ class GameBackups:
             self._bk_match_box.showPopup()
             return
         self._bk_set_busy(True, "Backing up…")
+
+        def _done(r: dict, gid=self.game["id"]):
+            _record_backup(gid, r, custom=False)
+            if not sip.isdeleted(self):
+                self._bk_backup_done(r)
         run_job(_engine.backup, dict(self.game), title, "manual",
-                on_done=self._bk_backup_done, on_failed=self._on_backup_failed)
+                on_done=_done, on_failed=self._on_backup_failed)
 
     def _bk_backup_done(self, r: dict):
-        import datetime as _dt
         self._bk_forget_versions()
         _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
         self._bk_list_key = None
+        self._bk_set_busy(False)
         if r.get("anyFailed") or not r.get("fileCount"):
-            self._refresh_backup_card()
             self._bk_flash("Backup incomplete. Some files failed." if r.get("anyFailed") else
                            "Nothing backed up: the match found no save files", ok=False)
             return
         mb = r.get("totalBytes", 0) / (1024 * 1024)
-        summary = f"{r['fileCount']} file(s) ({mb:.1f} MB)"
-        self._bk_db_write(last_backup=_fmt_stamp_short(_dt.datetime.now()),
-                          backup_location="", backup_summary=summary)
-        self._refresh_backup_card()
-        self._bk_flash(f"Backed up — {summary}", ok=True)
+        self._bk_flash("Already backed up" if r.get("unchanged") else
+                       f"Backed up — {r['fileCount']} file(s) ({mb:.1f} MB)", ok=True)
 
     # ── Manual raw-copy backup ────────────────────────────────────────────────
 
@@ -1002,36 +1034,35 @@ class GameBackups:
         """Start ManualBackupWorker with the given paths."""
         self._bk_set_busy(True, "Backing up (manual)...")
         self._manual_worker = ManualBackupWorker(self.game, paths)
+        self._manual_worker.done.connect(
+            lambda r, gid=self.game.get("id"): _record_backup(gid, r, custom=True))
         self._manual_worker.done.connect(self._on_manual_backup_done)
         self._manual_worker.failed.connect(self._on_manual_backup_failed)
         self._manual_worker.finished.connect(self._manual_worker.deleteLater)
         self._manual_worker.start_or_fail(self._on_manual_backup_failed)
 
     def _on_manual_backup_done(self, result: dict):
-        import datetime as _dt
         fc   = result.get("fileCount", 0)
         mb   = result.get("totalBytes", 0) / (1024 * 1024)
-        stamp = result.get("stamp", _fmt_stamp_short(_dt.datetime.now()))
-        summary = f"{fc} file(s) ({mb:.1f} MB) — manual"
         _NAGOLog.session(
             f"[manual-backup] done  game='{self.game.get('name','')}'"
             f"  files={fc}  size={mb:.2f} MB  dest='{result.get('dest','')}'"
         )
-        if result.get("unchanged"):
-            self._refresh_backup_card()
-            self._bk_flash("Already backed up", ok=True)
-            return
-        self._bk_db_write(last_backup=stamp, backup_location="manual",
-                          backup_summary=summary)
-        self._refresh_backup_card()
-        self._bk_flash(f"Backed up — {fc} file(s) ({mb:.1f} MB)", ok=True)
+        self._bk_set_busy(False)
+        links = result.get("links", 0)
+        text = "Already backed up" if result.get("unchanged") else "Backed up"
+        if links:
+            text += f", {links} link{'s' if links != 1 else ''} skipped"
+        elif not result.get("unchanged"):
+            text += f" — {fc} file(s) ({mb:.1f} MB)"
+        self._bk_flash(text, ok=True)
 
     def _on_manual_backup_failed(self, msg: str):
         _NAGOLog.session(
             f"[manual-backup] failed  game='{self.game.get('name','')}'"
             f"  reason={msg}"
         )
-        self._refresh_backup_card()
+        self._bk_set_busy(False)
         self._bk_flash("Backup failed", ok=False)
         NAGOMessageBox.warning(self, "Manual Backup Failed", msg)
 
@@ -1164,14 +1195,14 @@ class GameBackups:
         _NAGOLog.session(
             f"[manual-restore] done  game='{self.game.get('name','')}'  files={n}"
         )
-        self._refresh_backup_card()
+        self._bk_set_busy(False)
         self._bk_flash(f"Restored {n} file(s)", ok=True)
 
     def _on_manual_restore_failed(self, msg: str):
         _NAGOLog.session(
             f"[manual-restore] failed  game='{self.game.get('name','')}'  reason={msg}"
         )
-        self._refresh_backup_card()
+        self._bk_set_busy(False)
         self._bk_flash("Restore failed", ok=False)
         NAGOMessageBox.warning(self, "Restore Failed", msg)
 
@@ -1179,7 +1210,7 @@ class GameBackups:
         _NAGOLog.session(
             f"[ludusavi][backup] failed for '{self.game.get('name', '')}'  reason: {msg}"
         )
-        self._refresh_backup_card()
+        self._bk_set_busy(False)
         self._bk_flash("Backup failed", ok=False)
         NAGOMessageBox.warning(self, "Backup Failed", msg)
 
@@ -1269,7 +1300,7 @@ class GameBackups:
             self.prefix_modified.emit(self.game["prefix_path"])
         _SAVE_LIST_CACHE.pop(self.game.get("id"), None)
         self._bk_list_key = None
-        self._refresh_backup_card()
+        self._bk_set_busy(False)
         n = r.get("fileCount", 0)
         mb = r.get("totalBytes", 0) / (1024 * 1024)
         if not n:
@@ -1283,6 +1314,6 @@ class GameBackups:
         _NAGOLog.session(
             f"[ludusavi][restore] failed for '{self.game.get('name', '')}'  reason: {msg}"
         )
-        self._refresh_backup_card()
+        self._bk_set_busy(False)
         self._bk_flash("Restore failed", ok=False)
         NAGOMessageBox.warning(self, "Restore Failed", msg)

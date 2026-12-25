@@ -888,6 +888,7 @@ class LibraryPage(QWidget, LibraryThumbnails):
                     return {"fileCount": 0, "title": m.title}
                 title = m.title
             return _engine.backup(game, title, "manual")
+        _job.writes_saves = True
 
         def _done(r: dict):
             if r.get("anyFailed"):

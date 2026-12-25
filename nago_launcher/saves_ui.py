@@ -29,14 +29,25 @@ from .threads import _NAGOThread
 from . import tooltips as tips
 
 
-def _ludusavi_sanitize_title(title: str) -> str:
-    """Mirror ludusavi's backup-folder naming: invalid filename characters are
-    replaced with '_'. Used only as a first guess for the backup folder — the
-    result is always verified against the filesystem (with a scan fallback), so
-    an imperfect match here is self-correcting."""
+def ludusavi_folder_name(title: str) -> str:
+    """The folder Ludusavi keeps a title's backups in (its own rules, 0.31)."""
+    name = "".join("_" if c in '\\/:*?"<>|\0' else c for c in title)
+    if name.startswith("."):
+        name = "_" + name[1:]
+    if name.endswith("."):
+        name = name[:-1] + "_"
+    if not name.strip("_"):
+        import base64
+        name = "ludusavi-renamed-" + base64.b64encode(title.encode()).decode().replace("/", "_")
+    return name
+
+
+def _safe_name(title: str) -> str:
+    """A folder name for NAGO's own copies. Not Ludusavi's rules: old copies in
+    gamesaves/manual were filed under this, so it has to stay as it is."""
     invalid = '\\/:*?"<>|\0'
     name = "".join("_" if c in invalid else c for c in title)
-    return name.rstrip(" .")   # ludusavi trims trailing spaces/dots
+    return name.rstrip(" .")
 
 
 def legacy_title_users(game: dict, title: str) -> "list[str] | None":
@@ -48,8 +59,8 @@ def legacy_title_users(game: dict, title: str) -> "list[str] | None":
     every entry matched to that title. Codex's safety pass refused every
     delete there ("may belong to another game") even when no other entry
     could; this is the check the code had before, with History added."""
-    want = _ludusavi_sanitize_title(title or "").casefold()
-    if not want:
+    want = ludusavi_folder_name(title or "").casefold()
+    if not title:
         return None
     gid = game.get("id")
     key = str(game.get("backup_key") or gid or "")
@@ -71,7 +82,7 @@ def legacy_title_users(game: dict, title: str) -> "list[str] | None":
         if key and str(bkey or "") == key:
             continue        # this game's own History record
         mine = (ltitle or "").strip() or (name or "").strip()
-        if _ludusavi_sanitize_title(mine).casefold() == want:
+        if ludusavi_folder_name(mine).casefold() == want:
             out.append(name or "another entry")
     return out
 
@@ -520,7 +531,7 @@ def ludusavi_backup_folder(root: str, title: str) -> "Path | None":
     """<root>/<title folder> when it holds a ludusavi index, else None."""
     if not (root and title):
         return None
-    p = Path(root) / _ludusavi_sanitize_title(title)
+    p = Path(root) / ludusavi_folder_name(title)
     return p if (p / "mapping.yaml").is_file() else None
 
 
@@ -737,7 +748,7 @@ def raw_root(game):
 
 def raw_name(game) -> str:
     """The game's folder name for its backups."""
-    name = _ludusavi_sanitize_title((game.get("name") or "").strip()).lstrip(". ")
+    name = _safe_name((game.get("name") or "").strip()).lstrip(". ")
     return name.encode()[:200].decode(errors="ignore").rstrip(" .") or "Game"
 
 
@@ -790,7 +801,7 @@ def _raw_list(game) -> list:
     if not found:
         # Older still: one copy filed under the title alone. It may be another
         # game's, so it can be restored but not deleted from here.
-        title = _ludusavi_sanitize_title((game.get("name") or "").strip())
+        title = _safe_name((game.get("name") or "").strip())
         old = NAGO_MANUAL_BACKUPS / title
         if title and old.is_dir() and not old.is_symlink() and any(old.iterdir()):
             found = [entry(old, read_only=True)]
@@ -876,11 +887,19 @@ def _raw_same(files: dict, folder: Path) -> bool:
     return kept.keys() == files.keys() and all(_same_file(files[k], kept[k]) for k in files)
 
 
+def _held(source: Path, paths: list) -> list:
+    """The save paths this backup has a copy of. One added since isn't in it."""
+    held = [p for p in paths if (source / Path(p).name).exists()]
+    if not held:
+        raise ValueError("This backup has none of the current save paths in it.")
+    return _save_paths(held)
+
+
 def raw_matches_live(source: Path, paths: list) -> bool:
     """Restoring `source` would change nothing."""
     try:
         return all(_same_file(item, dst / item.relative_to(source / dst.name))
-                   for dst in _save_paths(paths) for item in _files(source / dst.name))
+                   for dst in _held(source, paths) for item in _files(source / dst.name))
     except (OSError, ValueError):
         return False
 
@@ -889,19 +908,31 @@ def _save_paths(paths):
     paths = [Path(p).expanduser() for p in paths]
     if not paths or any(not p.is_absolute() or not p.name or ".." in p.parts for p in paths):
         raise ValueError("Choose absolute save paths.")
+    # A path inside another one is already copied with it. Twice in a backup, the
+    # two would be written over each other on restore.
+    real = [p.resolve() for p in paths]
+    paths = [p for i, p in enumerate(paths)
+             if not any(real[i].is_relative_to(r) and (real[i] != r or j < i)
+                        for j, r in enumerate(real) if j != i)]
     if len({p.name for p in paths}) != len(paths):
         raise ValueError("Two save paths end in the same name.")
     return paths
 
 
-def _files(path):
+def _files(path, links=None):
+    """Every file in path. A link is an error, unless `links` is a list: then it
+    is added there and left alone. Following one could copy a whole drive (Wine
+    links z: to /)."""
     if path.is_symlink():
-        raise ValueError(f"Linked save item requires an explicit path: {path}")
+        if links is None:
+            raise ValueError(f"Unexpected link: {path}")
+        links.append(path)
+        return
     if path.is_file():
         yield path
     elif path.is_dir():
         for child in path.iterdir():
-            yield from _files(child)
+            yield from _files(child, links)
     else:
         raise ValueError(f"Missing or unsupported save path: {path}")
 
@@ -920,16 +951,26 @@ def raw_backup(game, paths, kind="manual"):
         if any(p.is_symlink() for p in (root, parent, root.parent / "raw")):
             raise ValueError("Unsafe backup folder.")
         own = root.parent.resolve()
-        files = {}
-        for src in _save_paths(paths):
-            if own.is_relative_to(src.resolve()) or src.resolve().is_relative_to(own):
+        files, links = {}, []
+        for path in _save_paths(paths):
+            src = path.resolve()            # a picked link means what it points to
+            if own.is_relative_to(src) or src.is_relative_to(own):
                 raise ValueError("Save paths must be separate from the backup folder.")
-            found = {src.name / item.relative_to(src): item for item in _files(src)}
+            before = len(links)
+            found = {path.name / item.relative_to(src): item for item in _files(src, links)}
             if not found:
-                raise ValueError(f"No save files found in {src}. Existing backup kept.")
+                if len(links) > before:
+                    raise ValueError(f"{path} only holds links. Add the folder they "
+                                     f"point to instead:\n{links[before].resolve()}")
+                raise ValueError(f"No save files found in {path}. Existing backup kept.")
             files.update(found)
+        for link in links:
+            _NAGOLog.session(f"[backups] link not backed up: {link}")
         _raw_adopt(game)
-        result = dict(fileCount=len(files),
+        for old in _real_dirs(root):
+            if old.name.startswith(".new-"):
+                shutil.rmtree(old, ignore_errors=True)  # half a copy, cut off by a crash
+        result = dict(fileCount=len(files), links=len(links),
                       totalBytes=sum(f.stat().st_size for f in files.values()))
         for v in _raw_list(game):
             if not v.get("read_only") and _raw_same(files, _version_path(v)):
@@ -981,7 +1022,7 @@ def raw_restore(game, paths, approved=None, source=None):
         base = save_prefix(game)
         if game.get("game_type") in ("proton", "gog") and game.get("id") and not base:
             raise ValueError("Cannot verify the Wine prefix for this game.")
-        for dst in _save_paths(paths):
+        for dst in _held(source, paths):
             if base and dst.resolve().is_relative_to(base.resolve()):
                 error = prefix_location_error(base)
                 if error:
@@ -990,9 +1031,10 @@ def raw_restore(game, paths, approved=None, source=None):
             if (dst.resolve().is_relative_to(source.resolve())
                     or source.resolve().is_relative_to(dst.resolve())):
                 raise ValueError("Restore destination overlaps the backup.")
+            real = dst.resolve()            # write through a picked link, keep the link
             for item in _files(src):
-                target = dst / item.relative_to(src)
-                if not target.resolve().is_relative_to(dst.resolve()):
+                target = real / item.relative_to(src)
+                if not target.resolve().is_relative_to(real):
                     raise ValueError(f"Save path escapes the selected folder: {target}")
                 copies.append((item, target))
         with rollback_files([target for _, target in copies]):
@@ -1002,6 +1044,7 @@ def raw_restore(game, paths, approved=None, source=None):
 
 
 class ManualBackupWorker(_NAGOThread):
+    writes_saves = True
     done = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
@@ -1084,6 +1127,8 @@ def _save_list_scan_manual(paths) -> list:
             for root, _dirs, names in os.walk(p):
                 for n in names:
                     fp = os.path.join(root, n)
+                    if os.path.islink(fp):
+                        continue            # not backed up either
                     try:
                         sz = os.path.getsize(fp)
                     except OSError:

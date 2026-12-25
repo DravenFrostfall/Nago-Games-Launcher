@@ -30,7 +30,7 @@ from .theme import _current_theme, _light_tint, _on_accent, _pill_sizes, _t, _ti
 from .icons import _load_phosphor_font, _ph_family, _ph_fill_family
 from .menus import _make_menu_row, _make_submenu_row, _menu_stylesheet, _MenuHoverSync
 from .prefix import PrefixLookupError, resolve_prefix
-from .saves_ui import _db_load_game, _ludusavi_sanitize_title, raw_versions
+from .saves_ui import _db_load_game, ludusavi_folder_name, raw_versions
 from .proton import _resolve_game_folder
 from .reshade import reshade_game_dir
 from .processes import _count_wineprefix_processes
@@ -1544,8 +1544,8 @@ class GameCard(QFrame):
         # Open Saves Backup — only shown when a backup folder exists on disk.
         open_bk_act = None
         _bk_title = (self.game.get("ludusavi_title") or self.game.get("name") or "").strip()
-        _manual_bk = LUDUSAVI_MANUAL_BACKUPS / _ludusavi_sanitize_title(_bk_title) if _bk_title else None
-        _auto_bk   = LUDUSAVI_AUTO_BACKUPS   / _ludusavi_sanitize_title(_bk_title) if _bk_title else None
+        _manual_bk = LUDUSAVI_MANUAL_BACKUPS / ludusavi_folder_name(_bk_title) if _bk_title else None
+        _auto_bk   = LUDUSAVI_AUTO_BACKUPS   / ludusavi_folder_name(_bk_title) if _bk_title else None
         try:
             _raw_vs = raw_versions(self.game)
         except (OSError, ValueError):

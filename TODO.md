@@ -34,6 +34,9 @@ dropdowns, dialogs and the main window's rounded corners.
   dxgi.dll: Auto should load ReShade as d3d11.dll or d3d12.dll instead.
 - Custom paths backups with a real game: old backups show up with their dates,
   Back up twice makes one, playing and quitting adds an On exit one, restore works.
+- Quit NAGO right after closing a game with a big save folder and Back up on exit on:
+  the window goes away, the backup is there at the next start. Then Quit from the tray
+  icon with the window hidden: no NAGO process stays behind.
 - Two monitors on KDE Wayland, NAGO on the second one: launch errors, Settings,
   Add/Edit Game, menus, tooltips and file pickers all open on NAGO's monitor.
 - Run `python3 add_to_menu.py` on Fedora KDE: NAGO opens from the menu with its

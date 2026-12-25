@@ -23,6 +23,7 @@ class EngineJob(_NAGOThread):
     def __init__(self, fn, *args, **kwargs):
         super().__init__()
         self._fn, self._args, self._kwargs = fn, args, kwargs
+        self.writes_saves = getattr(fn, "writes_saves", False) is True
 
     def run(self):
         try:

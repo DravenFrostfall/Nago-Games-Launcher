@@ -212,7 +212,7 @@ class StorageTests(ProfileCase):
             self.assertNotIn("--force", preview)
             self.assertIn("--force", write)
             for args in (preview, write):
-                self.assertEqual(args[-3:], ["--backup", "snapshot-1", "Original title"])
+                self.assertEqual(args[-4:], ["--backup", "snapshot-1", "--", "Original title"])
             api.rewrite.assert_called_once_with(redirects=[{"source": str(old),
                                                            "target": str(current / "pfx")}])
             self.assertTrue(result["redirected"])

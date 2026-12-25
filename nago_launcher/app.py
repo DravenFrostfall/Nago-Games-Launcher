@@ -6,7 +6,7 @@ import struct
 import sys
 import time
 
-from PyQt6.QtCore import pyqtSignal, QObject
+from PyQt6.QtCore import pyqtSignal, QObject, QTimer
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
@@ -290,8 +290,8 @@ def _run_app(_emitter: "_RaiseSignalEmitter") -> int:
     win.show()
     _window_opened = True
     if damaged:
-        from PyQt6.QtCore import QTimer
         QTimer.singleShot(300, lambda: win.report_damaged_settings(damaged))
+    QTimer.singleShot(400, win.offer_interrupted_restores)
     # One line in the session log per start, written at first frame:
     # "[startup] window on screen 412 ms after launch (python+code 180 ·
     # Qt+theme 30 · window 150 · show 12)". Tells which stage is slow on the

@@ -40,6 +40,14 @@ class _NAGOThread(QThread):
     # mid-run even if its owner is destroyed — which is the condition that
     # aborts the process. Class-level / module-lifetime on purpose.
     _running: set = set()
+    # True on a worker that writes a save backup or restores one: quitting
+    # waits for it (MainWindow.closeEvent), a cut-off restore mixes two saves.
+    writes_saves: bool = False
+
+    @classmethod
+    def saves_busy(cls) -> bool:
+        return any(w.writes_saves for w in _NAGOThread._running)
+
     _log_lifecycle: bool = True  # set False on bulk workers to suppress start/finish noise
 
     def __init__(self, *args, **kwargs):

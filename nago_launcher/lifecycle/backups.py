@@ -173,15 +173,17 @@ class ExitBackups:
                 return
             import datetime as _dt
             mb = summary.get("totalBytes", 0) / (1024 * 1024)
-            try:
-                update_backup(gid, last_auto_backup=_fmt_stamp_short(_dt.datetime.now()),
-                              auto_backup_summary=f"{n} file(s) ({mb:.1f} MB)")
-            except Exception as e:
-                _NAGOLog.session(f"[auto-backup] DB write failed for game {gid}: {e}")
+            if not summary.get("unchanged"):
+                try:
+                    update_backup(gid, last_auto_backup=_fmt_stamp_short(_dt.datetime.now()),
+                                  auto_backup_summary=f"{n} file(s) ({mb:.1f} MB)")
+                except Exception as e:
+                    _NAGOLog.session(f"[auto-backup] DB write failed for game {gid}: {e}")
             _set_pill("success")
             _NAGOLog.session(
                 f"[auto-backup] success  game {gid} '{game.get('name','')}'  "
                 f"title='{title}'  files={n}  size={mb:.2f} MB  path='{summary.get('root')}'"
+                + ("  unchanged, already backed up" if summary.get("unchanged") else "")
             )
 
         def _on_failed(msg: str) -> None:

@@ -1,5 +1,6 @@
 """MainWindow, the top-level window."""
 
+from datetime import datetime
 import html
 import sqlite3
 import threading
@@ -19,8 +20,12 @@ from .config import get_setting, load_config, merge_save_config
 from .licenses import ensure_tool_licenses
 from .wine_reg import restore_stale_dpi
 from .common import (
-    APP_NAME, ART_PATH, build_display, CFG_PATH, NAGO_HOME, UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
+    _fmt_stamp_short, APP_NAME, ART_PATH, build_display, CFG_PATH, NAGO_HOME,
+    UTIL_NOUN, UTIL_NOUN_PLURAL, VERSION,
 )
+from .threads import _NAGOThread
+from .save_safety import interrupted_restores, put_back, restore_folders
+from .saves_ui import _trash_only
 from .logs import _NAGOLog, _prefix_run_bridge, _winetricks_bridge
 from .db import (
     db_get_game, format_playtime,
@@ -205,7 +210,13 @@ class MainWindow(QMainWindow):
         # running-games guard — that check ignores _force_quit intentionally.
         self._force_quit = True
         self._tray.hide()
-        self.close()
+        self._close_and_quit()
+
+    def _close_and_quit(self):
+        """Closing a window that is already hidden doesn't end the app: Qt only
+        counts visible ones. NAGO stayed running with no window and no tray."""
+        if self.close():
+            QApplication.quit()
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger,
@@ -329,6 +340,14 @@ class MainWindow(QMainWindow):
             self._tray.show()
             return
 
+        # ── A save backup or restore is still running ─────────────────────────
+        # Cut off, a backup is lost and a restore leaves half of each save. Out
+        # of sight now, really closed once it is done.
+        if _NAGOThread.saves_busy():
+            event.ignore()
+            self._quit_after_saves()
+            return
+
         # Stop monitoring both grids and release Comet without killing the games.
         sessions = [self.library_page.lifecycle, self.tools_page.lifecycle]
         try:
@@ -399,6 +418,30 @@ class MainWindow(QMainWindow):
         }})
         super().closeEvent(event)
 
+    def _quit_after_saves(self):
+        _NAGOLog.session("[quit] waiting for a save backup or restore to finish")
+        self._hidden_for_game = False       # nothing brings the window back but the user
+        self.hide()
+        # A message box closing over the hidden window must not end NAGO early.
+        QApplication.setQuitOnLastWindowClosed(False)
+        timer = QTimer(self)
+        timer.setInterval(100)
+
+        def check():
+            opened = self.isVisible()       # NAGO was started again meanwhile
+            if not opened and _NAGOThread.saves_busy():
+                return
+            timer.stop()
+            timer.deleteLater()
+            QApplication.setQuitOnLastWindowClosed(True)
+            if opened:
+                self._force_quit = self._confirmed_quit = False
+            else:
+                self._force_quit = True     # past the tray, this is the quit asked for
+                self._close_and_quit()
+        timer.timeout.connect(check)
+        timer.start()
+
     def finish_comets(self) -> None:
         """Last step of quitting, after the event loop ended. comet uploads
         achievements when it is asked to stop, so wait for that here, where
@@ -410,6 +453,36 @@ class MainWindow(QMainWindow):
         # after spawn, or a stale dict entry. Scoped to COMET_BIN by resolved
         # path, so Heroic's or a hand-run comet is never touched.
         sweep_orphan_comets()
+
+    def offer_interrupted_restores(self) -> None:
+        """A crash or power loss in the middle of a save restore."""
+        for work in interrupted_restores():
+            try:
+                folders = restore_folders(work)
+                when = _fmt_stamp_short(datetime.fromtimestamp(work.stat().st_mtime))
+            except (OSError, ValueError) as exc:
+                _NAGOLog.session(f"[warn] unreadable restore copy {work}: {exc}")
+                continue
+            more = f"\n… and {len(folders) - 3} more" if len(folders) > 3 else ""
+            box = NAGOMessageBox(
+                "warning", "Save Restore Interrupted",
+                f"Restoring saves was cut off on {when}. These folders may hold a mix "
+                "of old and new saves:\n\n"
+                + "\n".join(folders[:3]) + more
+                + "\n\nPut back the saves you had before it?",
+                self, buttons=("Keep as is", "Put back"), default_button="Put back")
+            if not box.exec():
+                continue                # Escape decides nothing: ask at the next start
+            if box.result_label() == "Put back":
+                if failed := put_back(work):
+                    NAGOMessageBox.warning(
+                        self, "Save Restore Interrupted",
+                        f"{len(failed)} file(s) couldn't be put back. NAGO asks again next "
+                        f"time.\n\nThe copies are in:\n{work}")
+                else:
+                    self._set_status("Saves put back")
+            else:
+                _trash_only(work)
 
     def report_damaged_settings(self, damaged: Path) -> None:
         """config.json was unreadable at startup (config.set_aside_damaged)."""

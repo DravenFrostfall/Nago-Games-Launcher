@@ -274,6 +274,17 @@ holds the same saves. raw_versions moves the old raw/current and raw/previous in
 dated folders. The id folder stays: it keeps two games with one name apart.
 Restore never runs without a pick, and skips the prompt when nothing would change.
 Copies filed under the title alone (gamesaves/manual) are restore-only.
+Links inside a save folder are skipped, never followed (Wine links z: to /). A picked
+path that is itself a link is used. Restore ignores paths the backup doesn't have.
+
+**Save jobs and quitting** (25 Dec) — Workers and engine functions that write saves
+carry `writes_saves`. closeEvent hides NAGO and closes once none is left; opening NAGO
+again calls the quit off. _close_and_quit is needed because Qt doesn't end the app when
+an already hidden window closes. A restore cut off by a crash leaves
+gamesaves/recovery/*/files.json: offer_interrupted_restores asks at the next start.
+Ludusavi titles go after `--`. ludusavi_folder_name copies Ludusavi's folder naming;
+_safe_name is NAGO's own and must not change, old copies are filed under it.
+A saved entry's prefix can't be changed in Edit, so custom paths never need moving there.
 
 **Prefix overhaul** — All six stages are implemented on develop.
 Use prefix_paths.py for filesystem checks. Keep the runner's WINEPREFIX

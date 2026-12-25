@@ -39,7 +39,14 @@ def rollback_files(files):
             else:
                 shutil.copy2(p, work / str(i))
                 originals[str(p)] = str(i)
-        (work / "files.json").write_text(json.dumps(originals))
+        # Its presence means saves may have been touched, so it has to be whole
+        # on disk before the first one is (see interrupted_restores).
+        listing = work / "files.json.new"
+        with listing.open("w") as f:
+            f.write(json.dumps(originals))
+            f.flush()
+            os.fsync(f.fileno())
+        listing.replace(work / "files.json")
         try:
             yield
         except Exception:
@@ -73,3 +80,46 @@ def atomic_copy(src, dst):
         os.replace(temp, dst)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def interrupted_restores():
+    """Safety copies left by a restore that was cut off (crash, power loss) or
+    couldn't be undone. Call at startup only: a running restore has one too."""
+    found = []
+    try:
+        folders = [p for p in (NAGO_SAVE_BACKUPS / "recovery").iterdir()
+                   if p.is_dir() and not p.is_symlink()]
+    except OSError:
+        return found
+    for work in folders:
+        if (work / "files.json").is_file():
+            found.append(work)
+        else:
+            # Cut off while making the copy: no save was touched yet.
+            shutil.rmtree(work, ignore_errors=True)
+    return sorted(found, key=lambda p: p.stat().st_mtime)
+
+
+def restore_folders(work):
+    """The folders an interrupted restore was writing to."""
+    return sorted({str(Path(p).parent) for p in json.loads((work / "files.json").read_text())})
+
+
+def put_back(work):
+    """Return the saves from before an interrupted restore. Files it added stay:
+    a save made since then could have the same name. [] or the paths that failed."""
+    failed = []
+    for name, saved in json.loads((work / "files.json").read_text()).items():
+        if saved is None:
+            continue
+        p = Path(name)
+        try:
+            if not p.parent.is_dir() or Path(saved).name != saved:
+                raise OSError("Folder not available")
+            file_state(p)
+            atomic_copy(work / saved, p)
+        except (OSError, ValueError):
+            failed.append(name)
+    if not failed:
+        shutil.rmtree(work, ignore_errors=True)
+    return failed
