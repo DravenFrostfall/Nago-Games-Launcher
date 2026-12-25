@@ -95,27 +95,27 @@ class ExitBackups:
                 f"[auto-backup] {why} — manual raw copy for game {gid} "
                 f"'{game.get('name','')}'"
             )
-            mbk = ManualBackupWorker(game, paths)
+            mbk = ManualBackupWorker(game, paths, "auto")
 
             def _on_manual_done(result: dict) -> None:
                 import datetime as _dt
                 fc = result.get("fileCount", 0)
                 mb = result.get("totalBytes", 0) / (1024 * 1024)
                 stamp = result.get("stamp", _fmt_stamp_short(_dt.datetime.now()))
-                summary = f"{fc} file(s) ({mb:.1f} MB) — manual"
-                # Write the SAME fields a manual-click backup writes, so the card's
-                # "Manual (raw copy)" line and restore routing stay consistent.
-                try:
-                    update_backup(gid, last_backup=stamp, backup_summary=summary,
-                                  backup_location="manual")
-                except Exception as e:
-                    _NAGOLog.session(
-                        f"[auto-backup] manual DB write failed for game {gid}: {e}"
-                    )
+                # Nothing new to save: the backup that has these files stands.
+                if not result.get("unchanged"):
+                    try:
+                        update_backup(gid, last_auto_backup=stamp,
+                                      auto_backup_summary=f"{fc} file(s) ({mb:.1f} MB)")
+                    except Exception as e:
+                        _NAGOLog.session(
+                            f"[auto-backup] manual DB write failed for game {gid}: {e}"
+                        )
                 _set_pill("success")
                 _NAGOLog.session(
                     f"[auto-backup] manual success  game {gid} '{game.get('name','')}'  "
                     f"files={fc}  size={mb:.2f} MB"
+                    + ("  unchanged, already backed up" if result.get("unchanged") else "")
                 )
                 _cleanup(mbk)
 

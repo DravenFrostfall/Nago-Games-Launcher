@@ -20,7 +20,7 @@ from ..widgets_base import _HairLine, FixedSlotLabel, NAGOCheckBox, NAGOMessageB
 from ..tools import find_ludusavi
 from ..saves import _find_install_dir
 from ..saves_ui import (
-    raw_approval, raw_versions, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
+    raw_approval, raw_matches_live, raw_versions, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
     ManualBackupWorker, ManualPathsDialog, ManualRestoreWorker, RawBackupPicker,
     RestoreVersionPickerDialog,
     SaveListView, SaveListWorker, _save_list_group,
@@ -693,6 +693,8 @@ class GameBackups:
             vs = self._bk_vers
             if vs is None:
                 self._bk_kick_versions(title)
+        if raw and not lud:
+            vs = raw
 
         def _tile(lbl, cnt, kind, last, summary):
             mine = [v for v in (vs or []) if v["kind"] == kind]
@@ -712,15 +714,6 @@ class GameBackups:
             lbl.show()
         _tile(self._bk_manual_lbl, self._bk_manual_cnt, "manual", last_manual, manual_summary)
         _tile(self._bk_auto_lbl, self._bk_auto_cnt, "auto", last_auto, auto_summary)
-
-        # Your own folders, copied (Custom paths backups).
-        if manual_summary and "manual" in manual_summary.lower() and raw_ok and not lud:
-            _m_size = self._bk_size_from_summary(manual_summary)
-            _m_when = _fmt_stamp_short(raw[0]["when"])
-            self._bk_manual_cnt.setText("Own folders")
-            # The stored size is the last backup's, which may since be deleted.
-            self._bk_manual_lbl.setText(f"{_m_when}  ·  {_m_size}"
-                                        if _m_size and _m_when == last_manual else _m_when)
 
         self._bk_set_backup_availability(bool(vs) or raw_ok)
 
@@ -1024,6 +1017,10 @@ class GameBackups:
             f"[manual-backup] done  game='{self.game.get('name','')}'"
             f"  files={fc}  size={mb:.2f} MB  dest='{result.get('dest','')}'"
         )
+        if result.get("unchanged"):
+            self._refresh_backup_card()
+            self._bk_flash("Already backed up", ok=True)
+            return
         self._bk_db_write(last_backup=stamp, backup_location="manual",
                           backup_summary=summary)
         self._refresh_backup_card()
@@ -1052,9 +1049,7 @@ class GameBackups:
             return []
 
     def _restore_manual(self):
-        """Show the Custom paths backups. Restoring one prompts on file
-        conflicts with age info, so the user can see which copy is newer."""
-        import datetime as _dt
+        """Show the Custom paths backups and restore the one picked."""
         dlg = RawBackupPicker(self, self.game, self._raw_versions())
         ok = dlg.exec() == QDialog.DialogCode.Accepted
         if dlg.deleted_any:
@@ -1081,6 +1076,19 @@ class GameBackups:
                     f"This backup is identified by title only and may belong to another game.\n"
                     f"{src_root}\n\nUse this backup?") != QMessageBox.StandardButton.Yes:
                 return
+
+        self._bk_set_busy(True, "Checking…")
+        run_job(raw_matches_live, src_root, paths, on_failed=self._on_manual_restore_failed,
+                on_done=lambda same: self._restore_checked(src_root, paths, approved, title, same))
+
+    def _restore_checked(self, src_root, paths, approved, title, same: bool):
+        """Prompt on file conflicts with age info, so the user can see which
+        copy is newer, then restore."""
+        import datetime as _dt
+        self._bk_set_busy(False)
+        if same:
+            self._bk_flash("Saves already match", ok=True)
+            return
 
         # Build a conflict report: live files that already exist and would be
         # overwritten, with backup vs live modification times.

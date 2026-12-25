@@ -1,5 +1,7 @@
 """Reproduce the data-loss audit in a disposable profile only."""
+from datetime import datetime
 import json
+import os
 import shutil
 import sqlite3
 from unittest.mock import patch
@@ -300,7 +302,8 @@ class SaveSafety(DesktopCase):
             saves_ui.raw_backup(self.game, [self.a, self.b])
         self.assertEqual((saves_ui.raw_source(self.game) / "b").read_text(), "second")
         saves_ui.raw_backup(self.game, [self.a])
-        self.assertEqual((saves_ui.raw_root(self.game) / "previous" / "b").read_text(), "second")
+        older = saves_ui.raw_versions(self.game)[1]
+        self.assertEqual((saves_ui._version_path(older) / "b").read_text(), "second")
 
     def test_interrupted_manual_restore_rolls_back(self):
         saves_ui.raw_backup(self.game, [self.a, self.b])
@@ -361,6 +364,7 @@ class SaveSafety(DesktopCase):
     def test_raw_restore_refuses_snapshot_swapped_after_preview(self):
         saves_ui.raw_backup(self.game, [self.a])
         approved = saves_ui.raw_approval(saves_ui.raw_source(self.game), [self.a])
+        self.a.write_text("changed")
         saves_ui.raw_backup(self.game, [self.a])
         with self.assertRaises(ValueError):
             saves_ui.raw_restore(self.game, [self.a], approved)
@@ -408,10 +412,10 @@ class SaveSafety(DesktopCase):
         ask = self.replace(backups.NAGOMessageBox, "question")
         rows = []
         def look(picker):
-            rows.extend(v["name"] for v in picker._versions)
+            rows.extend((saves_ui._version_path(v) / "a").read_text() for v in picker._versions)
             return 0                       # Close
         self.show_custom_backups(look)
-        self.assertEqual(rows, ["current", "previous"])
+        self.assertEqual(rows, ["second", "first"])
         ask.assert_not_called()
 
     def test_older_custom_backup_can_be_restored(self):
@@ -438,21 +442,114 @@ class SaveSafety(DesktopCase):
 
     def test_deleting_custom_backups_goes_to_the_trash_and_nowhere_else(self):
         saves_ui.raw_backup(self.game, [self.a])
+        self.a.write_text("second")
         saves_ui.raw_backup(self.game, [self.a])
         trash = self.replace(saves_ui, "_trash_only",
                              side_effect=lambda p: shutil.rmtree(p) or "")
         self.replace(saves_ui.RawBackupPicker, "_start_sizing")
         self.replace(saves_ui.NAGOMessageBox, "confirm_delete", return_value=True)
         root = saves_ui.raw_root(self.game)
-        picker = saves_ui.RawBackupPicker(None, self.game, saves_ui.raw_versions(self.game))
+        newest, older = saves_ui.raw_versions(self.game)
+        picker = saves_ui.RawBackupPicker(None, self.game, [newest, older])
         self.addCleanup(picker.deleteLater)
         picker._on_delete()
-        self.assertEqual([c.args[0] for c in trash.call_args_list], [root / "current"])
-        self.assertEqual([v["name"] for v in saves_ui.raw_versions(self.game)], ["previous"])
+        self.assertEqual([c.args[0] for c in trash.call_args_list], [saves_ui._version_path(newest)])
+        self.assertEqual(saves_ui.raw_versions(self.game), [older])
         picker._on_delete_all()
         self.assertEqual(saves_ui.raw_versions(self.game), [])
+        self.assertEqual(list(root.iterdir()), [])      # no empty game folder left
         self.assertTrue(saves_ui.raw_delete(self.game, [self.root]))
         self.assertTrue(self.a.is_file())
+
+    def test_custom_backups_sit_under_the_game_name_with_their_date(self):
+        game = dict(self.game, name="Fallout: New Vegas")
+        saves_ui.raw_backup(game, [self.a])
+        self.a.write_text("played")
+        saves_ui.raw_backup(game, [self.a], "auto")
+        folder = self.root / "games" / "1" / "custom" / "Fallout_ New Vegas"
+        names = sorted(p.name for p in folder.iterdir())
+        self.assertEqual(len(names), 2)
+        for name in names:
+            self.assertRegex(name, r"^\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d")
+        self.assertEqual(sorted(v["kind"] for v in saves_ui.raw_versions(game)), ["auto", "manual"])
+        self.assertEqual(saves_ui.raw_name(dict(name="..")), "Game")
+        self.assertEqual(saves_ui.raw_name(dict(name=".hack")), "hack")
+
+    def test_unchanged_saves_are_not_backed_up_twice(self):
+        folder = self.root / "saves"
+        folder.mkdir()
+        (folder / "slot1").write_text("one")
+        first = saves_ui.raw_backup(self.game, [folder])
+        again = saves_ui.raw_backup(self.game, [folder], "auto")
+        self.assertTrue(again["unchanged"])
+        self.assertEqual(again["dest"], first["dest"])
+        (folder / "slot1").write_text("two")        # same size, different save
+        self.assertNotIn("unchanged", saves_ui.raw_backup(self.game, [folder]))
+        (folder / "slot2").write_text("one")
+        self.assertNotIn("unchanged", saves_ui.raw_backup(self.game, [folder]))
+        (folder / "slot2").unlink()                 # back to an earlier state
+        self.assertTrue(saves_ui.raw_backup(self.game, [folder])["unchanged"])
+        self.assertEqual(len(saves_ui.raw_versions(self.game)), 3)
+
+    def test_old_current_and_previous_move_to_dated_folders(self):
+        old = self.root / "games" / "1" / "raw"
+        for name, day in (("current", 25), ("previous", 24)):
+            (old / name).mkdir(parents=True)
+            (old / name / "a").write_text(name)
+            when = datetime(2026, 12, day, 6, 39).timestamp()
+            os.utime(old / name, (when, when))
+        found = saves_ui.raw_versions(self.game)
+        self.assertEqual([(v["name"], (saves_ui._version_path(v) / "a").read_text()) for v in found],
+                         [("2026-12-25 06.39.00", "current"), ("2026-12-24 06.39.00", "previous")])
+        self.assertFalse(old.exists())
+        self.assertEqual(saves_ui.raw_versions(self.game), found)
+
+    def test_only_the_oldest_custom_backups_are_dropped(self):
+        self.replace(saves_ui, "_RAW_LIMIT", 2)
+        for text in ("one", "two", "three"):
+            self.a.write_text(text)
+            saves_ui.raw_backup(self.game, [self.a])
+        self.a.write_text("exit")
+        saves_ui.raw_backup(self.game, [self.a], "auto")
+        kept = {(saves_ui._version_path(v) / "a").read_text() for v in saves_ui.raw_versions(self.game)}
+        self.assertEqual(kept, {"two", "three", "exit"})
+
+    def test_backup_on_exit_with_custom_paths_counts_as_on_exit(self):
+        from nago_launcher.lifecycle import LaunchController
+        con = self.connect()
+        con.execute("INSERT INTO games(id,name,exe_path,game_type,use_ludusavi,auto_backup,"
+                    "custom_save_paths) VALUES (1,'Demo','/g','native',0,1,?)",
+                    (json.dumps([str(self.a)]),))
+        con.commit()
+        for expected in (1, 1):                     # the second exit has nothing new
+            pills = []
+            host = LaunchController({})
+            host.backup_changed.connect(lambda _gid, state: pills.append(state))
+            host._auto_backup_game(1)
+            for _ in range(100):
+                if pills[-1] != "running":
+                    break
+                QTest.qWait(20)
+            QTest.qWait(50)
+            self.assertEqual(pills, ["running", "success"])
+            found = saves_ui.raw_versions(self.game)
+            self.assertEqual([v["kind"] for v in found], ["auto"] * expected)
+        row = db.db_get_game(1)
+        self.assertTrue(row["last_auto_backup"])
+        self.assertFalse(row["last_backup"])
+
+    def test_restoring_the_same_saves_asks_nothing(self):
+        from nago_launcher.game_editor import backups
+        saves_ui.raw_backup(self.game, [self.a])
+        self.replace(saves_ui.RawBackupPicker, "_start_sizing")
+        ask = self.replace(backups.NAGOMessageBox, "question")
+        worker = self.replace(backups, "ManualRestoreWorker")
+        dialog = self.show_custom_backups(lambda picker: 1)
+        QTest.qWait(200)
+        ask.assert_not_called()
+        worker.assert_not_called()
+        self.assertEqual(dialog._bk_manual_lbl.text(), "Saves already match")
+        self.assertEqual(dialog._bk_manual_cnt.text(), "1 backup")
 
     def test_old_title_only_backup_is_listed_but_not_deletable(self):
         old = saves_ui.NAGO_MANUAL_BACKUPS / "Demo"
@@ -472,7 +569,7 @@ class SaveSafety(DesktopCase):
         with self.assertRaises(ValueError):
             saves_ui.raw_backup(self.game, [self.a, folder])
         self.assertEqual((saves_ui.raw_source(self.game) / "a").read_bytes(), b"first")
-        self.assertFalse((saves_ui.raw_root(self.game) / "previous").exists())
+        self.assertEqual(len(saves_ui.raw_versions(self.game)), 1)
 
     def test_previous_install_versions_are_restore_only(self):
         picker = saves_ui.RestoreVersionPickerDialog

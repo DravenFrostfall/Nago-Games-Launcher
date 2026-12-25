@@ -140,7 +140,7 @@ VERSION  = "1.1.0"
 # tests/test_text_floor.py fails on any literal size below it.
 MIN_TEXT_PX = 13
 
-BUILD    = "25-12-2026 07:14"
+BUILD    = "25-12-2026 07:19"
 
 def build_display(build: str = None) -> str:
     """BUILD for people: "08-11-2026 07:40" → "08 Nov 2026 07:40". The month
@@ -211,7 +211,7 @@ LUDUSAVI_CONFIG_DIR     = LUDUSAVI_HOME / "config"      # --config target dir
 #   gamesaves/ludusavi/        ← ludusavi backups (manual + auto)
 #   gamesaves/ludusavi/_auto/  ← ludusavi auto-backups (sorts to top)
 #   gamesaves/manual/          ← legacy title-based raw copies
-#   gamesaves/games/<key>/     ← manual, auto and raw snapshots
+#   gamesaves/games/<key>/     ← manual, auto and custom (Custom paths), then <game name>/
 NAGO_SAVE_BACKUPS       = NAGO_HOME / "gamesaves"          # single root for everything
 LUDUSAVI_BACKUPS        = NAGO_SAVE_BACKUPS / "ludusavi"   # default ludusavi destination
 LUDUSAVI_MANUAL_BACKUPS = LUDUSAVI_BACKUPS                 # manual: same root, no --path needed

@@ -267,9 +267,13 @@ Ludusavi 0.31.0 passed disposable manual and auto restores and refused
 changed destinations. Still check a copy of RDR2 saves (possibly #252)
 in a disposable copy of the Rockstar Utility prefix.
 
-**Custom paths backups** — raw_backup keeps two copies, current and previous.
-Show backups lists both in RawBackupPicker, the same window Ludusavi uses. It
-never restores without a pick. Copies filed under the title alone are read-only.
+**Custom paths backups** — Same model as Ludusavi since 25 Dec:
+games/<id>/custom/<game name>/<date time>[ on exit]/, 100 kept per kind.
+raw_backup compares file contents and makes no new copy when any backup already
+holds the same saves. raw_versions moves the old raw/current and raw/previous into
+dated folders. The id folder stays: it keeps two games with one name apart.
+Restore never runs without a pick, and skips the prompt when nothing would change.
+Copies filed under the title alone (gamesaves/manual) are restore-only.
 
 **Prefix overhaul** — All six stages are implemented on develop.
 Use prefix_paths.py for filesystem checks. Keep the runner's WINEPREFIX

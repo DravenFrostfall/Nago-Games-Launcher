@@ -15,6 +15,7 @@ Design (see the rewrite design note):
     folder is handled with a `customGames` entry (integration: extend,
     installDir: [<real folder>]) in that private config.
   * New backups live per game: <NAGO_SAVE_BACKUPS>/games/<id>/{manual,auto}.
+    Custom paths backups sit next to them in custom/ (saves_ui.raw_backup).
     Backups made before the rewrite stay where they were and are still
     listed (read-only) and restorable.
 """

@@ -3,6 +3,8 @@
 import math
 import subprocess
 
+from pathlib import Path
+
 from PyQt6.QtCore import (
     pyqtSignal, QEasingCurve, QEvent, QMimeData, QObject, QPoint,
     QPropertyAnimation, QRect, QRectF, Qt, QTimer,
@@ -28,7 +30,7 @@ from .theme import _current_theme, _light_tint, _on_accent, _pill_sizes, _t, _ti
 from .icons import _load_phosphor_font, _ph_family, _ph_fill_family
 from .menus import _make_menu_row, _make_submenu_row, _menu_stylesheet, _MenuHoverSync
 from .prefix import PrefixLookupError, resolve_prefix
-from .saves_ui import _db_load_game, _ludusavi_sanitize_title, raw_source
+from .saves_ui import _db_load_game, _ludusavi_sanitize_title, raw_versions
 from .proton import _resolve_game_folder
 from .reshade import reshade_game_dir
 from .processes import _count_wineprefix_processes
@@ -1545,10 +1547,14 @@ class GameCard(QFrame):
         _manual_bk = LUDUSAVI_MANUAL_BACKUPS / _ludusavi_sanitize_title(_bk_title) if _bk_title else None
         _auto_bk   = LUDUSAVI_AUTO_BACKUPS   / _ludusavi_sanitize_title(_bk_title) if _bk_title else None
         try:
-            _raw_bk = raw_source(self.game)
-            _raw_ok = _raw_bk.is_dir() and any(_raw_bk.iterdir())
+            _raw_vs = raw_versions(self.game)
         except (OSError, ValueError):
-            _raw_bk, _raw_ok = None, False
+            _raw_vs = []
+        # Custom paths backups: the folder with the game's name on it. An old
+        # one filed by title alone sits in a shared folder: open that copy.
+        _raw_ok = bool(_raw_vs)
+        _raw_bk = (Path(_raw_vs[0]["root"]) / (_raw_vs[0]["name"] if _raw_vs[0].get("read_only") else "")
+                   if _raw_vs else None)
         _bk_folder = None
         _manual_ok = bool(_manual_bk and _manual_bk.is_dir() and (_manual_bk / "mapping.yaml").exists())
         _auto_ok   = bool(_auto_bk   and _auto_bk.is_dir()   and (_auto_bk   / "mapping.yaml").exists())
@@ -1557,7 +1563,10 @@ class GameCard(QFrame):
         _own_bk = NAGO_SAVE_BACKUPS / "games" / _key if _key else None
         _own_ok = bool(_own_bk and _own_bk.is_dir()
                        and any(_own_bk.glob("*/*/mapping.yaml")))
-        if _own_ok and (_raw_ok or _manual_ok or _auto_ok):
+        _raw_own = _raw_ok and not _raw_vs[0].get("read_only")
+        if _own_ok and _raw_own and not (_manual_ok or _auto_ok):
+            _bk_folder = _own_bk                   # both kinds, in the game's own folder
+        elif _own_ok and (_raw_ok or _manual_ok or _auto_ok):
             _bk_folder = NAGO_SAVE_BACKUPS         # old and new — open gamesaves root
         elif _own_ok:
             _bk_folder = _own_bk
