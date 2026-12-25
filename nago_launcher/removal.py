@@ -123,9 +123,9 @@ def _runtime_family(game_type: str) -> str:
 
 
 # ── History & trace removal ───────────────────────────────────────────────────
-# History keeps a "shell" of a game you're done with: its name, playtime and
-# where it lived. Everything else NAGO knew about it is wiped when it moves
-# there. Remove keeps play statistics independently and picks which on-disk
+# History keeps a "shell" of a game you're done with: its name, playtime, cover,
+# saves and where it lived. Its other settings are not kept, on purpose (owner,
+# 25 Dec 2026). Remove keeps play statistics independently and picks which on-disk
 # leftovers go with it. The finders below only ever return paths NAGO itself
 # created for that one entry, and every delete re-checks its target first.
 
@@ -134,7 +134,8 @@ _HISTORY_COLS = ("launcher_key", "auto_backup", "name", "game_type", "exe_path",
                  "umu_store", "gog_id", "store_url", "launch_args", "env_vars",
                  "playtime_minutes", "last_session_minutes", "last_played",
                  "rating", "categories", "backup_key", "ludusavi_title",
-                 "ludusavi_confirmed", "use_ludusavi", "custom_save_paths", "prefix_path", "prefix_owned")
+                 "ludusavi_confirmed", "use_ludusavi", "custom_save_paths", "prefix_path", "prefix_owned",
+                 "cover_path", "cover_src", "hidden")
 
 
 def _real(p) -> str:
@@ -267,7 +268,7 @@ def _db_rows(exclude_id=None, *, include_history=True, prefix_only=False) -> lis
                 cur = con.execute("SELECT 'history-' || id AS id, name, game_type, exe_path, "
                                   "install_dir, prefix_path, backup_key, gog_id, prefix_owned FROM history")
                 cols = [d[0] for d in cur.description]
-                rows.extend(dict(zip(cols, r)) for r in cur)
+                rows.extend(dict(zip(cols, r)) for r in cur if r[0] != exclude_id)
             return rows
     except Exception as e:
         _NAGOLog.session(f"[warn] _db_rows: {e}")
@@ -491,8 +492,6 @@ def _game_backup_dirs(game: dict, others: "list | None" = None) -> list:
         return []
     if others is None:
         others = _db_rows(exclude_id=game.get("id"))
-        if others is not None and game.get("history_id"):
-            others = [r for r in others if r["id"] != f"history-{game['history_id']}"]
     if others is None or any(str(r.get("backup_key") or r["id"]) == key for r in others):
         return []
     own = NAGO_SAVE_BACKUPS / "games" / key
@@ -751,39 +750,11 @@ def _wipe_entry_data(game: dict) -> None:
     """Post-commit cleanup of cover, banner art and their caches, the game's
     log file, its GOG title cache line. Fast — runs on the UI thread. The
     big on-disk things (prefix, caches, backups, game folder) are separate."""
-    from .art_workers import _thumb_cache_path  # late import: art_workers imports this module
     gid = game.get("id")
-    _ic = (game.get("icon_path") or "").strip()
-    if _ic:
-        try:
-            _ip = Path(_ic)
-            if _ip.exists() and ART_PATH.resolve() in _ip.resolve().parents:
-                _ip.unlink()
-        except Exception as e:
-            _NAGOLog.session(f"[wipe] icon for {gid}: {e}")
-    for k in ("cover_path", "hero_path"):
+    for k in ("icon_path", "cover_path", "hero_path"):
         v = (game.get(k) or "").strip()
-        if not v or v == "-":
-            continue
-        try:
-            p = Path(v)
-            for f in _hero_cache_files(v):      # a game with no hero shows its cover there
-                f.unlink(missing_ok=True)
-            if k == "cover_path":
-                dprs = {1.0}
-                app = QApplication.instance()
-                if app is not None:
-                    dprs |= {round(s.devicePixelRatio(), 3) for s in app.screens()}
-                rect = theme.cover_rect(theme.CARD_W, theme.COVER_H)
-                for d in dprs:
-                    for scrim in (True, False):
-                        cp = _thumb_cache_path(v, rect.width(), rect.height(), theme.COVER_RADIUS, d, scrim)
-                        if cp is not None:
-                            cp.unlink(missing_ok=True)
-            if p.exists() and ART_PATH.resolve() in p.resolve().parents:
-                p.unlink()
-        except Exception as e:
-            _NAGOLog.session(f"[wipe] {k} for {gid}: {e}")
+        if v and v != "-":
+            _delete_picture(v)
     try:
         logs = NAGO_HOME / "logs"
         stem = f"{slugify(game.get('name') or '')}_{gid}.log"
@@ -919,7 +890,118 @@ def _history_shell(game: dict) -> dict:
         "custom_save_paths": game.get("custom_save_paths") or "",
         "prefix_path": str(resolve_prefix(game, persist=False)) if gt in ("proton", "gog") else "",
         "prefix_owned": int(game.get("prefix_owned", 1) or 0),
+        "cover_path": game.get("cover_path") or "",
+        "cover_src": game.get("cover_src") or "",
+        "hidden": int(bool(game.get("hidden"))),
     }
+
+
+HISTORY_BACKUPS: set = set()        # History IDs whose saves are being backed up
+
+
+def history_entry(row: dict) -> dict:
+    """A History row with the ID the ownership checks know it by."""
+    return dict(row, id=f"history-{row['id']}")
+
+
+def _history_prefix_left(row: dict) -> bool:
+    """This History entry's prefix is on disk and no other entry uses it."""
+    path = (row.get("prefix_path") or "").strip()
+    if (row.get("game_type") not in ("proton", "gog") or not row.get("prefix_owned")
+            or not path or not Path(path).is_dir()):
+        return False
+    rows = _db_rows(prefix_only=True)
+    if rows is None:
+        return True                     # can't tell, so don't let go of it
+    want, me, index = _norm_prefix_path(path), history_entry(row)["id"], PrefixIndex()
+    for other in rows:
+        if other["id"] == me or other["move_source"]:
+            continue
+        used = (other["prefix_path"] or "").strip()
+        if not used and isinstance(other["id"], int) and other["game_type"] in ("proton", "gog"):
+            try:
+                used = str(resolve_prefix(other, persist=False, index=index))
+            except PrefixLookupError:
+                continue
+        if used and _norm_prefix_path(used) == want:
+            return False
+    return True
+
+
+def history_leftovers(row: dict) -> bool:
+    """Something on disk belongs to this History entry alone. Dropping the
+    entry would leave that behind with nothing in NAGO pointing to it."""
+    return _history_prefix_left(row) or bool(_game_backup_dirs(history_entry(row)))
+
+
+def forget_unused_opti(opti_id) -> None:
+    """Drop a Steam game's OptiScaler settings once no entry uses them."""
+    opti_id = int(opti_id or 0)
+    if not opti_id:
+        return
+    with closing(db_con()) as con:
+        if con.execute("SELECT 1 FROM games WHERE id=? OR steam_opti_id=? UNION ALL "
+                       "SELECT 1 FROM history WHERE steam_opti_id=?", (opti_id,) * 3).fetchone():
+            return
+    from .optiscaler import optiscaler_forget_game
+    optiscaler_forget_game(opti_id)
+
+
+def drop_unused_art(*paths) -> None:
+    """Delete pictures that no entry shows any more. Call after the commit."""
+    try:
+        with closing(db_con()) as con:
+            used = {p for row in con.execute(
+                "SELECT cover_path, hero_path, icon_path FROM games "
+                "UNION ALL SELECT cover_path, '', icon_path FROM history") for p in row}
+    except sqlite3.Error as e:
+        _NAGOLog.session(f"[warn] unused art kept: {e}")
+        return
+    for path in {p for p in paths if p} - used:
+        _delete_picture(path)
+
+
+def _delete_picture(path: str) -> None:
+    """One cover or icon of NAGO's, with every scaled copy of it."""
+    from .art_workers import _thumb_cache_path  # late import: art_workers imports this module
+    try:
+        p = Path(path)
+        for f in _hero_cache_files(path):       # a game with no hero shows its cover there
+            f.unlink(missing_ok=True)
+        dprs = {1.0}
+        app = QApplication.instance()
+        if app is not None:
+            dprs |= {round(s.devicePixelRatio(), 3) for s in app.screens()}
+        rect = theme.cover_rect(theme.CARD_W, theme.COVER_H)
+        for d in dprs:
+            for scrim in (True, False):
+                cp = _thumb_cache_path(path, rect.width(), rect.height(), theme.COVER_RADIUS, d, scrim)
+                if cp is not None:
+                    cp.unlink(missing_ok=True)
+        if p.exists() and ART_PATH.resolve() in p.resolve().parents:
+            p.unlink()
+    except Exception as e:
+        _NAGOLog.session(f"[wipe] picture {path}: {e}")
+
+
+def sweep_shader_caches() -> None:
+    """Delete shader caches of games that are gone. Older versions left one
+    behind on every move to History. IDs are never used twice, and a shader
+    cache only holds what the game can build again. Runs off the UI thread."""
+    root = _game_shader_cache_dir(0).parent
+    try:
+        found = [d for d in root.iterdir()
+                 if d.name.isdecimal() and d.is_dir() and not d.is_symlink()]
+        if not found:
+            return
+        # Read the library second: a game added meanwhile is then in it.
+        with closing(db_con()) as con:
+            known = {str(gid) for gid, in con.execute("SELECT id FROM games")}
+    except (OSError, sqlite3.Error):
+        return
+    for d in found:
+        if d.name not in known and _rmtree_checked(d):
+            _NAGOLog.session(f"[startup] removed the shader cache of a game that's gone: {d}")
 
 
 def _game_category_pairs(con, gid) -> list:
@@ -1047,6 +1129,7 @@ def history_add(game: dict, *, remove=False) -> int:
         from .recovery import snapshot
         snapshot("move-to-history", name=game.get("name"), entry_id=game["id"])
     sh = _history_shell(game)
+    gone_opti = 0
     con = db_con()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -1060,7 +1143,7 @@ def history_add(game: dict, *, remove=False) -> int:
         cats = _game_category_pairs(con, game.get("id")) if game.get("id") else []
         score, matches = _history_candidates(con, sh)
         old = matches if score >= 2 and len(matches) == 1 else []
-        keep_icon = ""
+        keep_icon, spare = "", []
         for prior in old:
             oid, opt, olp, oic, orat, ocats = (prior[k] for k in (
                 "id", "playtime_minutes", "last_played", "icon_path", "rating", "categories"))
@@ -1075,8 +1158,25 @@ def history_add(game: dict, *, remove=False) -> int:
             if (olp or "") > (sh["last_played"] or ""):
                 sh["last_played"] = olp
                 sh["last_session_minutes"] = int(prior.get("last_session_minutes") or 0)
+            # The older entry goes, unless a prefix or backups on disk would
+            # then belong to nobody. Its backups move over if this game has none.
+            backups = _game_backup_dirs(history_entry(prior))
+            if _history_prefix_left(prior) or (
+                    backups and (NAGO_SAVE_BACKUPS / "games" / sh["backup_key"]).exists()):
+                continue
+            if backups:
+                sh["backup_key"] = prior["backup_key"]
+            # Save folders inside the older entry's own prefix went with it.
+            usable = not prior["custom_save_paths"] or prior["prefix_path"] == sh["prefix_path"]
+            if usable and not sh["ludusavi_title"] and not sh["custom_save_paths"]:
+                sh.update({k: prior[k] for k in ("ludusavi_title", "ludusavi_confirmed",
+                                                 "use_ludusavi", "custom_save_paths", "auto_backup")})
             if oic and Path(oic).is_file() and not keep_icon:
                 keep_icon = oic
+            if prior["cover_path"] and not sh["cover_path"]:
+                sh.update(cover_path=prior["cover_path"], cover_src=prior["cover_src"])
+            spare += [oic, prior["cover_path"]]
+            gone_opti = prior["steam_opti_id"]
             con.execute("DELETE FROM history WHERE id=?", (oid,))
         sh["categories"] = json.dumps(cats)
         cols = list(_HISTORY_COLS)
@@ -1091,9 +1191,11 @@ def history_add(game: dict, *, remove=False) -> int:
         if keep_icon:
             con.execute("UPDATE history SET icon_path=? WHERE id=?", (keep_icon, hid))
         con.commit()
-        return hid
     finally:
         con.close()
+    drop_unused_art(*spare)
+    forget_unused_opti(gone_opti)
+    return hid
 
 
 def _hist_date(v: str) -> str:
@@ -1127,24 +1229,26 @@ def history_icon_file(path: str) -> str:
     return str(alt) if alt.is_file() else ""
 
 
-def history_icon_to_game(con, h: dict, gid: int, name: str) -> None:
-    """Hand a History entry's icon back to a Library entry (same file, just
-    pointed at), unless that entry already has one — then it's deleted."""
-    hi = history_icon_file(h.get("icon_path") or "")
-    if not hi:
-        return
-    try:
-        cur = con.execute("SELECT icon_path FROM games WHERE id=?", (gid,)).fetchone()
-        if cur and cur[0] and Path(cur[0]).is_file():
-            if Path(cur[0]) != Path(hi):
-                Path(hi).unlink(missing_ok=True)
-            return
-        con.execute("UPDATE games SET icon_path=? WHERE id=?", (hi, gid))
-    except Exception as e:
-        _NAGOLog.session(f"[history] icon back to game {gid}: {e}")
+def history_art_to_game(con, h: dict, gid: int) -> list:
+    """Hand a History entry's icon and cover to a Library entry that has none
+    (same files, just pointed at). Returns the ones it didn't need, for
+    drop_unused_art after the commit."""
+    spare = []
+    icon, cover = con.execute("SELECT icon_path, cover_path FROM games WHERE id=?", (gid,)).fetchone()
+    for kind, have, path in (("icon", icon, history_icon_file(h.get("icon_path") or "")),
+                             ("cover", cover, h.get("cover_path") or "")):
+        if not path or not Path(path).is_file():
+            continue
+        if have and Path(have).is_file():
+            spare.append(path)
+        else:
+            con.execute(f"UPDATE games SET {kind}_path=?, {kind}_src=? WHERE id=?",
+                        (path, h.get(f"{kind}_src") or "", gid))
+    return spare
 
 
-def history_rows() -> list:
+def history_rows() -> "list | None":
+    """None when the database couldn't be read."""
     try:
         con = db_con()
         cur = con.execute("SELECT * FROM history")
@@ -1164,7 +1268,7 @@ def history_rows() -> list:
         return rows
     except Exception as e:
         _NAGOLog.session(f"[warn] history_rows: {e}")
-        return []
+        return None
 
 
 def history_find_library_match(row: dict) -> "dict | None":
@@ -1214,7 +1318,7 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
     if sets:
         con.execute("UPDATE games SET " + ", ".join(f"{k}=?" for k in sets) +
                     " WHERE id=?", tuple(sets.values()) + (new_id,))
-    history_icon_to_game(con, h, new_id, game_name)
+    spare = history_art_to_game(con, h, new_id)
     if float(h.get("rating") or 0):
         con.execute("UPDATE games SET rating=? WHERE id=? AND COALESCE(rating, 0)=0",
                     (float(h["rating"]), new_id))
@@ -1230,6 +1334,7 @@ def restore_from_history(con, new_id: int, game_type: str, store_key: str,
     source_prefix = history_saves_to_game(con, h, new_id)
     con.execute("DELETE FROM history WHERE id=?", (h["id"],))
     con.commit()
+    drop_unused_art(*spare)
     return {"archived_type": h.get("game_type") or "", "category_names": "",
             "runtime_settings": same, "save_prefix": source_prefix, "restored_pin": restored_pin,
             "previous_prefix": h.get("prefix_path") if same and direct and h.get("prefix_owned") else ""}
@@ -1274,7 +1379,9 @@ class RemoveEntryDialog(_NAGODialog):
             self._install_why = (self._install_why.replace("Game folder", "Folder")
                                  .replace("the game's exe", "its exe"))
         noun = UTIL_NOUN if is_tool else "Game"
-        where = f"{UTIL_NOUN_PLURAL.lower()} list" if is_tool else "library"
+        where = f"your {UTIL_NOUN_PLURAL.lower()} list" if is_tool else "your library"
+        if str(game.get("id")).startswith("history-"):
+            where = "History"
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(self._SHADOW, self._SHADOW, self._SHADOW, self._SHADOW)
@@ -1294,7 +1401,7 @@ class RemoveEntryDialog(_NAGODialog):
         v.addLayout(tr)
         name = html.escape(game.get("name") or "")
         note = "" if game.get("is_tool") else " Your playtime will be kept."
-        msg = QLabel(f"Remove <b>{name}</b> from your {where}?{note}")
+        msg = QLabel(f"Remove <b>{name}</b> from {where}?{note}")
         msg.setWordWrap(True)
         msg.setObjectName("msgBoxMessage")
         v.addWidget(msg)

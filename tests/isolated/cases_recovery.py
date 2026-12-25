@@ -113,11 +113,12 @@ class RecoveryTests(ProfileCase):
         hid = removal.history_add(self.game(), remove=True)
         page = Mock()
         page._rows = removal.history_rows()
-        box = self.replace(pages, "NAGOMessageBox")
-        box.return_value.result_label.return_value = "Cancel"
+        box = self.replace(pages, "RemoveEntryDialog").return_value
+        box._accepted = False
+        box.choice.return_value = {}
         pages.HistoryPage._remove(page, hid)
         self.assertEqual(len(list(self.folder.iterdir())), 1)
-        box.return_value.result_label.return_value = "Remove"
+        box._accepted = True
         pages.HistoryPage._remove(page, hid)
         self.assertFalse(removal.history_rows())
         first, second = sorted(self.folder.iterdir())

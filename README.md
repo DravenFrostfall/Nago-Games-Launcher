@@ -286,6 +286,13 @@ Folder** opens its files.
 History preserves the shortcut. Removing a game or prefix leaves imported apps
 alone. Back up `companions/` separately before deleting NAGO's data directory.
 
+## History
+
+**Move to History** clears a game from the library but keeps its name, playtime,
+cover, saves and Wine prefix. Restoring it brings those back. Most other settings
+start over. **Remove from History** lets you delete the prefix, save backups
+and game folder as well.
+
 ## Local recovery
 
 NAGO keeps playtime, last session length and last played in `games.db` even after

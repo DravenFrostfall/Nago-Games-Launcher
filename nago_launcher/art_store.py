@@ -302,6 +302,13 @@ def finish_into(owner, job: ArtJob, name: str = "") -> None:
     job.done = landed
 
 
+def hand_over(old, new, kind: str) -> None:
+    """An entry became another one while its picture was still downloading."""
+    job = _jobs.pop((old, kind), None)
+    if job is not None:
+        finish_into(new, job)
+
+
 def apply_choice(owner, kind: str, choice) -> None:
     """A choice from the art window, saved straight to the entry."""
     if not choice:

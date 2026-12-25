@@ -462,6 +462,8 @@ class FileTests(ArtCase):
     def test_history_icons(self):
         hid = removal.history_add(self.row(), remove=True)
         page = pages.HistoryPage()
+        page.show()                 # off screen it only updates when shown
+        self.addCleanup(page.close)
         page.refresh()
 
         def change(choice):

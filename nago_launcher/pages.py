@@ -1,6 +1,6 @@
 """Settings dialog, History page and Logs page."""
 
-import threading
+from contextlib import closing
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, QEvent, QRectF, QSize, Qt, QTimer
@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .config import clean_sgdb_key, get_setting
-from .common import ART_PATH, _home_short, _human_size
+from .common import _home_short
 from .logs import _NAGOLog
 from . import art_store, terminal_capture
 from .db import db_con, format_playtime
@@ -20,8 +20,8 @@ from .icons import ph_icon
 from .widgets_base import _ElideLabel, _NAGODialog, NAGOMessageBox
 from .menus import _make_menu_row, _menu_stylesheet, _MenuHoverSync
 from .removal import (
-    _dir_size, _hist_date, _history_cat_pairs, _resolve_history_cats,
-    _identity, _wipe_paths, _game_backup_dirs, history_rows,
+    _hist_date, _history_cat_pairs, _resolve_history_cats, drop_unused_art,
+    forget_unused_opti, history_entry, history_rows, HISTORY_BACKUPS, RemoveEntryDialog,
 )
 from .widgets import _tight_btn, _v2_segbar, _v2_segbar_restyle
 from .settings_page import SettingsPage
@@ -228,7 +228,6 @@ class _HistRow(QWidget):
         h.addWidget(nm, 1)
         # Details live in a tooltip after a short rest on the row (_TIP_MS),
         # not on hover, so sweeping the mouse down the list changes nothing.
-        self._tip_html = self._details_html(row, page)
         self._tip_timer = QTimer(self)
         self._tip_timer.setSingleShot(True)
         self._tip_timer.setInterval(self._TIP_MS)
@@ -286,7 +285,9 @@ class _HistRow(QWidget):
         if not self.rect().contains(lp) or isinstance(self.childAt(lp), QPushButton):
             return
         from PyQt6.QtGui import QHelpEvent
-        self.setToolTip(self._tip_html)
+        # Built here, not with the row: it looks up the categories, and a long
+        # list did that for every row on every key typed in the search box.
+        self.setToolTip(self._details_html(self.row, self._page))
         QApplication.sendEvent(self, QHelpEvent(QEvent.Type.ToolTip, lp, QCursor.pos()))
 
     def event(self, e):
@@ -355,12 +356,17 @@ class HistoryPage(QWidget):
     puts one back in the Library; Remove from History forgets it."""
 
     restore_requested = pyqtSignal(int)
+    wipe_requested = pyqtSignal(str, object, object, bool, object, object)
+    status_message = pyqtSignal(str)
     prefixes_changed = pyqtSignal()
     view_count = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._rows = []
+        self._row_widgets = {}               # by id, kept until the row changes
+        self._unreadable = self._stale = False
+        self._show_hidden = False            # the eye button, as in the Library
         self._filter = ""
         self._sort = ("moved", True)         # newest moves first
         art_store.events.history.connect(self._icon_changed)
@@ -444,6 +450,8 @@ class HistoryPage(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         QTimer.singleShot(0, self._sync_head_margin)
+        if self._stale:
+            self.refresh()
 
     @staticmethod
     def _cat_names(row: dict) -> str:
@@ -472,10 +480,18 @@ class HistoryPage(QWidget):
         return f"{kind} · {where}" if kind else where
 
     def refresh(self):
-        self._rows = history_rows()
-        self.last_count = len(self._rows)
-        self.view_count.emit(self.last_count)
+        self._stale = False
+        rows = history_rows()
+        self._unreadable = rows is None
+        self._rows = rows or []
         self._rebuild()
+
+    def changed(self):
+        """History changed. Off screen, the list waits until it's shown."""
+        if self.isVisible():
+            self.refresh()
+        else:
+            self._stale = True
 
     def set_filter(self, text: str, *, refresh: bool = True):
         self._filter_raw = text or ""
@@ -519,44 +535,72 @@ class HistoryPage(QWidget):
         return r.get("moved_at") or ""
 
     def _rebuild(self):
+        """Lay out the matching rows. A row's widget is reused while its data
+        stays the same, so typing in the search box only shows and hides them,
+        and a refresh doesn't close a menu that is open on one."""
+        listed = [r for r in self._rows if bool(r.get("hidden")) == self._show_hidden]
+        self.last_count = len(listed)
+        self.view_count.emit(self.last_count)
+        listed.sort(key=self._sort_key, reverse=self._sort[1])
+        shown = [r for r in listed if self._filter in (r.get("name") or "").lower()]
         self._body.setUpdatesEnabled(False)
         try:
             while self._lay.count():
-                it = self._lay.takeAt(0)
-                w = it.widget()
-                if w is not None and w is not self._empty:
-                    w.hide()
-                    w.setParent(None)
-                    w.deleteLater()
-            rows = [r for r in self._rows
-                    if not self._filter or self._filter in (r.get("name") or "").lower()]
-            rows.sort(key=self._sort_key, reverse=self._sort[1])
-            if not rows:
-                if self._filter and self._rows:
-                    self._empty.findChildren(QLabel)[0].setText("No matches")
-                    self._empty.findChildren(QLabel)[1].setText("")
-                else:
-                    self._empty.findChildren(QLabel)[0].setText("History is empty")
-                    self._empty.findChildren(QLabel)[1].setText(
-                        "Right-click a game and pick Move to History.")
-                self._lay.addWidget(self._empty)
-                self._empty.show()
-            else:
-                self._empty.hide()
-                for i, r in enumerate(rows):
-                    w = _HistRow(r, self)
-                    w._last = i == len(rows) - 1
-                    self._lay.addWidget(w)
+                self._lay.takeAt(0)
+            old, self._row_widgets = self._row_widgets, {}
+            for r in self._rows:
+                w = old.get(r["id"])
+                if w is not None and w.row == r:
+                    self._row_widgets[r["id"]] = old.pop(r["id"])
+            for w in old.values():
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+            for i, r in enumerate(shown):
+                w = self._row_widgets.get(r["id"])
+                if w is None:
+                    w = self._row_widgets[r["id"]] = _HistRow(r, self)
+                w._last = i == len(shown) - 1
+                self._lay.addWidget(w)
+            on = {r["id"] for r in shown}
+            for rid, w in self._row_widgets.items():
+                w.setVisible(rid in on)
+            self._empty.setVisible(not shown)
+            if shown:
                 self._lay.addStretch(1)
+            else:
+                title, hint = self._empty.findChildren(QLabel)
+                if self._unreadable:
+                    texts = "Couldn't read History", "Try again, or restart NAGO."
+                elif listed:
+                    texts = "No matches", ""
+                elif self._show_hidden:
+                    texts = "Nothing hidden", ""
+                else:
+                    texts = "History is empty", "Right-click a game and pick Move to History."
+                title.setText(texts[0])
+                hint.setText(texts[1])
+                self._lay.addWidget(self._empty)
         finally:
             self._body.setUpdatesEnabled(True)
 
+    def _forget_widgets(self, *ids):
+        """Build these rows anew next time: something they draw has changed."""
+        for rid in ids:
+            w = self._row_widgets.pop(rid, None)
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
     def v2_restyle(self):
         self._restyle_heads()
+        self._forget_widgets(*self._row_widgets)
         self._rebuild()
 
-    def _icon_changed(self, _hid: int):
-        self.refresh()
+    def _icon_changed(self, hid: int):
+        self._forget_widgets(hid)       # the new icon can have the old one's name
+        self.changed()
 
     def _change_icon(self, row: dict):
         """Right-click › Change icon…: the art window with only its Icons row
@@ -573,65 +617,49 @@ class HistoryPage(QWidget):
         art_store.apply_choice(("history", hid), "icon", dlg.choice().get("icon"))
 
     def _remove(self, hid: int):
-        import html
         row = next((r for r in self._rows if int(r["id"]) == hid), None)
         if row is None:
             return
-        owner = {"backup_key": row.get("backup_key"), "history_id": hid}
-        dirs = _game_backup_dirs(owner)
-        identities = {str(d): _identity(d) for d in dirs}
-        name = html.escape(row.get("name") or "")
-        box = NAGOMessageBox(
-            "warning", "Remove from History",
-            f"Remove <b>{name}</b> from History? Your playtime will be kept.",
-            parent=self, buttons=("Cancel", "Remove"), default_button="Cancel",
-            checkbox_label="Delete save backups" if dirs else "")
-        if dirs and box._checkbox is not None:
-            n = sum(_dir_size(d) for d in dirs)
-            where = _home_short(dirs[0]) if len(dirs) == 1 else f"{len(dirs)} folders"
-            box._checkbox.setSwitch(f"{_human_size(n)} · {where}", label="Delete save backups")
-            box._checkbox.setChecked(False)
-            box._checkbox.setToolTip("\n".join(_home_short(d) for d in dirs))
-        box.exec()
-        if box.result_label() != "Remove":
+        name = row.get("name") or ""
+        if hid in HISTORY_BACKUPS:
+            # Removed now, the finished backup would belong to nobody.
+            self.status_message.emit(f"Still backing up {name}'s saves. Try again in a moment.")
             return
-        wipe = bool(dirs) and box.checkbox_checked()
+        entry = history_entry(row)
         try:
-            from .recovery import snapshot
-            snapshot("remove-history", name=row.get("name"), entry_id=hid)
-            con = db_con()
-            if con.execute("DELETE FROM history WHERE id=?", (hid,)).rowcount != 1:
-                con.close()
-                return
-            # History kept a Steam game's OptiScaler settings for a restore.
-            opti_id = int(row.get("steam_opti_id") or 0)
-            if opti_id and con.execute(
-                    "SELECT 1 FROM games WHERE id=? OR steam_opti_id=? UNION ALL "
-                    "SELECT 1 FROM history WHERE steam_opti_id=?", (opti_id,) * 3).fetchone():
-                opti_id = 0                 # another entry still uses them
-            con.commit()
-            con.close()
+            dlg = RemoveEntryDialog(entry, False, self)
         except Exception as e:
-            _NAGOLog.session(f"[history] remove {hid}: {e}")
             NAGOMessageBox.critical(self, "Remove from History", str(e))
             return
-        if opti_id:
-            from .optiscaler import optiscaler_forget_game
-            optiscaler_forget_game(opti_id)
-        self.prefixes_changed.emit()
+        dlg.exec()
+        if not dlg._accepted:
+            return
+        ch = dlg.choice()
+        heavy = [Path(p) for k in ("prefix", "comet", "backups") for p in ch.get(k, [])]
+        install = Path(ch["install"][0]) if ch.get("install") else None
+        try:
+            from .recovery import snapshot
+            snapshot("remove-history", name=name, entry_id=hid)
+            with closing(db_con()) as con, con:
+                if con.execute("DELETE FROM history WHERE id=?", (hid,)).rowcount != 1:
+                    return
+        except Exception as e:
+            _NAGOLog.session(f"[history] remove {hid}: {e}")
+            NAGOMessageBox.critical(self, "Remove from History", f"Nothing was removed. {e}")
+            return
+        # History kept a Steam game's OptiScaler settings for a restore.
+        forget_unused_opti(row.get("steam_opti_id"))
         art_store.cancel_jobs(("history", hid))
-        _hi = (row.get("icon_path") or "").strip()
-        if _hi and Path(_hi).resolve().is_relative_to(ART_PATH.resolve()):
-            try:
-                Path(_hi).unlink(missing_ok=True)
-            except OSError as exc:
-                _NAGOLog.session(f"[history] kept icon: {exc}")
-        _NAGOLog.session(f"[history] removed {row.get('name')} from History"
-                         + (f"; deleting backups {dirs}" if wipe else ""))
-        if wipe:
-            paths = [str(d) for d in dirs]
-            threading.Thread(target=_wipe_paths, args=(paths, owner, identities), daemon=True).start()
+        drop_unused_art(row.get("icon_path"), row.get("cover_path"))
+        self.prefixes_changed.emit()
+        _NAGOLog.session(f"[history] removed {name} from History: "
+                         + (", ".join(k for k in ch if k != "install_trash") or "entry only"))
+        self.status_message.emit(f"Removed {name} from History")
+        if heavy or install:
+            self.wipe_requested.emit(name, heavy, install, bool(ch.get("install_trash")),
+                                     entry, dlg.identities)
         self.refresh()
+
 
 class LogsPage(QWidget):
     """Read-only log viewer, four tabs:

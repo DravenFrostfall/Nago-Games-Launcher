@@ -277,9 +277,9 @@ steam_opti._prepare('1','123',['proton','waitforexitandrun',sys.argv[1]])
                         con.execute("DELETE FROM games")
                     con.commit()
                 page = Mock(_rows=removal.history_rows())
-                box = self.replace(pages, "NAGOMessageBox").return_value
-                box.result_label.return_value = "Remove"
-                box.checkbox_checked.return_value = False
+                box = self.replace(pages, "RemoveEntryDialog").return_value
+                box._accepted = True
+                box.choice.return_value = {}
                 forget = self.replace(optiscaler, "optiscaler_forget_game")
                 pages.HistoryPage._remove(page, hid)
                 self.assertEqual(removal.history_rows(), [])

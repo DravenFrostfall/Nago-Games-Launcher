@@ -427,7 +427,9 @@ def init_db():
                    ("use_ludusavi", "INTEGER DEFAULT 1"),
                    ("custom_save_paths", "TEXT DEFAULT ''"),
                    ("prefix_path", "TEXT DEFAULT ''"),
-                   ("prefix_owned", "INTEGER DEFAULT 0")):
+                   ("prefix_owned", "INTEGER DEFAULT 0"),
+                   ("cover_path", "TEXT DEFAULT ''"), ("cover_src", "TEXT DEFAULT ''"),
+                   ("hidden", "INTEGER DEFAULT 0")):
         if _c not in _hcols:
             con.execute(f"ALTER TABLE history ADD COLUMN {_c} {_d}")
     # Seed once from pre-dropdown shortcuts, including games already in History.
@@ -477,6 +479,8 @@ def init_db():
             cols = {row[1] for row in c.execute("PRAGMA table_info(games)")}
             for col in {"cover_path", "hero_path", "icon_path"} & cols:
                 referenced.update(row[0] for row in c.execute(f"SELECT {col} FROM games") if row[0])
+            for row in c.execute("SELECT icon_path, cover_path FROM history"):
+                referenced.update(p for p in row if p)
             c.close()
         except Exception as e:
             _NAGOLog.session(f"[warn] init_db: failed to query referenced art: {e}")

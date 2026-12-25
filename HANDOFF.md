@@ -46,6 +46,17 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   Covers are shrunk to fill 2000 × 3000, small icons enlarged to 64 px. Icons saved
   before this stay small until picked again. CoverPickerDialog has no button left.
   Tests are in cases_artwork.py, with stand-in downloads: see TODO.md.
+- **History review, 25 Dec** — Owner's decision: History keeps a game's name,
+  playtime, cover, icon and saves (rating, categories, companion, launch arguments,
+  Steam options and prefix stay as before). Don't make it a full settings restore.
+  Hidden games stay hidden there, and the eye button shows them. Remove from History
+  uses RemoveEntryDialog: history_entry gives the row the ID "history-N" that the
+  ownership checks know it by. A merge drops the older entry only when
+  history_leftovers finds nothing on disk that it alone points to, otherwise the
+  entry stays on purpose. HISTORY_BACKUPS blocks a removal while saves are still
+  being backed up. sweep_shader_caches clears caches that older versions left.
+  Rows are reused, so call _icon_changed when only the picture file changed.
+  Tests are in cases_history.py.
 - **Automatic tests** — .github/workflows/tests.yml runs the suite on every
   push to develop and main (Python 3.10 and 3.14). Check it after pushing.
   test_profiles.py runs each cases_*.py file in its own process, side by side.

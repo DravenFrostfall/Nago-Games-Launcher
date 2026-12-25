@@ -1,5 +1,6 @@
 """MainWindow, the top-level window."""
 
+from contextlib import closing
 from datetime import datetime
 import html
 import sqlite3
@@ -51,10 +52,12 @@ from .prefix import (
 )
 from .prefix_recovery import claim_recovered, history_prefix, recovery_options
 from .keepawake import _ControllerKeepAwake
+from .optiscaler import optiscaler_forget_game
 from .removal import (
-    _archive_store_key, _containing_prefix, _identity, history_cats_to_game,
-    history_find_library_match, history_icon_to_game, history_saves_to_game,
-    restore_from_history, remap_saved_paths,
+    _archive_store_key, _containing_prefix, _identity, drop_unused_art, forget_unused_opti,
+    history_art_to_game, history_cats_to_game, history_find_library_match,
+    history_leftovers, history_saves_to_game, restore_from_history, remap_saved_paths,
+    sweep_shader_caches,
 )
 from .art_workers import _prune_thumb_cache
 from .cards import _CatDropContainer, _RunDot, _RunDotPlacer, DraggableCategoryButton
@@ -856,6 +859,8 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.tools_page)
         self.history_page = HistoryPage()
         self.history_page.restore_requested.connect(self._restore_from_history)
+        self.history_page.wipe_requested.connect(self.library_page._wipe_in_background)
+        self.history_page.status_message.connect(self._set_status)
         self.stack.addWidget(self.history_page)
         # Top-bar count beside the page title: each page reports its own;
         # switching pages shows the new page's last count at once.
@@ -964,13 +969,12 @@ class MainWindow(QMainWindow):
         page = self.stack.currentWidget()
         self._on_view_count(page, getattr(page, "last_count", -1))
 
-    def _set_actions_apply(self, on: bool):
-        """Add and the hidden-games toggle only mean something on card
-        grids. In the icon group they grey out elsewhere (History) so the
-        group keeps its shape; the labelled layout hides them as before."""
-        for b in (self.add_btn, self._show_hidden_btn):
+    def _set_actions_apply(self, on: bool, add: bool = True):
+        """Add only means something on card grids. It greys out on History,
+        so the icon group keeps its shape."""
+        for b, use in ((self.add_btn, on and add), (self._show_hidden_btn, on)):
             b.setVisible(True)
-            b.setEnabled(on)
+            b.setEnabled(use)
 
     @staticmethod
     def _add_icon(kind: str) -> QIcon:
@@ -1453,8 +1457,8 @@ class MainWindow(QMainWindow):
         merge_save_config({"last_view": "tools", "last_category_id": None}, live=self.config)
 
     def _show_history(self):
-        """History list — not a card grid: the search box filters it, Add and
-        the hidden toggle don't apply."""
+        """History list — not a card grid: the search box and the hidden
+        toggle filter it, Add doesn't apply."""
         self._active_cat_id = None
         for b in self._cat_buttons.values():
             b.setAutoExclusive(False)
@@ -1467,22 +1471,18 @@ class MainWindow(QMainWindow):
         self.search_box.blockSignals(True)
         self.search_box.setText(self.history_page.filter_text())
         self.search_box.blockSignals(False)
-        self.search_box.setPlaceholderText("Search history…")
-        self._set_actions_apply(False)
+        self._set_actions_apply(True, add=False)
+        self._sync_topbar_hidden(self.history_page)
         self.history_page.refresh()
         merge_save_config({"last_view": "history", "last_category_id": None}, live=self.config)
 
     def _history_changed(self):
-        try:
-            self.history_page.refresh()
-        except (AttributeError, RuntimeError):
-            pass
+        self.history_page.changed()
 
     def _restore_from_history(self, hid: int):
         """Put a History game back in the Library with what History knew:
         name, paths, store id, playtime, launch args, env vars. Nothing is
         asked unless the same game is already in the Library."""
-        import html
         try:
             con = db_con()
             cur = con.execute("SELECT * FROM history WHERE id=?", (hid,))
@@ -1499,9 +1499,94 @@ class MainWindow(QMainWindow):
         lp = self.library_page
         dup = history_find_library_match(h)
         if dup:
-            steam_settings = (dup.get("game_type") == h.get("game_type") == "steam"
-                              and dup.get("exe_path") == h.get("exe_path") and h.get("steam_opti_id"))
-            scope = ("Steam launch options and OptiScaler settings" if steam_settings
+            MainWindow._merge_from_history(self, h, dup)
+            return
+        gt = h.get("game_type") or "native"
+        try:
+            # The database is let go before any message: an error box that
+            # waits for an answer must not block every other save.
+            with closing(db_con()) as con, con:
+                new_id, _ncats, spare = MainWindow._insert_from_history(con, h, gt)
+            g = db_get_game(new_id)
+            if g is None:
+                raise RuntimeError("Restored game is missing")
+        except Exception as e:
+            _NAGOLog.session(f"[history] restore insert for {name}: {e}")
+            NAGOMessageBox.critical(self, "Restore",
+                                    f"Couldn't restore <b>{html.escape(name)}</b>.<br><br>{html.escape(str(e))}")
+            return
+        drop_unused_art(*spare)
+        art_store.hand_over(("history", hid), new_id, "icon")
+        lp._all_games.append(g)
+        lp._game_cats[new_id] = set(_ncats)
+        card = lp._make_card(g)
+        card.setVisible(False)
+        lp._cards[new_id] = card
+        if g.get("cover_path"):
+            lp._refresh_single_cover(new_id, g["cover_path"])
+        lp._apply_filter(lp._current_filter_text, lp._current_category_id)
+        _NAGOLog.session(f"[history] restored {name} → game {new_id}")
+        self._prefix_stats.refresh_list()
+        self._history_changed()
+        self._set_status(f"Restored {name} to your "
+                         + ("hidden games" if g.get("hidden") else "library"))
+
+    @staticmethod
+    def _insert_from_history(con, h: dict, gt: str) -> tuple:
+        """The Library row for a History entry, in the caller's transaction:
+        (game id, category ids, art nobody needs any more)."""
+        hid = h["id"]
+        new_id = con.execute("""
+            INSERT INTO games (name, exe_path, game_type, proton_path,
+                               umu_enabled, umu_gameid, umu_store,
+                               launch_args, env_vars, gog_id, install_dir,
+                               store_url, is_tool, playtime_minutes,
+                               last_session_minutes, last_played,
+                               launcher_key, companion_name, companion_path,
+                               rating, hidden, sort_pos, added_at)
+            VALUES (?, ?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?,
+                    (SELECT COALESCE(MAX(sort_pos), 0) + 1 FROM games),
+                    datetime('now'))
+        """, (h.get("name") or "", h.get("exe_path") or "", gt,
+              1 if gt in ("proton", "gog") else 0, h.get("umu_store") or "none",
+              h.get("launch_args") or "", h.get("env_vars") or "",
+              h.get("gog_id") or "", h.get("install_dir") or "",
+              h.get("store_url") or "", int(h.get("playtime_minutes") or 0),
+              int(h.get("last_session_minutes") or 0), h.get("last_played") or "",
+              h.get("launcher_key") or "", h.get("companion_name") or "",
+              h.get("companion_path") or "", float(h.get("rating") or 0),
+              int(h.get("hidden") or 0))).lastrowid
+        if gt == "steam":
+            con.execute("UPDATE games SET steam_opts=?, steam_opti_id=? WHERE id=?",
+                        (h.get("steam_opts") or "", h.get("steam_opti_id") or 0, new_id))
+        if gt in ("proton", "gog"):
+            # Installed inside a prefix (kept when it moved to History):
+            # run it from that prefix again, not a new empty one.
+            inferred = "" if h.get("prefix_path") else _containing_prefix(h.get("exe_path") or "")
+            _pfx, owned = history_prefix(con, h, new_id, inferred)
+            con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
+                        (_pfx, owned, new_id))
+        spare = history_art_to_game(con, h, new_id)
+        cats = history_cats_to_game(con, h, new_id)
+        history_saves_to_game(con, h, new_id)
+        con.execute("DELETE FROM history WHERE id=?", (hid,))
+        return new_id, cats, spare
+
+    def _merge_from_history(self, h: dict, dup: dict) -> None:
+        """Restore a game that is already in the Library: that entry takes the
+        playtime, art, categories and saves it doesn't have. Asks only when
+        History holds launch settings that differ from the game's."""
+        hid, name, gid = h["id"], h.get("name") or "", dup["id"]
+        lp = self.library_page
+        # Nothing saved in History never replaces what the game has now.
+        launch = {k: h[k] for k in ("launch_args", "env_vars")
+                  if (h.get(k) or "").strip() and h[k] != (dup.get(k) or "")}
+        if (dup.get("game_type") == h.get("game_type") == "steam"
+                and dup.get("exe_path") == h.get("exe_path")
+                and h.get("steam_opts") and h["steam_opts"] != (dup.get("steam_opts") or "")):
+            launch.update(steam_opts=h["steam_opts"], steam_opti_id=h.get("steam_opti_id") or 0)
+        if launch:
+            scope = ("Steam launch options and OptiScaler settings" if "steam_opts" in launch
                      else "launch arguments and environment variables")
             box = NAGOMessageBox(
                 "question", "Already in Library",
@@ -1510,119 +1595,62 @@ class MainWindow(QMainWindow):
                 f"saved in History?<br><br>Either way it keeps the higher playtime.",
                 parent=self, buttons=("Cancel", "Keep current", "Replace"),
                 default_button="Replace")
-            box.exec()
-            choice = box.result_label()
-            if choice not in ("Keep current", "Replace"):
+            # Esc or closing the window leaves the default button as the answer.
+            if not box.exec() or box.result_label() not in ("Keep current", "Replace"):
                 return
-            sets = {}
-            hp = int(h.get("playtime_minutes") or 0)
-            if hp > int(dup.get("playtime_minutes") or 0):
-                sets["playtime_minutes"] = hp
-            if (h.get("last_played") or "") > (dup.get("last_played") or ""):
-                sets["last_session_minutes"] = int(h.get("last_session_minutes") or 0)
-                sets["last_played"] = h.get("last_played") or ""
-            if h.get("companion_path") and not dup.get("companion_path"):
-                sets.update(companion_path=h["companion_path"], companion_name=h["companion_name"])
-            if choice == "Replace":
-                if steam_settings:
-                    sets.update(steam_opts=h["steam_opts"], steam_opti_id=h["steam_opti_id"])
-                sets["launch_args"] = h.get("launch_args") or ""
-                sets["env_vars"] = h.get("env_vars") or ""
-            try:
-                con = db_con()
+            if box.result_label() == "Keep current":
+                launch = {}
+        sets = dict(launch)
+        if int(h.get("playtime_minutes") or 0) > int(dup.get("playtime_minutes") or 0):
+            sets["playtime_minutes"] = int(h["playtime_minutes"])
+        if (h.get("last_played") or "") > (dup.get("last_played") or ""):
+            sets["last_session_minutes"] = int(h.get("last_session_minutes") or 0)
+            sets["last_played"] = h["last_played"]
+        if h.get("companion_path") and not dup.get("companion_path"):
+            sets.update(companion_path=h["companion_path"], companion_name=h["companion_name"])
+        if float(h.get("rating") or 0) and not float(dup.get("rating") or 0):
+            sets["rating"] = float(h["rating"])
+        try:
+            with closing(db_con()) as con, con:
                 if sets:
                     con.execute("UPDATE games SET " + ", ".join(f"{k}=?" for k in sets)
-                                + " WHERE id=?", tuple(sets.values()) + (dup["id"],))
-                history_icon_to_game(con, h, dup["id"], dup.get("name") or name)
-                _ic = con.execute("SELECT icon_path FROM games WHERE id=?", (dup["id"],)).fetchone()
-                sets["icon_path"] = (_ic[0] if _ic else "") or ""
-                if float(h.get("rating") or 0) and not float(dup.get("rating") or 0):
-                    con.execute("UPDATE games SET rating=? WHERE id=?",
-                                (float(h["rating"]), dup["id"]))
-                    sets["rating"] = float(h["rating"])
-                _dcats = history_cats_to_game(con, h, dup["id"])
-                history_saves_to_game(con, h, dup["id"])
-                _sv = ("backup_key", "ludusavi_title", "ludusavi_confirmed",
-                       "use_ludusavi", "custom_save_paths", "auto_backup")
-                _svr = con.execute(f"SELECT {', '.join(_sv)} FROM games WHERE id=?",
-                                   (dup["id"],)).fetchone()
-                if _svr:
-                    sets.update(zip(_sv, _svr))
-                con.execute("DELETE FROM history WHERE id=?", (hid,))
-                con.commit()
-                con.close()
-            except Exception as e:
-                _NAGOLog.session(f"[history] merge into {dup['id']}: {e}")
-                return
-            for g in lp._all_games:
-                if g["id"] == dup["id"]:
-                    g.update(sets)
-            lp._game_cats[dup["id"]] = set(_dcats)
-            card = lp._cards.get(dup["id"])
-            if card is not None and "playtime_minutes" in sets:
-                card.update_playtime(sets["playtime_minutes"])
-            self._prefix_stats.refresh_list()
-            self._history_changed()
-            self._set_status(f"{name}: History merged into the Library entry")
-            return
-        gt = h.get("game_type") or "native"
-        try:
-            con = db_con()
-            con.execute("""
-                INSERT INTO games (name, exe_path, game_type, proton_path,
-                                   umu_enabled, umu_gameid, umu_store,
-                                   launch_args, env_vars, gog_id, install_dir,
-                                   store_url, is_tool, playtime_minutes,
-                                   last_session_minutes, last_played,
-                                   sort_pos, added_at)
-                VALUES (?, ?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?,
-                        (SELECT COALESCE(MAX(sort_pos), 0) + 1 FROM games),
-                        datetime('now'))
-            """, (name, h.get("exe_path") or "", gt,
-                  1 if gt in ("proton", "gog") else 0, h.get("umu_store") or "none",
-                  h.get("launch_args") or "", h.get("env_vars") or "",
-                  h.get("gog_id") or "", h.get("install_dir") or "",
-                  h.get("store_url") or "", int(h.get("playtime_minutes") or 0),
-                  int(h.get("last_session_minutes") or 0), h.get("last_played") or ""))
-            new_id = con.execute("SELECT last_insert_rowid()").fetchone()[0]
-            con.execute("UPDATE games SET launcher_key=?, companion_name=?, companion_path=? WHERE id=?",
-                        (h.get("launcher_key") or "", h.get("companion_name") or "",
-                         h.get("companion_path") or "", new_id))
-            if gt == "steam":
-                con.execute("UPDATE games SET steam_opts=?, steam_opti_id=? WHERE id=?",
-                            (h.get("steam_opts") or "", h.get("steam_opti_id") or 0, new_id))
-            if gt in ("proton", "gog"):
-                # Installed inside a prefix (kept when it moved to History):
-                # run it from that prefix again, not a new empty one.
-                inferred = "" if h.get("prefix_path") else _containing_prefix(h.get("exe_path") or "")
-                _pfx, owned = history_prefix(con, h, new_id, inferred)
-                con.execute("UPDATE games SET prefix_path=?, prefix_owned=? WHERE id=?",
-                            (_pfx, owned, new_id))
-            history_icon_to_game(con, h, new_id, name)
-            if float(h.get("rating") or 0):
-                con.execute("UPDATE games SET rating=? WHERE id=?", (float(h["rating"]), new_id))
-            _ncats = history_cats_to_game(con, h, new_id)
-            history_saves_to_game(con, h, new_id)
-            con.execute("DELETE FROM history WHERE id=?", (hid,))
-            con.commit()
-            g = db_get_game(new_id, con=con)
-            con.close()
-            if g is None:
-                raise RuntimeError("Restored game is missing")
+                                + " WHERE id=?", (*sets.values(), gid))
+                spare = history_art_to_game(con, h, gid)
+                cats = history_cats_to_game(con, h, gid)
+                history_saves_to_game(con, h, gid)
+            # Its own prefix, or backups next to the game's, would be left with
+            # no entry at all. Then the History entry stays, without the art.
+            kept = history_leftovers(h)
+            with closing(db_con()) as con, con:
+                if kept:
+                    con.execute("UPDATE history SET icon_path='', cover_path='' WHERE id=?", (hid,))
+                else:
+                    con.execute("DELETE FROM history WHERE id=?", (hid,))
+            game = db_get_game(gid)
         except Exception as e:
-            _NAGOLog.session(f"[history] restore insert for {name}: {e}")
-            NAGOMessageBox.critical(self, "Restore", f"Couldn't restore {name}.\n\n{e}")
+            _NAGOLog.session(f"[history] merge into {gid}: {e}")
+            NAGOMessageBox.critical(self, "Restore",
+                                    f"Couldn't restore <b>{html.escape(name)}</b>.<br><br>{html.escape(str(e))}")
             return
-        lp._all_games.append(g)
-        lp._game_cats[new_id] = set(_ncats)
-        card = lp._make_card(g)
-        card.setVisible(False)
-        lp._cards[new_id] = card
-        lp._apply_filter(lp._current_filter_text, lp._current_category_id)
-        _NAGOLog.session(f"[history] restored {name} → game {new_id}")
+        drop_unused_art(*spare)
+        art_store.cancel_jobs(("history", hid))
+        # Whichever OptiScaler settings lost out: History's or the game's own.
+        forget_unused_opti(h.get("steam_opti_id"))
+        own = int(dup.get("steam_opti_id") or gid)
+        if launch.get("steam_opti_id") and own != launch["steam_opti_id"]:
+            (optiscaler_forget_game if own == gid else forget_unused_opti)(own)
+        card = lp._cards.get(gid)
+        for row in [g for g in lp._all_games if g["id"] == gid] + ([card.game] if card else []):
+            row.update(game or {})
+        lp._game_cats[gid] = set(cats)
+        if card is not None:
+            card.update_playtime(int(card.game.get("playtime_minutes") or 0))
+            if (game or {}).get("cover_path") != dup.get("cover_path"):
+                lp._refresh_single_cover(gid, game["cover_path"] or "")
         self._prefix_stats.refresh_list()
         self._history_changed()
-        self._set_status(f"Restored {name} to your library")
+        self._set_status(f"{name}: playtime merged. Its old files are still in History." if kept
+                         else f"{name}: History merged into the Library entry")
 
     @property
     def settings_page(self) -> "SettingsPage":
@@ -1660,6 +1688,7 @@ class MainWindow(QMainWindow):
                       page._thumb_spec) for page in _pages if page._thumb_spec]
         threading.Thread(target=_prune_thumb_cache, args=(snapshots,),
                          daemon=True).start()
+        threading.Thread(target=sweep_shader_caches, daemon=True).start()
 
         def _settings():
             self.settings_page   # build it now (see the property)
@@ -1772,6 +1801,8 @@ class MainWindow(QMainWindow):
         for both."""
         if grid is self.tools_page:
             return ("tools", "tools")
+        if grid is self.history_page:
+            return ("history", "history")
         return ("library", "games")
 
     def _sync_topbar_hidden(self, grid):
@@ -1853,7 +1884,8 @@ class MainWindow(QMainWindow):
         """Toggle the active grid between normal and hidden view. The eye
         button is a single shared control; it acts on whichever grid is
         showing, and each grid keeps its own _show_hidden state."""
-        grid = self._active_grid()
+        history = self.stack.currentWidget() is self.history_page
+        grid = self.history_page if history else self._active_grid()
         grid._show_hidden = checked
         page_noun, item_noun = self._grid_nouns(grid)
         if checked:
@@ -1864,6 +1896,9 @@ class MainWindow(QMainWindow):
             self._show_hidden_btn.setIcon(ph_icon("eye-slash", 20))
             self._show_hidden_btn.setToolTip(tips.show_hidden(item_noun))
             self.search_box.setPlaceholderText(f"Search {item_noun}…")
+        if history:
+            grid.set_filter(self.search_box.text())
+            return
         cat = self._active_cat_id if grid is self.library_page else None
         grid._apply_filter(self.search_box.text(), cat)
 

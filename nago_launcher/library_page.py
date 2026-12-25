@@ -46,7 +46,7 @@ from .run_in_prefix import _RunInPrefixWorker
 from .library_grid import _LibraryGrid
 from .removal import (
     _install_delete_target, _move_to_trash, _identity, prefix_delete_plan, _rmtree_checked,
-    _safe_prefix_folder,
+    _safe_prefix_folder, _shader_cache_target, HISTORY_BACKUPS,
     remove_row, _wipe_entry_data, _wipe_paths, history_add, RemoveEntryDialog,
 )
 from .cards import GameCard
@@ -813,20 +813,45 @@ class LibraryPage(QWidget, LibraryThumbnails):
             NAGOMessageBox.critical(self, "Move to History",
                                     f"Couldn't save {name} to History, so nothing was changed.\n\n{e}")
             return
-        self._drop_entry(dict(game, icon_path=""), to_history=True)
+        # The icon and cover stay with the History entry.
+        self._drop_entry(dict(game, icon_path="", cover_path=""), to_history=True)
+        self._drop_shader_cache(game)
         self.status_message.emit(f"Moved {name} to History — backing up saves…")
         self.history_changed.emit()
         _NAGOLog.session(f"[history] moved {name} (id {gid}) → history row {hid}")
 
+        HISTORY_BACKUPS.add(hid)
+
         def _after_backup(result: str):
-            self.history_changed.emit()
+            HISTORY_BACKUPS.discard(hid)
             msg = {"ok": "saves backed up", "none": "no backup verified",
                    "failed": "save backup failed"}[result]
             if game.get("game_type") in ("proton", "gog"):
                 msg += " — prefix kept"
             self.status_message.emit(f"Moved {name} to History — {msg}")
 
+        # Where the entry's backups go: an older History entry may have had some.
+        try:
+            with closing(db_con()) as con:
+                key, = con.execute("SELECT backup_key FROM history WHERE id=?", (hid,)).fetchone()
+            game["backup_key"] = key
+        except (sqlite3.Error, TypeError) as e:
+            _NAGOLog.session(f"[history] backup key of {name}: {e}")
         self._history_backup(game, _after_backup)
+
+    @staticmethod
+    def _drop_shader_cache(game: dict) -> None:
+        """A restored game gets a new ID, so nothing would use the old one's."""
+        cache = _shader_cache_target(game)
+        if cache is None:
+            return
+        ids = {str(cache): _identity(cache)}
+
+        def _work():
+            left = _wipe_paths([cache], game, ids)
+            if left:                    # no Trash there; the game builds a new one
+                _wipe_paths(left, game, ids, permanent=True)
+        threading.Thread(target=_work, daemon=True).start()
 
     def _history_backup(self, game: dict, on_done) -> None:
         """Back up a game's saves after it moves to History: ludusavi when it
