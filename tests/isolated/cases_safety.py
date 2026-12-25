@@ -1,7 +1,10 @@
 """Reproduce the data-loss audit in a disposable profile only."""
 import json
+import shutil
 import sqlite3
 from unittest.mock import patch
+
+from PyQt6.QtTest import QTest
 
 from nago_launcher import backup_engine as engine, config as profile, db, library_page, main_window
 from nago_launcher import prefix, removal, save_safety, saves_ui
@@ -382,6 +385,85 @@ class SaveSafety(DesktopCase):
         self.assertEqual(jobs.call_args.args, (engine.restore_plan, self.game, "Demo", versions[1]))
         jobs.call_args.kwargs["on_done"]({"files": [str(self.a)], "overwrite": 1})
         jobs.assert_called_once()
+
+    def show_custom_backups(self, act):
+        """Edit Game with Custom paths, Show backups clicked. act(picker)
+        stands in for the user; its result is what the window returns."""
+        from nago_launcher.game_dialog import GameDialog
+        self.game = dict(self.game, game_type="native", exe_path="/g",
+                         custom_save_paths=json.dumps([str(self.a)]))
+        dialog = GameDialog({}, self.game)
+        self.addCleanup(dialog.deleteLater)
+        dialog._bk_use_ludusavi_cb.setChecked(False)
+        with patch.object(saves_ui.RawBackupPicker, "exec", act):
+            dialog._bk_restore_btn.click()
+        return dialog
+
+    def test_show_backups_lists_custom_paths_backups_before_anything_else(self):
+        from nago_launcher.game_editor import backups
+        saves_ui.raw_backup(self.game, [self.a])
+        self.a.write_text("second")
+        saves_ui.raw_backup(self.game, [self.a])
+        self.replace(saves_ui.RawBackupPicker, "_start_sizing")
+        ask = self.replace(backups.NAGOMessageBox, "question")
+        rows = []
+        def look(picker):
+            rows.extend(v["name"] for v in picker._versions)
+            return 0                       # Close
+        self.show_custom_backups(look)
+        self.assertEqual(rows, ["current", "previous"])
+        ask.assert_not_called()
+
+    def test_older_custom_backup_can_be_restored(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from nago_launcher.game_editor import backups
+        saves_ui.raw_backup(self.game, [self.a])
+        self.a.write_text("second")
+        saves_ui.raw_backup(self.game, [self.a])
+        self.replace(saves_ui.RawBackupPicker, "_start_sizing")
+        ask = self.replace(backups.NAGOMessageBox, "question",
+                           return_value=QMessageBox.StandardButton.Yes)
+        def pick(picker):
+            picker._list.setCurrentRow(1)
+            return 1                       # Restore
+        dialog = self.show_custom_backups(pick)
+        for _ in range(100):
+            if self.a.read_text() == "first":
+                break
+            QTest.qWait(20)
+        QTest.qWait(50)
+        self.assertEqual(self.a.read_text(), "first")
+        ask.assert_called_once()
+        self.assertTrue(dialog._bk_restore_btn.isEnabled())
+
+    def test_deleting_custom_backups_goes_to_the_trash_and_nowhere_else(self):
+        saves_ui.raw_backup(self.game, [self.a])
+        saves_ui.raw_backup(self.game, [self.a])
+        trash = self.replace(saves_ui, "_trash_only",
+                             side_effect=lambda p: shutil.rmtree(p) or "")
+        self.replace(saves_ui.RawBackupPicker, "_start_sizing")
+        self.replace(saves_ui.NAGOMessageBox, "confirm_delete", return_value=True)
+        root = saves_ui.raw_root(self.game)
+        picker = saves_ui.RawBackupPicker(None, self.game, saves_ui.raw_versions(self.game))
+        self.addCleanup(picker.deleteLater)
+        picker._on_delete()
+        self.assertEqual([c.args[0] for c in trash.call_args_list], [root / "current"])
+        self.assertEqual([v["name"] for v in saves_ui.raw_versions(self.game)], ["previous"])
+        picker._on_delete_all()
+        self.assertEqual(saves_ui.raw_versions(self.game), [])
+        self.assertTrue(saves_ui.raw_delete(self.game, [self.root]))
+        self.assertTrue(self.a.is_file())
+
+    def test_old_title_only_backup_is_listed_but_not_deletable(self):
+        old = saves_ui.NAGO_MANUAL_BACKUPS / "Demo"
+        old.mkdir(parents=True)
+        (old / "a").write_text("legacy")
+        self.replace(saves_ui.RawBackupPicker, "_start_sizing")
+        picker = saves_ui.RawBackupPicker(None, self.game, saves_ui.raw_versions(self.game))
+        self.addCleanup(picker.deleteLater)
+        self.assertEqual(picker.chosen()[1], "Demo")
+        self.assertFalse(picker._del_btn.isEnabled())
+        self.assertFalse(picker._del_all_btn.isEnabled())
 
     def test_manual_backup_empty_source_never_rotates_good_copy(self):
         saves_ui.raw_backup(self.game, [self.a])

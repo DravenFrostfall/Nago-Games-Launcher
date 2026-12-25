@@ -765,6 +765,7 @@ BK_PATHS_LUDUSAVI = ("Ludusavi is finding this game's saves. Turn it off to set 
                      "yourself.")
 BK_DELETE = ("Move the selected backup to the Trash.\n\n"
              "This also moves any differential backups that depend on it.")
+BK_DELETE_ONE = "Move the selected backup to the Trash."
 BK_DELETE_ALL = "Move every backup of this game to the Trash."
 
 # ── Art ──

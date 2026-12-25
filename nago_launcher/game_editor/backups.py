@@ -20,8 +20,9 @@ from ..widgets_base import _HairLine, FixedSlotLabel, NAGOCheckBox, NAGOMessageB
 from ..tools import find_ludusavi
 from ..saves import _find_install_dir
 from ..saves_ui import (
-    raw_approval, raw_source, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
-    ManualBackupWorker, ManualPathsDialog, ManualRestoreWorker, RestoreVersionPickerDialog,
+    raw_approval, raw_versions, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
+    ManualBackupWorker, ManualPathsDialog, ManualRestoreWorker, RawBackupPicker,
+    RestoreVersionPickerDialog,
     SaveListView, SaveListWorker, _save_list_group,
 )
 from .. import backup_engine as _engine
@@ -666,11 +667,8 @@ class GameBackups:
         installed = bool(find_ludusavi())
         lud = self._bk_lud_mode()
         self._bk_sync_slot(installed)
-        try:
-            _raw = raw_source(self.game)
-            raw_ok = _raw.is_dir() and any(_raw.iterdir())
-        except (OSError, ValueError):
-            raw_ok = False
+        raw = self._raw_versions()
+        raw_ok = bool(raw)
         if not installed and lud:
             self._bk_lud_pill.setText("Not installed")
             self._bk_lud_pill.setProperty("pillState", "warn")
@@ -718,8 +716,11 @@ class GameBackups:
         # Your own folders, copied (Custom paths backups).
         if manual_summary and "manual" in manual_summary.lower() and raw_ok and not lud:
             _m_size = self._bk_size_from_summary(manual_summary)
+            _m_when = _fmt_stamp_short(raw[0]["when"])
             self._bk_manual_cnt.setText("Own folders")
-            self._bk_manual_lbl.setText(f"{last_manual}  ·  {_m_size}" if _m_size else last_manual)
+            # The stored size is the last backup's, which may since be deleted.
+            self._bk_manual_lbl.setText(f"{_m_when}  ·  {_m_size}"
+                                        if _m_size and _m_when == last_manual else _m_when)
 
         self._bk_set_backup_availability(bool(vs) or raw_ok)
 
@@ -1043,10 +1044,25 @@ class GameBackups:
 
     # ── Manual restore (raw-copy reverse) ─────────────────────────────────────
 
+    def _raw_versions(self) -> list:
+        """The Custom paths backups; none when the folder can't be read."""
+        try:
+            return raw_versions(self.game)
+        except (OSError, ValueError):
+            return []
+
     def _restore_manual(self):
-        """Restore a manual raw-copy backup, prompting on file conflicts with
-        age info so the user can see which copy is newer before overwriting."""
+        """Show the Custom paths backups. Restoring one prompts on file
+        conflicts with age info, so the user can see which copy is newer."""
         import datetime as _dt
+        dlg = RawBackupPicker(self, self.game, self._raw_versions())
+        ok = dlg.exec() == QDialog.DialogCode.Accepted
+        if dlg.deleted_any:
+            self._refresh_backup_card()
+        if not ok:
+            return
+        root, version, _title = dlg.chosen()
+        src_root = Path(root) / version
         paths = self._load_custom_paths()
         if not paths:
             NAGOMessageBox.warning(self, "No Saved Paths",
@@ -1055,7 +1071,6 @@ class GameBackups:
         title = (self.game.get("name") or "").strip()
         try:
             paths = [str(Path(p).expanduser()) for p in paths]
-            src_root = raw_source(self.game)
             approved = raw_approval(src_root, paths)
         except (ValueError, OSError, _engine.EngineError) as exc:
             NAGOMessageBox.warning(self, "Restore Failed", str(exc))
@@ -1124,7 +1139,7 @@ class GameBackups:
         if self._restore_blocked_by_running():
             return
         self._bk_set_busy(True, "Restoring (manual)...")
-        self._manual_restore_worker = ManualRestoreWorker(self.game, paths, approved)
+        self._manual_restore_worker = ManualRestoreWorker(self.game, paths, approved, src_root)
         self._manual_restore_worker.done.connect(self._on_manual_restore_done)
         self._manual_restore_worker.failed.connect(self._on_manual_restore_failed)
         self._manual_restore_worker.finished.connect(
@@ -1168,11 +1183,7 @@ class GameBackups:
         if live_exe:
             self.game = dict(self.game, exe_path=live_exe)
         title, _c = self._bk_match_state()
-        try:
-            _raw = raw_source(self.game)
-            raw_ok = _raw.is_dir() and any(_raw.iterdir())
-        except (OSError, ValueError):
-            raw_ok = False
+        raw_ok = bool(self._raw_versions())
         if raw_ok and (not self._bk_lud_mode() or not title or not find_ludusavi()):
             self._restore_manual()
             return

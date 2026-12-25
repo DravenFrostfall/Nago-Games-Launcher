@@ -114,16 +114,27 @@ class VersionSizeWorker(_NAGOThread):
         self._game, self._title, self._root = dict(game or {}), title, root
         self._names = list(names)
 
-    def run(self):
+    def _measure(self, name: str) -> tuple:
         from . import backup_engine
+        return backup_engine.version_size(self._game, self._title, self._root, name)
+
+    def run(self):
         for name in self._names:
             if self.isInterruptionRequested():
                 break
             try:
-                c, b = backup_engine.version_size(self._game, self._title, self._root, name)
+                c, b = self._measure(name)
                 self.sized.emit(name, c, b)
             except Exception:
                 self.sized.emit(name, -1, -1)
+
+
+class RawSizeWorker(VersionSizeWorker):
+    """The same for Custom paths backups, which are plain folders."""
+
+    def _measure(self, name: str) -> tuple:
+        sizes = [f.stat().st_size for f in _files(Path(self._root) / name)]
+        return len(sizes), sum(sizes)
 
 
 class RestoreVersionPickerDialog(_ResizableDialog):
@@ -140,6 +151,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
     "Manual" / "Auto". After exec: chosen() is (root, backup id, title) when
     accepted; deleted_any says whether anything went to the Trash.
     """
+    _size_worker = VersionSizeWorker
 
     def __init__(self, parent, game_name: str, title: str, versions: list,
                  overwrite_count: int = -1, root_labels: "dict | None" = None,
@@ -151,7 +163,8 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         self._title = title
         self._versions = list(versions)
         self._labels = dict(root_labels or {})
-        self._previous = {v["root"] for v in versions if v.get("recovery")}
+        # Folders whose backups can be restored but not deleted here.
+        self._previous = {v["root"] for v in versions if v.get("recovery") or v.get("read_only")}
         self._tagged = bool(self._previous) or len({v.get("root", "") for v in self._versions}) > 1
         self._size_workers = []
         self.deleted_any = False
@@ -185,7 +198,9 @@ class RestoreVersionPickerDialog(_ResizableDialog):
             _sub_txt = "No save files exist yet, so restoring overwrites nothing."
         else:
             _sub_txt = "NAGO checks for existing saves after you choose a version."
-        if self._previous:
+        if any(v.get("read_only") for v in versions):
+            _sub_txt += " Old shared backups are read-only."
+        elif self._previous:
             _sub_txt += " Backups from previous installations are read-only."
         else:
             _sub_txt += " Deleted backups go to the Trash."
@@ -312,7 +327,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
             key = (v.get("root", ""), v.get("title") or self._title)
             by_root.setdefault(key, []).append(v["name"])
         for (root, vt), names in by_root.items():
-            w = VersionSizeWorker(self._game, vt, root, names)
+            w = self._size_worker(self._game, vt, root, names)
             w.sized.connect(lambda n, c, b, r=root, t=vt: self._on_sized((r, n, t), c, b))
             w.finished.connect(w.deleteLater)
             self._size_workers.append(w)
@@ -339,6 +354,18 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         key = self._selected()
         self._del_btn.setEnabled(bool(key) and key[0] not in self._previous)
 
+    def _delete_plan(self, root: str, title: str, name: str) -> dict:
+        return backup_delete_plan(root, title, name)
+
+    def _delete_version(self, root: str, title: str, name: str) -> str:
+        return delete_backup_version(root, title, name, self._game)
+
+    def _backup_folders(self, pairs: list) -> list:
+        return [f for f in (ludusavi_backup_folder(r, t) for r, t in pairs) if f is not None]
+
+    def _delete_folders(self, folders: list) -> str:
+        return delete_all_backups(folders)
+
     def _on_delete(self):
         key = self._selected()
         if not key or key[0] in self._previous:
@@ -349,7 +376,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         if why:
             NAGOMessageBox.warning(self, "Shared Backup", why)
             return
-        plan = backup_delete_plan(root, vt, name)
+        plan = self._delete_plan(root, vt, name)
         if plan.get("error"):
             NAGOMessageBox.warning(self, "Delete Backup", plan["error"])
             return
@@ -366,7 +393,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            err = delete_backup_version(root, vt, name, self._game)
+            err = self._delete_version(root, vt, name)
         finally:
             QApplication.restoreOverrideCursor()
         if err:
@@ -396,7 +423,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
             return
         pairs = sorted({(v.get("root", ""), v.get("title") or self._title)
                         for v in self._versions})
-        folders = [f for f in (ludusavi_backup_folder(r, t) for r, t in pairs) if f is not None]
+        folders = self._backup_folders(pairs)
         if not folders:
             return
         n = len(self._versions)
@@ -408,7 +435,7 @@ class RestoreVersionPickerDialog(_ResizableDialog):
             return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            err = delete_all_backups(folders)
+            err = self._delete_folders(folders)
         finally:
             QApplication.restoreOverrideCursor()
         if err:
@@ -441,6 +468,28 @@ class RestoreVersionPickerDialog(_ResizableDialog):
                 w.stop_safely(150)
             except Exception:
                 pass
+
+
+class RawBackupPicker(RestoreVersionPickerDialog):
+    """The same window for Custom paths: raw_versions(), plain folders."""
+    _size_worker = RawSizeWorker
+
+    def __init__(self, parent, game: dict, versions: list):
+        name = game.get("name", "")
+        super().__init__(parent, name, name, versions, game=game)
+        self._del_btn.setToolTip(tips.BK_DELETE_ONE)
+
+    def _delete_plan(self, root, title, name):
+        return {"names": [name]}
+
+    def _delete_version(self, root, title, name):
+        return raw_delete(self._game, [Path(root) / name])
+
+    def _backup_folders(self, pairs):
+        return [Path(v["root"]) / v["name"] for v in self._versions]
+
+    def _delete_folders(self, folders):
+        return raw_delete(self._game, folders)
 
 
 # ── Deleting ludusavi backups (to the Trash) ────────────────────────────────
@@ -683,6 +732,38 @@ def raw_source(game):
     return root / "current"
 
 
+def raw_versions(game) -> list:
+    """The Custom paths backups, newest first: the last one and the one before
+    it, else the old copy filed under the title alone."""
+    import datetime
+
+    def entry(folder, **more):
+        when = datetime.datetime.fromtimestamp(folder.stat().st_mtime)
+        return dict(root=str(folder.parent), name=folder.name, when=when, **more)
+
+    root = raw_root(game)
+    if root.is_symlink():
+        raise OSError("Unsafe backup folder.")
+    found = [entry(p) for p in (root / "current", root / "previous")
+             if p.is_dir() and not p.is_symlink() and any(p.iterdir())]
+    if not found:
+        old = raw_source(game)
+        if old.parent == NAGO_MANUAL_BACKUPS and any(old.iterdir()):
+            # May be another game's, so it can't be deleted from here.
+            found = [entry(old, read_only=True)]
+    return found
+
+
+def raw_delete(game, folders) -> str:
+    """Move Custom paths backups to the Trash. '' on success, else why not."""
+    from .backup_engine import _lock_for
+    root = raw_root(game)
+    with _lock_for(game):
+        if root.is_symlink() or any(f.parent != root or f.is_symlink() for f in folders):
+            return "Unsafe backup folder."
+        return delete_all_backups(folders)
+
+
 def _save_paths(paths):
     paths = [Path(p).expanduser() for p in paths]
     if not paths or any(not p.is_absolute() or not p.name or ".." in p.parts for p in paths):
@@ -731,6 +812,7 @@ def raw_backup(game, paths):
                     count += 1
                 if before == count:
                     raise ValueError(f"No save files found in {src}. Existing backup kept.")
+            os.utime(stage)     # its date in the backups window
             if dest.exists():
                 if previous.exists():
                     shutil.rmtree(previous)
@@ -756,13 +838,14 @@ def raw_approval(source, paths):
     return stamp(source), [stamp(p) for p in _save_paths(paths)]
 
 
-def raw_restore(game, paths, approved=None):
+def raw_restore(game, paths, approved=None, source=None):
+    """source: the backup folder picked, else the newest one."""
     from .backup_engine import _lock_for
     from .save_safety import atomic_copy, rollback_files
     from .prefix import prefix_location_error
     from .saves import save_prefix
     with _lock_for(game):
-        source = raw_source(game)
+        source = source or raw_source(game)
         if approved is not None and raw_approval(source, paths) != approved:
             raise ValueError("The backup changed. Review it again.")
         if source.parent == NAGO_MANUAL_BACKUPS and approved is None:
@@ -808,13 +891,13 @@ class ManualBackupWorker(_NAGOThread):
 
 
 class ManualRestoreWorker(ManualBackupWorker):
-    def __init__(self, game, paths, approved=None):
+    def __init__(self, game, paths, approved=None, source=None):
         super().__init__(game, paths)
-        self._approved = approved
+        self._approved, self._source = approved, source
 
     def run(self):
         try:
-            self.done.emit(raw_restore(self._game, self._paths, self._approved))
+            self.done.emit(raw_restore(self._game, self._paths, self._approved, self._source))
         except Exception as exc:
             self.failed.emit(str(exc))
 
