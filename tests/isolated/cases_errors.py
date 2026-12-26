@@ -92,7 +92,6 @@ class ErrorTests(DesktopCase):
 
     def test_failed_termination_keeps_dpi_and_process_tracking(self):
         dialog = self.replace(termination, "NAGOMessageBox")
-        dialog.return_value.result_label.return_value = "Force Terminate"
         proc = Mock(pid=999)
         proc.poll.return_value = None
         proc.kill.side_effect = PermissionError()
@@ -102,6 +101,7 @@ class ErrorTests(DesktopCase):
         warnings = []
         self.page.status_warning.connect(warnings.append)
         self.sessions.terminate(self.game)
+        dialog.assert_not_called()
         self.assertTrue(warnings)
         self.assertIn(1, self.sessions._tool_dpi_restore)
         self.assertIn(1, self.sessions._running_games)

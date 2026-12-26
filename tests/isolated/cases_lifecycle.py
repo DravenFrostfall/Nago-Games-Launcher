@@ -122,8 +122,7 @@ class LifecycleTests(DesktopCase):
 
     def test_cancelled_worker_cannot_replace_retry(self):
         self.game.update(game_type="native", exe_path="/bin/true")
-        box = self.replace(termination, "NAGOMessageBox").return_value
-        box.result_label.return_value = "Cancel launch"
+        box = self.replace(termination, "NAGOMessageBox")
         with patch.object(launch._LaunchPrepWorker, "start"):
             self.card.launch_requested.emit(self.game)
             old = self.sessions._launch_prep_workers[1]
@@ -141,6 +140,7 @@ class LifecycleTests(DesktopCase):
             self.card.force_terminate_requested.emit(self.game)
             retry.finished.emit()
             self.assertFalse(self.sessions.busy(1))
+            box.assert_not_called()
 
     def test_exit_backup_uses_launched_prefix_and_current_backup_preferences(self):
         measured = []

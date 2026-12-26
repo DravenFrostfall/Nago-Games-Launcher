@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 25 Dec 2026 by Claude Code on `develop`._
+_Last updated 26 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -602,11 +602,12 @@ or replacing working implementations.
   HDR must not flip on every game restart). The sign-in's short first copy of
   RDR2 counts: it looks the same as a game that restarts itself later. Retest
   through the main menu and quit. Check HDR, playtime and backup timing.
-  Card Force Terminate verifies Wine process identities with pidfds.
+  Card Force Terminate verifies Wine process identities with pidfds. It and
+  Cancel launch act at once, without a question (owner's decision, 26 Dec).
   With no identified game process (launcher or helper left open, exe not
   recognised, no snapshot, failed watch) it kills the runner's group and
   sweeps the prefix when no other entry or pre-launch program uses it.
-  Otherwise a second prompt names them and offers Stop Everything; never
+  Otherwise a prompt names them and offers Stop Everything; never
   refuse outright (frozen game + launcher Utility deadlocked). The sweep
   matches the literal WINEPREFIX, then every alias of the real folder.
   Programs from before Play protect services only while a non-service,

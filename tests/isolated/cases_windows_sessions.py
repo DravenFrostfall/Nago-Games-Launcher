@@ -87,20 +87,10 @@ class WindowsSessionTests(SessionCase):
         with (patch.object(termination, "NAGOMessageBox") as prompt,
               patch.object(termination, "stop_verified", return_value=1) as stop,
               patch.object(os, "killpg") as group):
-            prompt.return_value.result_label.return_value = "Force Terminate"
             self.host.terminate(dict(self.game, game_type="native", prefix_path="/changed"))
+            prompt.assert_not_called()
             stop.assert_called_once_with(((40, 140),), self.session)
             group.assert_not_called()
-            self.proc.kill.assert_not_called()
-
-    def test_process_change_during_confirmation_cancels_force(self):
-        self.observe(1, [CLIENT, GAME])
-        with (patch.object(termination, "NAGOMessageBox") as prompt,
-              patch.object(termination, "stop_verified") as stop):
-            prompt.return_value.result_label.return_value = "Force Terminate"
-            prompt.return_value.exec.side_effect = lambda: self.observe(2, [CLIENT, (45, GAME[1])])
-            self.host.terminate(self.game)
-            stop.assert_not_called()
             self.proc.kill.assert_not_called()
 
     def test_pid_reuse_blocks_signal(self):
@@ -186,8 +176,9 @@ class WindowsSessionTests(SessionCase):
         with (patch.object(termination, "NAGOMessageBox") as prompt,
               patch.object(termination, "snapshot", return_value=(str(self.root), [CLIENT, GAME])),
               patch.object(termination, "stop_verified") as stop):
-            prompt.return_value.result_label.return_value = "Force Terminate"
+            prompt.return_value.result_label.return_value = "Cancel"
             self.host.terminate(game)
+            prompt.assert_called_once()
             stop.assert_not_called()
             self.proc.kill.assert_not_called()
 
@@ -364,7 +355,7 @@ class StuckSessionTests(SessionCase):
               patch.object(os, "killpg") as group,
               patch.object(termination, "stop_verified", return_value=1) as stop):
             self.prompts = prompt
-            prompt.return_value.result_label.side_effect = ["Force Terminate", everything]
+            prompt.return_value.result_label.return_value = everything
             self.host.terminate(game or self.game)
         return warn, group, sweep, stop
 
@@ -378,6 +369,7 @@ class StuckSessionTests(SessionCase):
         self.observe(1, [CLIENT, GAME])
         self.observe(60, [CLIENT])
         self.assert_whole_launch_stopped(*self.force())
+        self.prompts.assert_not_called()
         self.assertTrue(self.session.forced)
 
     def test_crash_reporter_left_after_game(self):

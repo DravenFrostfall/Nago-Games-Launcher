@@ -76,26 +76,17 @@ class Termination:
             if _norm(row.get("proton_path") or "") != mine))
 
     def terminate(self, game: dict):
-        """Stop this launch only. A single Wine prefix may host unrelated apps."""
+        """Stop this launch only. A single Wine prefix may host unrelated apps.
+
+        Asks nothing first (owner's decision, 26 Dec 2026). The only question
+        is _confirm_stop_prefix, when other programs would be stopped too."""
         gid   = game["id"]
         game = self._entries.get(gid, game)
         gname = game.get("name", "Game")
         gtype = game.get("game_type", "native")
 
-        # Prep can finish while a confirmation dialog is open. Cancelling
-        # this worker must never kill a running game or a later retry.
-        worker = self._launch_prep_workers.get(gid)
+        worker = self._launch_prep_workers.pop(gid, None)
         if worker is not None:
-            box = NAGOMessageBox(
-                "warning", "Cancel launch", f"Cancel launching <b>{gname}</b>?",
-                parent=self.parent(), buttons=("Cancel launch", "Keep launching"),
-                default_button="Keep launching",
-            )
-            box.exec()
-            if (box.result_label() != "Cancel launch"
-                    or self._launch_prep_workers.get(gid) is not worker):
-                return
-            self._launch_prep_workers.pop(gid)
             worker.requestInterruption()
             self._launching_games.discard(gid)
             self._launch_clicked.pop(gid, None)
@@ -112,28 +103,11 @@ class Termination:
         windows = gtype in ("proton", "gog")
         session = self._windows.get(gid)
         targets = session.targets if session else ()
-        detail = ("If other programs share its Wine prefix, NAGO asks before stopping them "
-                  "too." if windows else "This stops the application immediately.")
-        box = NAGOMessageBox(
-            "warning",
-            "Force Terminate",
-            f"Force-terminate <b>{gname}</b>?<br><br>"
-            f"{detail} Any unsaved progress will be lost.",
-            parent=self.parent(),
-            buttons=("Force Terminate", "Cancel"),
-            default_button="Cancel",
-        )
-        box.exec()
-        if box.result_label() != "Force Terminate":
-            return
-
-        # A modal prompt runs a nested Qt loop. Exit, relaunch or a handoff
-        # can replace the original session while the user is deciding.
-        if gtype != "steam" and (not entry or self._running_games.get(gid) is not entry):
+        if gtype != "steam" and not entry:
             return
         if gtype == "steam":
             appid = (game.get("exe_path") or "").strip()
-            if appid and steam and self._steam_watched.get(appid) is steam:
+            if appid and steam:
                 killed = _kill_steam_appid_processes(appid)
                 _NAGOLog.launch(f"[force-terminate] steam appid={appid}  killed={killed} processes")
                 if killed:
@@ -147,8 +121,7 @@ class Termination:
             # A missing session (no pre-launch snapshot) or a failed one can't
             # verify anything, but it is not a reason to refuse: the fallback
             # below still stops the launch when the prefix is ours alone.
-            if session is not None and (self._windows.get(gid) is not session
-                                        or targets != session.targets or session.stop.is_set()):
+            if session is not None and session.stop.is_set():
                 self.status_warning.emit("Game processes changed or could not be verified. Try again.")
                 return
             verified = session is not None and not session.failed
@@ -162,7 +135,7 @@ class Termination:
                     self.status_warning.emit(f"Cannot find the Wine prefix of {gname}.")
                     return
             # A Utility may itself be the store client another game depends on.
-            # Recheck both grids and externally started programs after the prompt.
+            # Check both grids and externally started programs.
             if verified and launcher_kind(session.exe):
                 try:
                     _, current = snapshot(session.prefix)
@@ -261,7 +234,7 @@ class Termination:
         return names
 
     def _confirm_stop_prefix(self, gname: str, users, entry, gid: int) -> bool:
-        """Second prompt when stopping this entry means stopping the whole
+        """Asks when stopping this entry means stopping the whole
         prefix. False if declined or if the session changed meanwhile."""
         verb = "use" if len(users) > 1 or users[0].endswith("programs") else "uses"
         box = NAGOMessageBox(
