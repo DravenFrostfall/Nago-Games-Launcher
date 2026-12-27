@@ -391,20 +391,15 @@ def build_umu_env(base_env: dict, *, wineprefix: str, proton_path: str = "",
     sandbox can silently fail to see files on a second drive/mount even
     though they're really there.
 
-    disable_protonfixes: set PROTONFIXES_DISABLE=1 (official umu env var) to
-    skip protonfixes' check pass entirely. NAGO never passes a GAMEID
-    (protonfix system disabled — Option A), so the pass applies nothing yet
-    still runs 2-3x per session (prefix setup, game run, teardown), popping
-    the "Installing Game-specific fixes, please wait…" kdialog each time and
-    risking a network stall on its umu-database lookup. Pure overhead — skip
-    it for exe-running paths (game launch, installer run, Run in Prefix).
-    NEVER set this for winetricks/winecfg (_get_prefix_tool_env): umu's
-    winetricks integration is IMPLEMENTED BY protonfixes and dies with it.
-    If the protonfix system is ever re-enabled (Option A reversal), lift
-    this flag at the same time or per-game fixes will silently not apply.
-    Per-game env_vars are merged AFTER this env at every call site, so a
-    user-set PROTONFIXES_DISABLE=0 in a game's env field wins as an
-    escape hatch.
+    disable_protonfixes: set PROTONFIXES_DISABLE=1, so protonfixes doesn't run
+    at all. Without a GAMEID it has nothing to apply, yet still runs and, in
+    older builds, shows its "Installing Game-specific fixes" window. Set for
+    installers, Run in Prefix and games. launch_build.apply_protonfix turns it
+    back on for a GOG or Epic game that has a fix.
+    NEVER set this for winetricks/winecfg: umu's winetricks integration is
+    IMPLEMENTED BY protonfixes and dies with it.
+    Per-game env_vars are merged AFTER this env, so a PROTONFIXES_DISABLE in a
+    game's env field wins.
     """
     env = dict(base_env)
     # ── Clear inherited values FIRST ──────────────────────────────────────
@@ -424,7 +419,7 @@ def build_umu_env(base_env: dict, *, wineprefix: str, proton_path: str = "",
     for _k in NAGO_MANAGED_ENV:
         env.pop(_k, None)
     # PROTONFIXES_DISABLE is deliberately NOT in NAGO_MANAGED_ENV (a per-game
-    # PROTONFIXES_DISABLE=0 is a documented escape hatch, merged in after this
+    # PROTONFIXES_DISABLE is a documented escape hatch, merged in after this
     # function returns). But an inherited =1 would kill umu's winetricks
     # integration on exactly the paths that pass disable_protonfixes=False to
     # keep it alive. Clearing it here removes the leak without touching the

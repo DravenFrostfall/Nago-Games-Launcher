@@ -110,6 +110,19 @@ def _steam_app_busy(appid: str) -> bool:
     return False
 
 
+def _steam_env_appid(environ: bytes) -> str:
+    """The Steam appid a process was started for, '' if Steam didn't start it.
+    umu gives a GOG or Epic game with a protonfix the same SteamAppId as the
+    Steam copy. UMU_ID tells the two apart."""
+    appid = ""
+    for var in environ.split(b"\x00"):
+        if var.startswith(b"UMU_ID="):
+            return ""
+        if var.startswith(b"SteamAppId="):
+            appid = var[len(b"SteamAppId="):].decode("utf-8", errors="ignore").strip()
+    return appid
+
+
 def _steam_running_pid_map() -> "dict[str, set[int]]":
     """get_running_steam_appids with the processes: {appid: {pid, ...}}.
     The poll keeps the pids of a game it has seen and, while any of them is
@@ -125,13 +138,9 @@ def _steam_running_pid_map() -> "dict[str, set[int]]":
         return found
     for pid_dir in pids:
         try:
-            raw = (pid_dir / "environ").read_bytes()
-            for var in raw.split(b"\x00"):
-                if var.startswith(b"SteamAppId="):
-                    appid = var[len(b"SteamAppId="):].decode("utf-8", errors="ignore").strip()
-                    if appid and appid != "0" and appid not in _STEAM_TOOL_APPIDS:
-                        found.setdefault(appid, set()).add(int(pid_dir.name))
-                    break  # one SteamAppId per process — stop scanning this environ
+            appid = _steam_env_appid((pid_dir / "environ").read_bytes())
+            if appid and appid != "0" and appid not in _STEAM_TOOL_APPIDS:
+                found.setdefault(appid, set()).add(int(pid_dir.name))
         except (PermissionError, FileNotFoundError, ProcessLookupError):
             continue
         except Exception:
@@ -245,7 +254,6 @@ def _proc_tree_pids(root_pid: int, proc_root: str = "/proc") -> set:
 def _steam_app_pids(appid: str, proc_root: str = "/proc") -> set:
     """Processes carrying SteamAppId=<appid> — reaper, pressure-vessel, Proton
     and the game under it (the same signal get_running_steam_appids reads)."""
-    want = b"SteamAppId=" + str(appid).encode()
     found = set()
     try:
         names = [n for n in os.listdir(proc_root) if n.isdigit()]
@@ -257,7 +265,7 @@ def _steam_app_pids(appid: str, proc_root: str = "/proc") -> set:
                 env = f.read()
         except OSError:
             continue
-        if want in env.split(b"\x00"):
+        if _steam_env_appid(env) == str(appid):
             found.add(int(n))
     return found
 
@@ -411,11 +419,9 @@ def _kill_steam_appid_processes(appid: str) -> int:
         pids = [p for p in proc_root.iterdir() if p.name.isdigit()]
     except Exception:
         return killed
-    target = f"SteamAppId={appid}".encode()
     for pid_dir in pids:
         try:
-            raw = (pid_dir / "environ").read_bytes()
-            if target in raw.split(b"\x00"):
+            if _steam_env_appid((pid_dir / "environ").read_bytes()) == str(appid):
                 os.kill(int(pid_dir.name), signal.SIGKILL)
                 killed += 1
         except (PermissionError, FileNotFoundError, ProcessLookupError):

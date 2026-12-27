@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 26 Dec 2026 by Claude Code on `develop`._
+_Last updated 27 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -57,6 +57,14 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   being backed up. sweep_shader_caches clears caches that older versions left.
   Rows are reused, so call _icon_changed when only the picture file changed.
   Tests are in cases_history.py.
+- **Protonfixes, 27 Dec** — On by default, one switch in Settings › Wine & Proton
+  (key "protonfixes"), no per-game switch. protonfixes.py matches a GOG or Epic game by
+  store ID against umu-database.csv inside the Proton build in use, never by name.
+  apply_protonfix then sends GAMEID and STORE. Every other launch keeps
+  PROTONFIXES_DISABLE=1, and so do installers and Run in Prefix. A typed
+  PROTONFIXES_DISABLE wins either way. GAMEID makes umu export the Steam copy's
+  SteamAppId, so _steam_env_appid ignores processes that have UMU_ID. Lookup was
+  checked against the real GE-Proton 10-34 and 11-19. No game has run with it: see TODO.md.
 - **Startup and quit review, 25 Dec** — Done, see "Quitting, tray and startup".
   Tests are in cases_quit.py. Bringing NAGO forward was checked in a real KWin 5.27
   without a screen. Logout, a real installer and comet still need a desktop: TODO.md.
@@ -620,7 +628,7 @@ or replacing working implementations.
   backups, upscaling and termination beside a second live Utility.
 - **Writecopy.** GE-Proton enables writecopy for STORE=ubisoft/ea/battlenet.
   NAGO sets PROTON_USE_WRITECOPY=1 via auto_env instead (STORE feeds umu
-  protonfixes, which NAGO keeps off) when the exe is one of those launchers
+  protonfixes, which NAGO only turns on for GOG and Epic games with a fix) when the exe is one of those launchers
   or one is installed in the prefix. User env wins. Valve Proton ignores it.
   Untested on real launchers; check the launch log's writecopy line.
 - **Deleted Proton builds.** Edit Game lists an entry's own deleted build

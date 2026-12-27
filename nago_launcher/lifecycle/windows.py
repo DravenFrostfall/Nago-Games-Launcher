@@ -160,6 +160,9 @@ class WindowsSession:
                 return True
             if is_helper(path) or self._launcher_part(path):
                 continue
+            # A protonfix installing something before the game starts.
+            if "/winetricks/" in path.replace("\\", "/"):
+                continue
             if services is None:
                 services = _prefix_service_images(self.prefix)
             if path not in services:

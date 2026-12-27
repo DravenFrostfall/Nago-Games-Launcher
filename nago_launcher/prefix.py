@@ -639,7 +639,8 @@ def mangohud_launchers_in_prefix(pfx: str) -> list:
 
 # GE-Proton turns on its "writecopy" memory fix (WINE_SIMULATE_WRITECOPY) for
 # STORE=ubisoft/ea/battlenet. NAGO sets PROTON_USE_WRITECOPY=1 instead of
-# STORE: STORE is umu's protonfixes key, and NAGO keeps protonfixes off.
+# STORE: STORE is umu's protonfixes key, and NAGO only sends it for a
+# GOG or Epic game with a fix (launch_build.apply_protonfix).
 # Valve's Proton has no such option; builds that don't read it ignore it.
 _WRITECOPY_STORES = (
     ("Ubisoft", "Program Files (x86)/Ubisoft/Ubisoft Game Launcher"),

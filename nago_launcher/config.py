@@ -23,6 +23,7 @@ DEFAULTS = MappingProxyType({
     "prefixes_path": "",
     "prefix_scale": "auto",
     "per_game_shader_cache": False,
+    "protonfixes": True,
     "comet_username": "",
     "nwjs_path": "",
     "optiscaler_channel": "stable",

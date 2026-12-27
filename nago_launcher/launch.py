@@ -247,8 +247,8 @@ def _log_launch(game: dict, cmd: list, env_diff: dict, prefix_path: str,
         _NAGOLog.launch(f"umu-run path   {umu_path or '(not found)'}")
         umu_ver = get_umu_version() or "(unknown)"
         _NAGOLog.launch(f"umu version    {umu_ver}")
-        _NAGOLog.launch(f"umu GameID     {game.get('umu_gameid') or '(auto)'}")
-        _NAGOLog.launch(f"umu store      {game.get('umu_store') or '(none)'}")
+        _NAGOLog.launch(f"umu GameID     {env_diff.get('GAMEID') or '(auto)'}")
+        _NAGOLog.launch(f"umu store      {env_diff.get('STORE') or '(none)'}")
         _NAGOLog.launch(f"Protonfix      {umu_fix or '(none applied)'}")
     # Japanese locale
     if game.get("vn_jp_locale"):

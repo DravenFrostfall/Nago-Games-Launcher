@@ -44,6 +44,7 @@ from .prefix import (
     PrefixLookupError, prefix_location_error, resolve_prefix, writecopy_stores,
 )
 from .game_settings import FpsLimiter, fps_choice
+from .protonfixes import find_fix
 from .launch_options import (
     parse_env_vars, parse_launch_args,
     MANGOHUD_FPS_CYCLE_EXTRA, mangohud_add_no_display,
@@ -52,7 +53,7 @@ from .launch_options import (
 from .stores import nwjs_launch_cmd, nwjs_pin_session_auth
 from .tools import (
     _ago, _filesystem_share_root, _game_shader_cache_dir, _newest_local_auto_proton,
-    _per_game_shader_cache_on, _UMU_CHECK_EVERY_S, _umu_since,
+    _per_game_shader_cache_on, local_proton_build, _UMU_CHECK_EVERY_S, _umu_since,
 )
 from .wine_reg import (
     _apply_tool_dpi_direct, _dpi_claim, _prefix_busy, _scale_dpi, _scale_skip_reason,
@@ -95,6 +96,7 @@ class LaunchPlan:
     upscale_env: dict = field(default_factory=dict)
     native_x11_note: str = ""
     gs_res: "tuple | None" = None
+    protonfix: str = ""          # the title of the fix in use
 
     @property
     def gtype(self) -> str:
@@ -135,6 +137,7 @@ def fill_plan(host, plan: LaunchPlan) -> None:
     resolve_cwd(plan)
     _shader_cache(plan)
     apply_env_layers(plan)
+    apply_protonfix(plan)
     apply_optiscaler(plan)
     apply_overlays(plan)
 
@@ -384,6 +387,28 @@ def _shader_cache(plan: LaunchPlan) -> None:
             _NAGOLog.launch(f"shader cache     per game: {sc}")
         except Exception as e:
             _NAGOLog.launch(f"shader cache     shared (couldn't make the per-game one: {e})")
+
+
+def apply_protonfix(plan: LaunchPlan) -> None:
+    """Turn protonfixes on for a GOG or Epic game this Proton build has a fix
+    for. Everything else keeps the PROTONFIXES_DISABLE=1 from build_umu_env.
+    A PROTONFIXES_DISABLE you typed wins over the switch in Settings."""
+    env = plan.env
+    if plan.runner.kind != "umu" or plan.game.get("is_tool"):
+        return
+    yours = {**plan.global_env, **plan.typed_env}.get("PROTONFIXES_DISABLE")
+    if (yours != "0") if yours is not None else not get_setting("protonfixes"):
+        return
+    fix = find_fix(plan.game, local_proton_build(env.get("PROTONPATH") or UMU_DEFAULT_SENTINEL))
+    if fix is None:
+        return
+    # Protonfixes only runs under umu's default verb, not in a prefix in use.
+    if env.get("PROTON_VERB", "waitforexitandrun") != "waitforexitandrun":
+        _NAGOLog.launch(f"protonfixes      skipped for {fix.title}: the prefix is in use")
+        return
+    env.update(GAMEID=fix.umu_id, STORE=fix.store, PROTONFIXES_DISABLE="0")
+    plan.protonfix = fix.title
+    _NAGOLog.launch(f"protonfixes      {fix.title} ({fix.store}, {fix.umu_id})")
 
 
 # ── 5. OptiScaler ─────────────────────────────────────────────────────────────

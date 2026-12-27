@@ -502,7 +502,7 @@ class LaunchController(SessionMonitor, Termination, GraphicsDetection, ExitBacku
             _env_diff = {k: v for k, v in plan.env.items() if os.environ.get(k) != v}
             _log_launch(game, plan.cmd, _env_diff, plan.pfx,
                         plan.umu_bin,
-                        plan.env.get("PROTONDB_FIX", "") or plan.env.get("UMU_PROTONFIX", ""),
+                        plan.protonfix,
                         plan.runner.selection,
                         gamescope_active=plan.gamescope_active,
                         gamescope_hdr_ok=prep["gamescope_hdr_ok"],

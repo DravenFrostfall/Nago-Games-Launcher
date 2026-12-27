@@ -181,17 +181,20 @@ class SettingsLayout:
         v.addWidget(self._row(None, self.prefix_path_input,
                          _btn("Browse…", self._browse_prefix_path)))
         v.addWidget(section_divider())
-        # Shader cache | Program scaling, side by side: one row instead of two
+        # Shader cache | Program scaling | Protonfixes, side by side: one row, not three
         # sections, so the environment variables list keeps its height. The
         # hint lines live in the tooltips.
         self._pg_shader_cache_chk.setSwitch("", label="Per game")
         self._pg_shader_cache_chk.setToolTip(tips.SHADER_CACHE_PER_GAME)
+        self._protonfixes_chk.setSwitch("", label="GOG and Epic")
+        self._protonfixes_chk.setToolTip(tips.PROTONFIXES)
         _pair = QWidget()
         _ph = QHBoxLayout(_pair)
         _ph.setContentsMargins(0, 0, 0, 0)
         _ph.setSpacing(16)
         for _title, _w in (("Shader cache", self._pg_shader_cache_chk),
-                           ("Program scaling", self._scale_combo)):
+                           ("Program scaling", self._scale_combo),
+                           ("Protonfixes", self._protonfixes_chk)):
             _col = QWidget()
             _cv = QVBoxLayout(_col)
             _cv.setContentsMargins(0, 0, 0, 0)

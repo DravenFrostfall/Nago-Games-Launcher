@@ -260,6 +260,12 @@ class PlaytimeTests(SessionCase):
         self.observe(600, [CLIENT])
         self.assertEqual(self.played(600), 0)
 
+    def test_a_protonfix_installing_before_the_game_is_not_playtime(self):
+        setup = (35, r"z:\home\me\.cache\winetricks\vcrun2022\vc_redist.x64.exe")
+        self.observe(1, [setup])
+        self.observe(181, [GAME])
+        self.assertEqual(self.played(241), 60)
+
     def test_unknown_game_program_still_counts(self):
         self.observe(1, [CLIENT, (70, r"z:\elsewhere\realgame.exe")])
         self.observe(3601, [CLIENT])

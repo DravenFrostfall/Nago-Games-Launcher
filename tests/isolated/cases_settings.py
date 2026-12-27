@@ -49,6 +49,7 @@ class PersistenceTests(DesktopCase):
             "tray_show_on_exit": page._tray_show_on_exit,
             "tray_menu_icons": page._tray_menu_icons,
             "per_game_shader_cache": page._pg_shader_cache_chk,
+            "protonfixes": page._protonfixes_chk,
         }
         for key, switch in controls.items():
             self.assertEqual(switch.isChecked(), profile.DEFAULTS[key])

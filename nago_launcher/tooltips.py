@@ -681,6 +681,8 @@ SHADER_CACHE_PER_GAME = ("Give each game its own shader cache.\n\n"
                          "Each game has a folder under ~/.cache/nago-launcher/shadercache.\n\n"
                          "If you’ve already increased `MESA_SHADER_CACHE_MAX_SIZE`, a "
                          "shared cache may be enough.")
+PROTONFIXES = ("Use your Proton build’s own fix for a game, if it has one.\n\n"
+               "Files a fix installs stay in the prefix.")
 SHADERS_CLEAR = ("Delete this game’s cached shaders. The game may stutter at first while it "
                  "rebuilds them.")
 COMET = ("Use comet for GOG features such as achievements, friends and online lobbies.\n\n"

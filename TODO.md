@@ -34,6 +34,10 @@ dropdowns, dialogs and the main window's rounded corners.
   dxgi.dll: Auto should load ReShade as d3d11.dll or d3d12.dll instead.
 - Custom paths backups with a real game: old backups show up with their dates,
   Back up twice makes one, playing and quitting adds an On exit one, restore works.
+- Protonfixes: Play a GOG game with a fix, such as The Witcher 3 on GE-Proton 11-19.
+  The Game Log has a "protonfixes" line, and ray tracing and DLSS can be turned on.
+  Try it with OptiScaler and ReShade on too: that fix hides Wine from the game, and
+  OptiScaler also looks for Wine. The first start's install isn't in the playtime.
 - Controller off on exit on: the Xbox controller switches off when a game closes and
   Bluetooth stays on. The Session log has a "[controllers]" line either way.
 - Quit NAGO right after closing a game with a big save folder and Back up on exit on:

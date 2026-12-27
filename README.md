@@ -24,6 +24,7 @@ A Linux game launcher for Native, Proton, GOG, Steam, and Visual Novel games, pl
 - **In-game upscaler detection** — detects FSR 4, FSR 3.1, FSR 2, DLSS, and XeSS DLLs in game directories
 - **Proton management** — auto-detects all installed Proton versions (GE-Proton, CachyOS Proton, Steam Proton, system-installed)
 - **umu-launcher integration** — all Proton/GOG games run through umu unconditionally; auto-installs on first run
+- **Protonfixes** — GOG and Epic games use your Proton build's own fix when it has one. The switch is in Settings → Wine & Proton. `PROTONFIXES_DISABLE=1` in Environment variables turns it off for one game
 - **Per-game fixes** — ntsync and fsync, Wayland, wined3d, wow64, SDL controllers, Vulkan for old DirectX games, and Japanese locale. NAGO checks what your Proton build supports
 - **FSR 4 / OptiScaler** — FSR 4 upgrade per game, and NAGO-managed [OptiScaler](https://github.com/optiscaler/OptiScaler): installed and updated from Settings → Tools, placed next to the game's exe only while it runs, so store launchers (Rockstar, EA, Ubisoft) never load it. Loads as a DLL name or as `OptiScaler.asi` through an ASI loader (NAGO's Ultimate ASI Loader, or one a mod already installed), with optional [OptiPatcher](https://github.com/optiscaler/OptiPatcher)
 - **MangoHud** — per game, kept off store launcher windows

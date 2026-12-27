@@ -24,6 +24,7 @@ class WineSettings:
         self.prefix_path_input.setObjectName("dlgInput")
         self.prefix_path_input.setPlaceholderText(str(PREFIXES_PATH))
         self._pg_shader_cache_chk = self._setting_switch("per_game_shader_cache", "Per-game shader cache")
+        self._protonfixes_chk = self._setting_switch("protonfixes", "Protonfixes")
         # Program scaling: one rule for Run in prefix, installers and Utilities
         # (never games). Saved with Save. See wine_reg._scale_dpi.
         self._scale_combo = NAGOComboBox()

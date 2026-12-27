@@ -1,4 +1,5 @@
 """Launch regression checks. No installed runners, accounts or games needed."""
+import json
 import os
 import tempfile
 import threading
@@ -7,11 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from nago_launcher import config, launch, launch_build as build, launch_env, runners
+from nago_launcher import config, launch, launch_build as build, launch_env, processes, protonfixes, runners
 from nago_launcher.lifecycle import LaunchController, controller
 
 
-class LaunchTests(unittest.TestCase):
+class LaunchCase(unittest.TestCase):
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -56,6 +57,8 @@ class LaunchTests(unittest.TestCase):
         build.fill_plan(self, plan)
         return plan
 
+
+class LaunchTests(LaunchCase):
     def test_proton_switches_and_priority(self):
         self.peers = ["Utility"]
         p = self.plan()
@@ -601,3 +604,110 @@ class LaunchTimelineTests(unittest.TestCase):
             timeline.LaunchTimelineWatch._store_timeline(page, gen - 1, ["a"])
             launch_w.assert_not_called()
             self.assertEqual(session_w.call_count, 3)
+
+
+DATABASE = """TITLE,STORE,CODENAME,UMU_ID,COMMON ACRONYM (Optional),NOTE (Optional)
+"Witcher, The",gog,1207664643,umu-292030,,
+Witcher Epic,egs,Heather,umu-292030,,
+No Fix,gog,555,umu-777,,
+"""
+
+
+class ProtonfixTests(LaunchCase):
+    """GOG and Epic games with a fix in a made-up Proton build."""
+
+    def setUp(self):
+        super().setUp()
+        self.build = Path(self.home) / "GE-Proton"
+        for store in ("gog", "egs"):
+            folder = self.build / "protonfixes" / f"gamefixes-{store}"
+            folder.mkdir(parents=True)
+            (folder / "umu-292030.py").touch()
+        (self.build / "protonfixes" / "umu-database.csv").write_text(DATABASE)
+        self.mock(patch.object(build, "local_proton_build", return_value=str(self.build)))
+        self.folder = Path(self.home)
+
+    def gog(self, game_id):
+        (self.folder / f"goggame-{game_id}.info").write_text(
+            json.dumps({"gameId": game_id, "rootGameId": game_id}))
+
+    def assertFix(self, plan, store):
+        self.assertEqual((plan.env["GAMEID"], plan.env["STORE"], plan.env["PROTONFIXES_DISABLE"]),
+                         ("umu-292030", store, "0"))
+        self.assertTrue(plan.protonfix)
+
+    def assertOff(self, plan, disable="1"):
+        self.assertNotIn("GAMEID", plan.env)
+        self.assertNotIn("STORE", plan.env)
+        self.assertEqual(plan.env["PROTONFIXES_DISABLE"], disable)
+
+    def test_gog_game_is_matched_by_its_folder_or_saved_id(self):
+        self.assertFix(self.plan(game_type="gog", gog_id="1207664643"), "gog")
+        self.gog("1207664643")
+        with patch("nago_launcher.stores._resolve_gog_title", side_effect=AssertionError):
+            self.assertFix(self.plan(), "gog")
+
+    def test_games_without_a_fix_start_as_before(self):
+        self.assertOff(self.plan())
+        self.gog("555")                     # in the list, but no script for it
+        self.assertOff(self.plan())
+        self.assertOff(self.plan(gog_id="1207664643", is_tool=1))
+
+    def test_switch_and_typed_variable(self):
+        game = dict(gog_id="1207664643")
+        self.assertOff(self.plan(**game, env_vars="PROTONFIXES_DISABLE=1"))
+        self.config["global_env"] = "PROTONFIXES_DISABLE=1"
+        self.assertOff(self.plan(**game))
+        self.config["global_env"] = ""
+        self.mock(patch.object(config, "_config_cache", {"protonfixes": False}))
+        self.assertOff(self.plan(**game))
+        self.assertFix(self.plan(**game, env_vars="PROTONFIXES_DISABLE=0"), "gog")
+
+    def test_your_gameid_cannot_pick_another_fix(self):
+        plan = self.plan(gog_id="1207664643", env_vars="GAMEID=umu-1 STORE=egs")
+        self.assertFix(plan, "gog")
+        self.assertCountEqual(plan.blocked, ["GAMEID", "STORE"])
+
+    def test_prefix_in_use_skips_the_fix(self):
+        self.peers = ["Utility"]
+        self.assertOff(self.plan(gog_id="1207664643"))
+
+    def test_builds_without_fixes(self):
+        game = dict(self.game, gog_id="1207664643")
+        script = self.build / "proton"
+        script.touch()
+        self.assertEqual(protonfixes.find_fix(game, str(script)).store, "gog")
+        for missing in ("", self.home, str(self.build / "deleted")):
+            self.assertIsNone(protonfixes.find_fix(game, missing))
+        (self.build / "protonfixes" / "umu-database.csv").unlink()
+        self.assertIsNone(protonfixes.find_fix(game, str(self.build)))
+
+    def test_epic_folder_with_dlc_and_a_damaged_file(self):
+        store = self.folder / ".egstore"
+        store.mkdir()
+        (store / "a.mancpn").write_text("{damaged")
+        (store / "b.mancpn").write_text(json.dumps({"AppName": "SomeDLC"}))
+        self.assertOff(self.plan())
+        (store / "c.mancpn").write_text(json.dumps({"AppName": "Heather"}))
+        self.assertFix(self.plan(), "egs")
+
+    def test_epic_game_installed_by_heroic(self):
+        listed = self.folder / ".config/heroic/legendaryConfig/legendary/installed.json"
+        listed.parent.mkdir(parents=True)
+        listed.write_text(json.dumps({"Heather": {"install_path": self.home + "/other"}}))
+        self.assertOff(self.plan())
+        listed.write_text(json.dumps({"Broken": None, "Heather": {"install_path": self.home}}))
+        self.assertOff(self.plan())         # a damaged list never stops a launch
+        listed.write_text(json.dumps({"Heather": {"install_path": self.home}}))
+        self.assertFix(self.plan(), "egs")
+
+
+class SteamCopyTests(unittest.TestCase):
+    def test_umu_game_is_not_the_steam_copy(self):
+        def environ(**values):
+            return b"\0".join(os.fsencode(f"{k}={v}") for k, v in values.items())
+        appid = processes._steam_env_appid
+        self.assertEqual(appid(environ(A="1", SteamAppId="292030")), "292030")
+        self.assertEqual(appid(environ(SteamAppId="292030", UMU_ID="umu-292030")), "")
+        self.assertEqual(appid(environ(UMU_ID="umu-292030", SteamAppId="292030")), "")
+        self.assertEqual(appid(b""), "")
