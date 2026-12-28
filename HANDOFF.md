@@ -7,10 +7,8 @@ Keep unresolved checks from both tools until verified.
 
 ## Where to resume
 
-The 22 Dec merge to `main` includes the work through Midnight, live icon
-refresh and the stable Save backups layout. The Paper theme came after it and
-is only on `develop`, as are the fixes from the 22 Dec whole-app review.
-Continue there. Check Git for
+Everything through 28 Dec is merged to `main`, at the owner's request: both
+branches were the same then. Continue on `develop`. Check Git for
 later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 
 - **ReShade, 22 Dec** — Built for Proton, GOG and Steam, see "ReShade" below.
