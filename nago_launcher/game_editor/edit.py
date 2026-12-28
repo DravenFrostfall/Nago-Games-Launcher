@@ -10,7 +10,6 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from ..config import get_setting
 from ..common import UTIL_NOUN
 from .. import editor_data
 from ..game_settings import FpsLimiter
@@ -371,7 +370,8 @@ class EditGameLayout:
         _bottom.setSpacing(12)
         _bottom.addWidget(_srow, 0, Qt.AlignmentFlag.AlignBottom)
         _bottom.addStretch(1)
-        # Respect the library's Show rating setting. Stage edits until Save Changes.
+        # Always shown: Settings' Rating switch is for the cards only, and this is
+        # then the one place left to rate a game. Staged until Save Changes.
         self._rating_staged = 0.0
         try:
             self._rating_staged = editor_data.rating(self.game.get("id"))
@@ -385,7 +385,6 @@ class EditGameLayout:
             self._rating_staged = float(v)
             self._rating_dirty = True
         self._v2_stars.rating_changed.connect(_on_v2_rating)
-        self._v2_stars.setVisible(bool(get_setting("show_rating", self.config)))
         _bottom.addWidget(self._v2_stars, 0, Qt.AlignmentFlag.AlignBottom)
         self._banner.info_v.addLayout(_bottom)
 

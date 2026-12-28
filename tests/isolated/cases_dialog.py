@@ -67,6 +67,17 @@ class DialogCase(DesktopCase):
 
 
 class DialogTests(DialogCase):
+    def test_rating_switch_leaves_edit_game_alone(self):
+        sizes = []
+        for shown in (True, False):
+            self.config["show_rating"] = shown
+            dialog = GameDialog(self.config, self.row())
+            dialog.show()
+            self.assertTrue(dialog._v2_stars.isVisible())
+            sizes.append(dialog.size())
+            dialog.close()
+        self.assertEqual(*sizes)
+
     def test_single_line_field_heights(self):
         from PyQt6.QtWidgets import QComboBox, QLineEdit, QWidget
         from nago_launcher import icons, theme

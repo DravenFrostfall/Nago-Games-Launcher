@@ -1,6 +1,6 @@
 # NAGO handoff
 
-_Last updated 27 Dec 2026 by Claude Code on `develop`._
+_Last updated 28 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
@@ -65,6 +65,8 @@ later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
   PROTONFIXES_DISABLE wins either way. GAMEID makes umu export the Steam copy's
   SteamAppId, so _steam_env_appid ignores processes that have UMU_ID. Lookup was
   checked against the real GE-Proton 10-34 and 11-19. No game has run with it: see TODO.md.
+- **Rating switch, 28 Dec** — Settings › Rating hides the stars on cards only. Edit Game
+  always shows them.
 - **Startup and quit review, 25 Dec** — Done, see "Quitting, tray and startup".
   Tests are in cases_quit.py. Bringing NAGO forward was checked in a real KWin 5.27
   without a screen. Logout, a real installer and comet still need a desktop: TODO.md.
