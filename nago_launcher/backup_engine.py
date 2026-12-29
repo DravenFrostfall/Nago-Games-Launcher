@@ -15,11 +15,13 @@ Design (see the rewrite design note):
     folder is handled with a `customGames` entry (integration: extend,
     installDir: [<real folder>]) in that private config.
   * New backups live per game: <NAGO_SAVE_BACKUPS>/games/<id>/{manual,auto}.
+    The saves a restore replaces go to before/ first.
     Custom paths backups sit next to them in custom/ (saves_ui.raw_backup).
     Backups made before the rewrite stay where they were and are still
     listed (read-only) and restorable.
 """
 
+import glob
 import json
 import os
 import shutil
@@ -53,18 +55,19 @@ _MANIFEST = LUDUSAVI_CONFIG_DIR / "manifest.yaml"    # the downloaded game datab
 _MANIFEST_MARK = LUDUSAVI_CONFIG_DIR / ".nago-manifest-checked"
 _MANIFEST_MAX_AGE = 7 * 86400                        # refresh at most weekly
 _FULL_LIMIT = "100"                                  # versions kept per game
+_BEFORE_LIMIT = "10"                                 # copies made before a restore
 
-KINDS = ("manual", "auto")
+KINDS = ("manual", "auto", "before")
 
 
 def backup_root(game: dict, kind: str = "manual") -> Path:
-    """This game's backup folder for one kind (manual / auto). Keyed on
+    """This game's backup folder for one kind (see KINDS). Keyed on
     backup_key when set (a game re-added from History gets a new id but keeps
     its old key, so its backups stay its own), else on the id."""
     key = str(game.get("backup_key") or game.get("id") or "0")
     if not key.isdecimal() or (GAME_BACKUPS / key).is_symlink():
         raise ValueError("Invalid game backup folder.")
-    return GAME_BACKUPS / key / ("auto" if kind == "auto" else "manual")
+    return GAME_BACKUPS / key / (kind if kind in KINDS else "manual")
 
 
 def legacy_roots() -> list:
@@ -144,7 +147,7 @@ def _install_dir(game: dict) -> str:
     return _find_install_dir(exe) if exe else ""
 
 
-def _custom_games(game: dict, titles) -> list:
+def _custom_games(game: dict, titles, files=()) -> list:
     """customGames entries for the titles an operation names:
       * installDir: the real install folder, for titles whose database entry
         expects a different folder name (renamed copy). `extend` adds it next
@@ -152,6 +155,7 @@ def _custom_games(game: dict, titles) -> list:
       * files: Ren'Py save globs (Ren'Py games often aren't in the database),
         ONLY under the game's own Nago name. Attached to every candidate
         title, any random title "found" the Ren'Py saves during matching.
+        `files` are exact paths to take along whatever the title says.
     """
     inst = _install_dir(game)
     folder = Path(inst).name if inst else ""
@@ -167,14 +171,15 @@ def _custom_games(game: dict, titles) -> list:
         if folder and folder != t:
             entry["installDir"].append(folder)
         if t == (game.get("name") or "").strip():
-            entry["files"] = globs
+            entry["files"] = list(globs)
+        entry["files"] += [glob.escape(str(f)) for f in files]
         if entry["installDir"] or entry["files"]:
             out.append(entry)
     return out
 
 
 def _config_yaml(game: dict, titles, backup_path: Path | None = None,
-                 redirects: list | None = None) -> str:
+                 redirects: list | None = None, files=()) -> str:
     roots = ludusavi_roots_for_game(game)
     bp = str(backup_path or GAME_BACKUPS)
     lines = ["roots:"]
@@ -189,7 +194,7 @@ def _config_yaml(game: dict, titles, backup_path: Path | None = None,
         for rd in redirects:
             lines += ["  - kind: restore", f"    source: {_q(rd['source'])}",
                       f"    target: {_q(rd['target'])}"]
-    cgs = _custom_games(game, titles)
+    cgs = _custom_games(game, titles, files)
     if cgs:
         lines.append("customGames:")
         for cg in cgs:
@@ -220,9 +225,10 @@ class _Session:
     """One throwaway Ludusavi config folder for one operation."""
 
     def __init__(self, game: dict, titles=(), backup_path: Path | None = None,
-                 redirects: list | None = None):
+                 redirects: list | None = None, files=()):
         self.game, self.titles = game, [t for t in titles if t]
         self.backup_path, self.redirects = backup_path, redirects
+        self.files = files
         self.dir: Path | None = None
 
     def __enter__(self):
@@ -248,7 +254,8 @@ class _Session:
         if titles is not None:
             self.titles = [t for t in titles if t]
         (self.dir / "config.yaml").write_text(
-            _config_yaml(self.game, self.titles, self.backup_path, self.redirects),
+            _config_yaml(self.game, self.titles, self.backup_path, self.redirects,
+                         self.files),
             encoding="utf-8")
 
     def __exit__(self, *_exc):
@@ -630,6 +637,41 @@ def backup(game: dict, title: str, kind: str = "manual") -> dict:
 backup.writes_saves = True
 
 
+def _backup_before(game: dict, title: str, files: list, source: Path) -> None:
+    """Copy the saves a restore is about to replace into before/. Raises unless
+    every one of `files` is in it, or in the newest backup already. Call with
+    the game's lock held. source: the folder restored from."""
+    root = backup_root(game, "before")
+    want = {os.path.realpath(f) for f in files}
+
+    def _holds(data, changes=None) -> bool:
+        got = [(p, i or {}) for e in _games(data).values() for p, i in ((e or {}).get("files") or {}).items()]
+        got = [(p, i) for p, i in got if not i.get("ignored") and not i.get("failed")]
+        return (want <= {os.path.realpath(p) for p, i in got if i.get("change") != "Removed"}
+                and (changes is None or all(i.get("change") in changes for _p, i in got)))
+
+    try:
+        with _Session(game, [title], backup_path=root, files=sorted(files)) as s:
+            for kind in KINDS:
+                other = backup_root(game, kind)
+                if other.is_dir() and _holds(s.run(
+                        ["backup", "--preview", "--api", "--path", str(other), "--", title],
+                        timeout=300, ok_empty=True), ("Same",)):
+                    return
+            root.mkdir(parents=True, exist_ok=True)
+            # Restoring one of these: it must not be dropped to make room.
+            limit = _FULL_LIMIT if source == root else _BEFORE_LIMIT
+            data = s.run(["backup", "--api", "--force", "--full-limit", limit,
+                          "--path", str(root), "--", title], timeout=900)
+    except (EngineError, OSError) as exc:
+        raise EngineError("Nothing was restored. Your current saves couldn't be "
+                          f"backed up first:\n{exc}") from exc
+    if (data.get("errors") or {}).get("someGamesFailed") or not _holds(data):
+        raise EngineError("Nothing was restored. Some of your current saves couldn't "
+                          "be backed up first.")
+    _NAGOLog.session(f"[backup] {game.get('name')!r}: current saves kept in {root}")
+
+
 # ── Versions ──────────────────────────────────────────────────────────────────
 def _roots_to_list(game: dict) -> list:
     """(kind, folder, legacy) for every place this game's backups may be."""
@@ -909,6 +951,9 @@ def restore(game: dict, title: str, version: dict | None = None, approved=None) 
             for rd in plan["redirects"]:
                 _NAGOLog.session(f"[backup][restore] redirect {rd['source']} -> {rd['target']}")
         _verify_restore_prefix(game)
+        replaced = [f for f, state in plan["state"].items() if state is not None]
+        if replaced:
+            _backup_before(game, title, replaced, root)
         with rollback_files(plan["files"]):
             data = s.run(["restore", "--api", "--force", "--path", str(root)] + sel + ["--", title],
                          timeout=900)

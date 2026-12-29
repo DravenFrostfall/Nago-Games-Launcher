@@ -149,7 +149,7 @@ class StorageTests(ProfileCase):
             self.assertEqual(backups.versions(game, title), [])
             rows = backups.versions_for_restore(game, title)
             self.assertEqual([(v["recovery"], v["kind"]) for v in rows],
-                             [("252", "manual"), ("252", "auto")])
+                             [("252", "manual"), ("252", "auto"), ("252", "before")])
             old = self.root / "deleted"
             api.run.return_value = {"games": {title: {"files": {str(old / "drive_c/save"): {}}}}}
             plan = backups.restore_plan(game, title, rows[0])

@@ -34,7 +34,8 @@ dropdowns, dialogs and the main window's rounded corners.
   dxgi.dll: Auto should load ReShade as d3d11.dll or d3d12.dll instead.
 - Custom paths backups with a real game: old backups show up with their dates,
   Back up twice makes one, playing and quitting adds an On exit one, restore works and
-  adds a Before restore one that brings the replaced saves back. On Btrfs, sudo btrfs
+  adds a Before restore one that brings the replaced saves back. The same restore with
+  a Ludusavi game. On Btrfs, sudo btrfs
   filesystem du -s on the game's custom folder shows far less than its full size.
 - Protonfixes: Play a GOG game with a fix, such as The Witcher 3 on GE-Proton 11-19.
   The Game Log has a "protonfixes" line, and ray tracing and DLSS can be turned on.

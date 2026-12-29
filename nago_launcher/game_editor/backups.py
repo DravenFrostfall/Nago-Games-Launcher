@@ -21,7 +21,7 @@ from ..widgets_base import _HairLine, FixedSlotLabel, NAGOCheckBox, NAGOMessageB
 from ..tools import find_ludusavi
 from ..saves import _find_install_dir
 from ..saves_ui import (
-    raw_approval, raw_plan, raw_versions, _save_path_display, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
+    raw_approval, raw_plan, raw_versions, _save_path_display, _KIND_LABELS, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
     ManualBackupWorker, ManualPathsDialog, ManualRestoreWorker, RawBackupPicker,
     RestoreVersionPickerDialog, SaveListView, SaveListWorker, _save_list_group,
 )
@@ -1249,7 +1249,7 @@ class GameBackups:
     def _bk_show_versions(self, title: str, vs: list, overwrite: int):
         labels = {}
         for v in vs:
-            base = "Manual" if v["kind"] == "manual" else "On exit"
+            base = _KIND_LABELS[v["kind"]]
             if v.get("recovery"):
                 base += f" · previous #{v['recovery']}"
             labels[v["root"]] = f"{base} (old)" if v["legacy"] else base
@@ -1277,6 +1277,7 @@ class GameBackups:
                 return
             if plan["overwrite"]:
                 prompt = f"This version can replace {plan['overwrite']} existing save files. Restore it?"
+                prompt += "\n\nYour current saves are backed up first."
                 if v.get("recovery"):
                     prompt += f"\n\nDestination: {plan['destination']}"
                 if NAGOMessageBox.question(self, "Restore Saves", prompt) != QMessageBox.StandardButton.Yes:

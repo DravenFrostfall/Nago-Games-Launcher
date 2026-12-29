@@ -57,7 +57,8 @@ class PrefixResolutionTests(ProfileCase):
         data = {"games": {"Demo": {"files": {"/previous/drive_c/only.save": {}}}}}
         with patch.object(engine, "_Session") as session:
             api = session.return_value.__enter__.return_value
-            api.run.return_value = data
+            live = {"games": {"Demo": {"files": {str(saved): {}}}}}
+            api.run.side_effect = lambda args, **kw: live if args[0] == "backup" else data
             plan = engine.restore_plan(game, "Demo")
             self.assertEqual(plan["files"], [str(saved)])
             self.assertEqual(plan["overwrite"], 1)

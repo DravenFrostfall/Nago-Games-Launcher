@@ -337,7 +337,7 @@ class SaveSafety(DesktopCase):
     def test_failed_ludusavi_restore_recovers_live_file(self):
         data = {"games": {"Demo": {"files": {str(self.a): {}}}}}
         def run(args, **kw):
-            if "--force" in args:
+            if args[0] == "restore" and "--force" in args:
                 self.a.write_text("partial")
                 return dict(data, errors={"someGamesFailed": True})
             return data
@@ -347,6 +347,43 @@ class SaveSafety(DesktopCase):
             with self.assertRaises(engine.EngineError):
                 engine.restore(self.game, "Demo", approved=plan)
         self.assertEqual(self.a.read_text(), "first")
+
+    def test_ludusavi_restore_backs_up_what_it_replaces_or_stops(self):
+        def restore(backup, version=None, preview=None):
+            calls = []
+            def run(args, **kw):
+                calls.append(args)
+                if args[0] == "restore":
+                    return {"games": {"Demo": {"files": {str(self.a): {}}}}}
+                return (preview or {}) if "--preview" in args else backup
+            with patch.object(engine, "_Session") as session:
+                session.return_value.__enter__.return_value.run.side_effect = run
+                plan = engine.restore_plan(self.game, "Demo", version)
+                try:
+                    engine.restore(self.game, "Demo", version, approved=plan)
+                finally:
+                    self.sessions = session.call_args_list
+            return [a for a in calls if "--force" in a]
+        root = engine.backup_root(self.game, "before")
+        held = {"games": {"Demo": {"files": {str(self.a): {"change": "Different"}}}}}
+        backup, restored = restore(held)
+        self.assertEqual((backup[0], backup[backup.index("--path") + 1], restored[0]),
+                         ("backup", str(root), "restore"))
+        self.assertEqual(backup[backup.index("--full-limit") + 1], "10")
+        # The files themselves are named, whatever the title covers by now.
+        self.assertIn([str(self.a)], [c.kwargs.get("files") for c in self.sessions])
+        # One of these copies being restored isn't dropped to make room.
+        backup, _ = restore(held, dict(root=str(root), name=".", title="Demo"))
+        self.assertEqual(backup[backup.index("--full-limit") + 1], "100")
+        # Already in the newest backup of a kind: no second copy.
+        same = {"games": {"Demo": {"files": {str(self.a): {"change": "Same"}}}}}
+        self.assertEqual([c[0] for c in restore(held, preview=same)], ["restore"])
+        for bad in ({}, dict(held, errors={"someGamesFailed": True}),
+                    {"games": {"Demo": {"files": {str(self.a): {"failed": True}}}}}):
+            with self.assertRaisesRegex(engine.EngineError, "Nothing was restored"):
+                restore(bad)
+        self.a.unlink()                     # nothing to lose
+        self.assertEqual([c[0] for c in restore({})], ["restore"])
 
     def test_legacy_snapshot_requires_confirmation_and_survives_new_backup(self):
         old = saves_ui.NAGO_MANUAL_BACKUPS / "Demo"

@@ -332,7 +332,12 @@ backs up the current saves first or stops, never deletes newer files, and asks
 nothing when nothing would change. Files that didn't change share space between
 backups on Btrfs (_copy_shared); live saves are always really copied. Copies filed
 under the title alone (gamesaves/manual) are always listed, restore-only.
-Ludusavi restores don't back up the current saves first: not decided yet.
+
+**Ludusavi restores** (29 Dec) — engine._backup_before copies the saves about to be
+replaced into games/<id>/before/ (10 kept), or the restore stops. It names the exact
+files in the session config, so they are taken even when the title no longer covers
+them, and checks each one is in the result. No copy when a newest backup already has them.
+Checked with real Ludusavi 0.31.0: undo, another prefix, brackets in names, the limit.
 
 **Save jobs and quitting** (25 Dec) — Workers and engine functions that write saves
 carry `writes_saves`. closeEvent hides NAGO and closes once none is left; opening NAGO
