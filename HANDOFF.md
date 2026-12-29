@@ -1,14 +1,14 @@
 # NAGO handoff
 
-_Last updated 28 Dec 2026 by Claude Code on `develop`._
+_Last updated 29 Dec 2026 by Claude Code on `develop`._
 
 Read before each task. Refresh with every change set per [AGENTS.md](AGENTS.md).
 Keep unresolved checks from both tools until verified.
 
 ## Where to resume
 
-Everything through 28 Dec is merged to `main`, at the owner's request: both
-branches were the same then. Continue on `develop`. Check Git for
+Everything through 28 Dec is merged to `main`, at the owner's request. The Custom
+paths backup fixes of 29 Dec are only on `develop`. Continue there. Check Git for
 later changes and follow the build and branch rules in [AGENTS.md](AGENTS.md).
 
 - **ReShade, 22 Dec** — Built for Proton, GOG and Steam, see "ReShade" below.
@@ -315,15 +315,24 @@ Ludusavi 0.31.0 passed disposable manual and auto restores and refused
 changed destinations. Still check a copy of RDR2 saves (possibly #252)
 in a disposable copy of the Rockstar Utility prefix.
 
-**Custom paths backups** — Same model as Ludusavi since 25 Dec:
-games/<id>/custom/<game name>/<date time>[ on exit]/, 100 kept per kind.
+**Custom paths backups** (reviewed 29 Dec) — games/<id>/custom/<game name>/
+<date time>[ on exit| before restore]/, 100 kept per kind, 10 before restore.
 raw_backup compares file contents and makes no new copy when any backup already
 holds the same saves. raw_versions moves the old raw/current and raw/previous into
 dated folders. The id folder stays: it keeps two games with one name apart.
-Restore never runs without a pick, and skips the prompt when nothing would change.
-Copies filed under the title alone (gamesaves/manual) are restore-only.
-Links inside a save folder are skipped, never followed (Wine links z: to /). A picked
-path that is itself a link is used. Restore ignores paths the backup doesn't have.
+A path with no files is skipped and reported, it doesn't stop the others ("partial"
+pill, "nosaves" when there is nothing at all). Links inside a save folder are
+skipped, never followed (Wine links z: to /). A picked path that is itself a link is used.
+.nago-paths.json in each backup says where its items came from; NAGO never counts
+it as a save. raw_plan matches those places to the save paths of now (_place: the
+same Windows path in another prefix is the same place) and lists what stays or is
+skipped. Only a name in common: it still restores there, but the prompt says so.
+Older backups have no such file and go by name. Restore never runs without a pick,
+backs up the current saves first or stops, never deletes newer files, and asks
+nothing when nothing would change. Files that didn't change share space between
+backups on Btrfs (_copy_shared); live saves are always really copied. Copies filed
+under the title alone (gamesaves/manual) are always listed, restore-only.
+Ludusavi restores don't back up the current saves first: not decided yet.
 
 **Save jobs and quitting** (25 Dec) — Workers and engine functions that write saves
 carry `writes_saves`. closeEvent hides NAGO and closes once none is left; opening NAGO

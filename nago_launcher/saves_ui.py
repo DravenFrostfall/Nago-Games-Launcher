@@ -12,7 +12,7 @@ from PyQt6.QtCore import pyqtSignal, QRect, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle,
+    QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton, QSizePolicy, QStyle,
     QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -145,7 +145,7 @@ class RawSizeWorker(VersionSizeWorker):
     """The same for Custom paths backups, which are plain folders."""
 
     def _measure(self, name: str) -> tuple:
-        sizes = [f.stat().st_size for f in _files(Path(self._root) / name)]
+        sizes = [f.stat().st_size for f in _kept(Path(self._root) / name)]
         return len(sizes), sum(sizes)
 
 
@@ -241,8 +241,8 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         self._del_all_btn.setIcon(ph_icon("trash", 18))
         self._del_all_btn.setToolTip(tips.BK_DELETE_ALL)
         self._del_all_btn.clicked.connect(self._on_delete_all)
+        self._del_all_btn.setEnabled(bool(self._deletable()))
         if self._previous:
-            self._del_all_btn.setEnabled(False)
             self._list.currentRowChanged.connect(self._sync_delete)
             self._sync_delete()
         btn_close = QPushButton("  Close")
@@ -368,6 +368,10 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         key = self._selected()
         self._del_btn.setEnabled(bool(key) and key[0] not in self._previous)
 
+    def _deletable(self) -> list:
+        """What Delete all takes."""
+        return [] if self._previous else self._versions
+
     def _delete_plan(self, root: str, title: str, name: str) -> dict:
         return backup_delete_plan(root, title, name)
 
@@ -429,18 +433,19 @@ class RestoreVersionPickerDialog(_ResizableDialog):
         self._list.setCurrentRow(min(row, self._list.count() - 1))
 
     def _on_delete_all(self):
-        if self._previous:
+        versions = self._deletable()
+        if not versions:
             return
-        why = _legacy_refusal(self._game, self._versions)
+        why = _legacy_refusal(self._game, versions)
         if why:
             NAGOMessageBox.warning(self, "Shared Backups", why)
             return
         pairs = sorted({(v.get("root", ""), v.get("title") or self._title)
-                        for v in self._versions})
+                        for v in versions})
         folders = self._backup_folders(pairs)
         if not folders:
             return
-        n = len(self._versions)
+        n = len(versions)
         where = " and ".join(self._labels.get(str(f.parent), "") or str(f.parent)
                              for f in folders) if self._tagged else ""
         msg = (f"Move all {n} backup(s) of {self._game_name} to the Trash?"
@@ -490,17 +495,23 @@ class RawBackupPicker(RestoreVersionPickerDialog):
 
     def __init__(self, parent, game: dict, versions: list):
         name = game.get("name", "")
-        self._mixed = len({v["kind"] for v in versions}) > 1
+        self._mixed = len({v["kind"] for v in versions}) > 1 or any(
+            v["kind"] == "before" for v in versions)
         self._folder = raw_name(game)
         super().__init__(parent, name, name, versions, game=game)
         self._tagged = False        # one place, so Delete all names no folders
         self._del_btn.setToolTip(tips.BK_DELETE_ONE)
 
     def _tag(self, v):
+        if v.get("read_only"):
+            return "Old copy"
         tags = [_KIND_LABELS[v["kind"]]] if self._mixed else []
         if v.get("folder", self._folder) != self._folder:
             tags.append(v["folder"])         # backed up under an earlier name
         return "   ·   ".join(tags)
+
+    def _deletable(self):
+        return [v for v in self._versions if not v.get("read_only")]
 
     def _delete_plan(self, root, title, name):
         return {"names": [name]}
@@ -509,7 +520,7 @@ class RawBackupPicker(RestoreVersionPickerDialog):
         return raw_delete(self._game, [Path(root) / name])
 
     def _backup_folders(self, pairs):
-        return [Path(v["root"]) / v["name"] for v in self._versions]
+        return [Path(v["root"]) / v["name"] for v in self._deletable()]
 
     def _delete_folders(self, folders):
         return raw_delete(self._game, folders)
@@ -733,12 +744,15 @@ def delete_all_backups(folders: list) -> str:
 
 
 # ── Custom paths backups ──────────────────────────────────────────────────────
-# games/<key>/custom/<game name>/<date time>[ on exit]/<each save path's own name>
+# games/<key>/custom/<game name>/<date time>[ on exit| before restore]/<each save path's own name>
 # The key keeps two games with the same name apart, as it does for Ludusavi.
 _RAW_LIMIT = 100                  # kept per kind, the same as Ludusavi
+_RAW_LIMIT_BEFORE = 10            # copies made before a restore, like recovery points
 _RAW_FMT = "%Y-%m-%d %H.%M.%S"
-_RAW_RE = _re.compile(r"(\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d)( on exit)?(?: \(\d+\))?")
-_KIND_LABELS = {"manual": "Manual", "auto": "On exit"}
+_RAW_RE = _re.compile(r"(\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d)( on exit| before restore)?(?: \(\d+\))?")
+_KIND_LABELS = {"manual": "Manual", "auto": "On exit", "before": "Before restore"}
+_KIND_SUFFIX = {"manual": "", "auto": " on exit", "before": " before restore"}
+_ORIGINS = ".nago-paths.json"     # in each backup: where every item in it came from
 
 
 def raw_root(game):
@@ -754,7 +768,7 @@ def raw_name(game) -> str:
 
 def _raw_folder(parent: Path, when, kind: str) -> Path:
     """A free folder for a backup made at `when`."""
-    name = when.strftime(_RAW_FMT) + (" on exit" if kind == "auto" else "")
+    name = when.strftime(_RAW_FMT) + _KIND_SUFFIX[kind]
     folder, n = parent / name, 2
     while folder.exists() or folder.is_symlink():
         folder, n = parent / f"{name} ({n})", n + 1
@@ -797,14 +811,14 @@ def _raw_list(game) -> list:
                 when = datetime.datetime.strptime(m[1], _RAW_FMT)
             except ValueError:
                 continue
-            found.append(entry(p, when, "auto" if m[2] else "manual", folder=game_dir.name))
-    if not found:
-        # Older still: one copy filed under the title alone. It may be another
-        # game's, so it can be restored but not deleted from here.
-        title = _safe_name((game.get("name") or "").strip())
-        old = NAGO_MANUAL_BACKUPS / title
-        if title and old.is_dir() and not old.is_symlink() and any(old.iterdir()):
-            found = [entry(old, read_only=True)]
+            kind = next(k for k, suffix in _KIND_SUFFIX.items() if suffix == (m[2] or ""))
+            found.append(entry(p, when, kind, folder=game_dir.name))
+    # Older still: one copy filed under the title alone. It may be another
+    # game's, so it can be restored but not deleted from here.
+    title = _safe_name((game.get("name") or "").strip())
+    old = NAGO_MANUAL_BACKUPS / title
+    if title and old.is_dir() and not old.is_symlink() and any(old.iterdir()):
+        found.append(entry(old, read_only=True))
     return sorted(found, key=lambda v: (v["when"], v["name"]), reverse=True)
 
 
@@ -849,8 +863,10 @@ def _version_path(v: dict) -> Path:
 
 
 def raw_source(game):
-    """The newest backup's folder, or None."""
-    found = _raw_list(game)
+    """The newest backup's folder, or None. An old copy filed by title alone
+    may be another game's, and one made before a restore holds the saves that
+    were just replaced: both only count when there is nothing else."""
+    found = sorted(_raw_list(game), key=lambda v: (bool(v.get("read_only")), v["kind"] == "before"))
     return _version_path(found[0]) if found else None
 
 
@@ -878,36 +894,124 @@ def _same_file(a: Path, b: Path) -> bool:
         return False
 
 
-def _raw_same(files: dict, folder: Path) -> bool:
-    """The backup in `folder` holds exactly these files ({relative: path})."""
+def _kept(folder: Path):
+    """The save files in a backup, without NAGO's own note."""
+    return (f for f in _files(folder) if f != folder / _ORIGINS)
+
+
+def _origins(folder: Path) -> dict:
+    """{item: where it was backed up from}. {} for a backup made before 29 Dec
+    2026, which only has the names."""
+    import json
     try:
-        kept = {f.relative_to(folder): f for f in _files(folder)}
+        noted = json.loads((folder / _ORIGINS).read_text())
+        return {k: Path(v) for k, v in noted.items() if Path(v).is_absolute()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _place(path: Path) -> Path:
+    """The same for one place in any of a game's prefixes: a game added again
+    gets a new prefix, and its saves are then at the same Windows path in it."""
+    _prefix, drive, inside = f"{path}/".partition("/drive_c/")
+    return Path("/C:", inside) if drive else path.resolve()
+
+
+def _raw_same(files: dict, folder: Path, origins: dict) -> bool:
+    """The backup in `folder` holds exactly these files ({relative: path}), and
+    they came from the same places."""
+    try:
+        kept = {f.relative_to(folder): f for f in _kept(folder)}
     except (OSError, ValueError):
         return False
-    return kept.keys() == files.keys() and all(_same_file(files[k], kept[k]) for k in files)
+    return (kept.keys() == files.keys()
+            and all(_place(p) == _place(origins[k])
+                    for k, p in _origins(folder).items() if k in origins)
+            and all(_same_file(files[k], kept[k]) for k in files))
 
 
-def _held(source: Path, paths: list) -> list:
-    """The save paths this backup has a copy of. One added since isn't in it."""
-    held = [p for p in paths if (source / Path(p).name).exists()]
-    if not held:
-        raise ValueError("This backup has none of the current save paths in it.")
-    return _save_paths(held)
+def _raw_targets(source: Path, paths: list) -> list:
+    """[(item in the backup, where it goes, where it came from when that is
+    somewhere else)], for the save paths as they are now."""
+    live = _absolute(paths)
+    origins = _origins(source)
+    items = sorted(p for p in source.iterdir() if p.name != _ORIGINS)
+    found, taken = [], set()
+    by_name = []
+    for item in items:
+        was = origins.get(item.name)
+        if was is None:
+            by_name.append((item, None))
+            continue
+        place = _place(was)
+        same = next((p for p in live if p == was or _place(p) == place), None)
+        around = next((p for p in live if place.is_relative_to(_place(p))), None)
+        inside = [p for p in live if _place(p).is_relative_to(place)]
+        if same:
+            found.append((item, same, None))
+        elif around:                # the list now has a folder around it
+            found.append((item, around / place.relative_to(_place(around)), None))
+        elif inside:                # the list now has only parts of it
+            parts = [(item / _place(p).relative_to(place), p, None) for p in inside]
+            found += [part for part in parts if part[0].exists()]
+        else:
+            by_name.append((item, was))
+            continue
+        taken.update([same or around] if same or around else inside)
+    # Nothing but the name to go by. With a known origin, this is another
+    # folder: the game moved, or the path was wrong. The restore prompt asks.
+    for item, was in by_name:
+        dst = next((p for p in live if p.name == item.name and p not in taken), None)
+        if dst:
+            found.append((item, dst, was))
+    return found
 
 
-def raw_matches_live(source: Path, paths: list) -> bool:
-    """Restoring `source` would change nothing."""
-    try:
-        return all(_same_file(item, dst / item.relative_to(source / dst.name))
-                   for dst in _held(source, paths) for item in _files(source / dst.name))
-    except (OSError, ValueError):
-        return False
+def raw_plan(source: Path, paths: list) -> dict:
+    """What restoring `source` would do. Writes nothing.
+    copies: [(file in the backup, where it goes)]
+    places: [{path, was, backup, live}], a row per item with its newest dates
+    extra: files in those folders the backup doesn't have, which stay
+    skipped: what the backup has that no save path covers now
+    same: everything it would write is already there"""
+    copies, places, extra = [], [], []
+    for src, dst, was in _raw_targets(source, paths):
+        real = dst.resolve()                # write through a picked link, keep the link
+        files = [(item, real / item.relative_to(src)) for item in _files(src)]
+        for _item, target in files:
+            if not target.resolve().is_relative_to(real):
+                raise ValueError(f"Save path escapes the selected folder: {target}")
+        targets = {target for _item, target in files}
+        there = list(_files(real, [])) if real.is_dir() else [real] if real.is_file() else []
+        extra += [f for f in there if f not in targets]
+        copies += files
+        places.append(dict(path=dst, was=was, backup=_newest_mtime(i for i, _t in files),
+                           live=_newest_mtime(there)))
+    origins = _origins(source)
+    used = {item for item, _target in copies}
+    left = {f.relative_to(source).parts[0] for f in _kept(source) if f not in used}
+    parts = {item.relative_to(source).parts[0] for item in used}
+    skipped = [str(origins.get(name, name)) + (" (the rest of it)" if name in parts else "")
+               for name in sorted(left)]
+    if not copies:
+        text = "This backup has none of the current save paths in it."
+        if origins:
+            text += (" It was made from:\n" + "\n".join(skipped)
+                     + "\n\nAdd that under Save paths to restore it.")
+        raise ValueError(text)
+    return dict(copies=copies, places=places, extra=extra, skipped=skipped,
+                same=all(_same_file(item, target) for item, target in copies))
 
 
-def _save_paths(paths):
+def _absolute(paths) -> list:
     paths = [Path(p).expanduser() for p in paths]
     if not paths or any(not p.is_absolute() or not p.name or ".." in p.parts for p in paths):
         raise ValueError("Choose absolute save paths.")
+    return paths
+
+
+def _save_paths(paths):
+    paths = _absolute(paths)
     # A path inside another one is already copied with it. Twice in a backup, the
     # two would be written over each other on restore.
     real = [p.resolve() for p in paths]
@@ -921,8 +1025,8 @@ def _save_paths(paths):
 
 def _files(path, links=None):
     """Every file in path. A link is an error, unless `links` is a list: then it
-    is added there and left alone. Following one could copy a whole drive (Wine
-    links z: to /)."""
+    is added there and left alone, as is a pipe or socket. Following one could
+    copy a whole drive (Wine links z: to /)."""
     if path.is_symlink():
         if links is None:
             raise ValueError(f"Unexpected link: {path}")
@@ -933,63 +1037,102 @@ def _files(path, links=None):
     elif path.is_dir():
         for child in path.iterdir():
             yield from _files(child, links)
+    elif links is not None and path.exists():
+        links.append(path)
     else:
         raise ValueError(f"Missing or unsupported save path: {path}")
 
 
+def _copy_shared(src: Path, dst: Path) -> None:
+    """Copy one backup's file into another backup. On Btrfs and XFS the two share
+    the space; changing one later never changes the other."""
+    import fcntl
+    try:
+        with open(src, "rb") as a, open(dst, "wb") as b:
+            fcntl.ioctl(b, 0x40049409, a.fileno())      # FICLONE
+    except OSError:
+        shutil.copyfile(src, dst)           # another kind of drive
+
+
 def raw_backup(game, paths, kind="manual"):
     """Copy the save paths into a new dated backup. When a backup already holds
-    the very same files, keep that one: the result says "unchanged"."""
-    import datetime
-    import tempfile
+    the very same files, keep that one: the result says "unchanged". A path with
+    no files doesn't stop the others: "skipped" lists (path, why), and "missing"
+    says how many of the picked paths had nothing. fileCount 0 means there was nothing to back up."""
     from .backup_engine import _lock_for
+    with _lock_for(game):
+        return _raw_backup(game, paths, kind)
+
+
+def _raw_backup(game, paths, kind, keep=None):
+    """raw_backup with the game's lock held. keep: a backup not to drop."""
+    import datetime
+    import json
+    import tempfile
     if not (game.get("backup_key") or game.get("id")):
         raise ValueError("Save the library entry before backing up.")
     root = raw_root(game)
     parent = root / raw_name(game)
-    with _lock_for(game):
-        if any(p.is_symlink() for p in (root, parent, root.parent / "raw")):
-            raise ValueError("Unsafe backup folder.")
-        own = root.parent.resolve()
-        files, links = {}, []
-        for path in _save_paths(paths):
-            src = path.resolve()            # a picked link means what it points to
-            if own.is_relative_to(src) or src.is_relative_to(own):
-                raise ValueError("Save paths must be separate from the backup folder.")
-            before = len(links)
-            found = {path.name / item.relative_to(src): item for item in _files(src, links)}
-            if not found:
-                if len(links) > before:
-                    raise ValueError(f"{path} only holds links. Add the folder they "
-                                     f"point to instead:\n{links[before].resolve()}")
-                raise ValueError(f"No save files found in {path}. Existing backup kept.")
+    if any(p.is_symlink() for p in (root, parent, root.parent / "raw")):
+        raise ValueError("Unsafe backup folder.")
+    own = root.parent.resolve()
+    files, links, skipped, origins = {}, [], [], {}
+    for path in _save_paths(paths):
+        src = path.resolve()            # a picked link means what it points to
+        if own.is_relative_to(src) or src.is_relative_to(own):
+            raise ValueError("Save paths must be separate from the backup folder.")
+        before = len(links)
+        found = {path.name / item.relative_to(src): item
+                 for item in _files(src, links)} if src.exists() else {}
+        if found:
             files.update(found)
-        for link in links:
-            _NAGOLog.session(f"[backups] link not backed up: {link}")
-        _raw_adopt(game)
-        for old in _real_dirs(root):
-            if old.name.startswith(".new-"):
-                shutil.rmtree(old, ignore_errors=True)  # half a copy, cut off by a crash
-        result = dict(fileCount=len(files), links=len(links),
-                      totalBytes=sum(f.stat().st_size for f in files.values()))
-        for v in _raw_list(game):
-            if not v.get("read_only") and _raw_same(files, _version_path(v)):
-                return dict(result, unchanged=True, dest=str(_version_path(v)),
-                            stamp=_fmt_stamp_short(v["when"]))
-        parent.mkdir(parents=True, exist_ok=True)
-        now = datetime.datetime.now()
-        with tempfile.TemporaryDirectory(prefix=".new-", dir=root) as tmp:
-            stage = Path(tmp) / "snapshot"
-            for rel, item in files.items():
-                target = stage / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
+            origins[path.name] = path
+        else:
+            skipped.append((path, "not there" if not src.exists() else
+                            "empty" if len(links) == before else
+                            "only holds links. Add the folder they point to instead: "
+                            f"{links[before].resolve()}"))
+    missing = len(skipped)
+    skipped += [(p, "link" if p.is_symlink() else "not a file") for p in links]
+    for path, why in skipped:
+        _NAGOLog.session(f"[backups] not backed up: {path}: {why}")
+    _raw_adopt(game)
+    for old in _real_dirs(root):
+        if old.name.startswith(".new-"):
+            shutil.rmtree(old, ignore_errors=True)  # half a copy, cut off by a crash
+    result = dict(fileCount=len(files), skipped=skipped, missing=missing,
+                  totalBytes=sum(f.stat().st_size for f in files.values()))
+    if not files:
+        return result
+    versions = [v for v in _raw_list(game) if not v.get("read_only")]
+    for v in versions:
+        if _raw_same(files, _version_path(v), origins):
+            return dict(result, unchanged=True, dest=str(_version_path(v)),
+                        stamp=_fmt_stamp_short(v["when"]))
+    parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.datetime.now()
+    last = _version_path(versions[0]) if versions else None
+    with tempfile.TemporaryDirectory(prefix=".new-", dir=root) as tmp:
+        stage = Path(tmp) / "snapshot"
+        for rel, item in files.items():
+            target = stage / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Most of a save folder is the same as last time.
+            if last and _same_file(item, last / rel):
+                _copy_shared(last / rel, target)
+                shutil.copystat(item, target)
+            else:
                 shutil.copy2(item, target)
-            dest = _raw_folder(parent, now, kind)
-            stage.rename(dest)
-        same_kind = [v for v in _raw_list(game) if v["kind"] == kind]
-        for v in same_kind[_RAW_LIMIT:]:
+        (stage / _ORIGINS).write_text(
+            json.dumps({name: str(p) for name, p in origins.items()}, indent=1))
+        dest = _raw_folder(parent, now, kind)
+        stage.rename(dest)
+    limit = _RAW_LIMIT_BEFORE if kind == "before" else _RAW_LIMIT
+    same_kind = [v for v in _raw_list(game) if v["kind"] == kind and not v.get("read_only")]
+    for v in same_kind[limit:]:
+        if _version_path(v) != keep:
             shutil.rmtree(_version_path(v), ignore_errors=True)
-        return dict(result, dest=str(dest), stamp=_fmt_stamp_short(now))
+    return dict(result, dest=str(dest), stamp=_fmt_stamp_short(now))
 
 
 def raw_approval(source, paths):
@@ -1004,7 +1147,8 @@ def raw_approval(source, paths):
 
 
 def raw_restore(game, paths, approved=None, source=None):
-    """source: the backup folder picked, else the newest one."""
+    """source: the backup folder picked, else the newest one. The saves it
+    replaces are backed up first."""
     from .backup_engine import _lock_for
     from .save_safety import atomic_copy, rollback_files
     from .prefix import prefix_location_error
@@ -1017,26 +1161,24 @@ def raw_restore(game, paths, approved=None, source=None):
             raise ValueError("The backup changed. Review it again.")
         if source.parent == NAGO_MANUAL_BACKUPS and approved is None:
             raise ValueError("Confirm the legacy backup first.")
-        copies = []
         # Explicit paths outside Wine remain usable with the prefix drive offline.
         base = save_prefix(game)
         if game.get("game_type") in ("proton", "gog") and game.get("id") and not base:
             raise ValueError("Cannot verify the Wine prefix for this game.")
-        for dst in _held(source, paths):
-            if base and dst.resolve().is_relative_to(base.resolve()):
+        plan = raw_plan(source, paths)
+        for dst in (place["path"].resolve() for place in plan["places"]):
+            if base and dst.is_relative_to(base.resolve()):
                 error = prefix_location_error(base)
                 if error:
                     raise ValueError(error)
-            src = source / dst.name
-            if (dst.resolve().is_relative_to(source.resolve())
-                    or source.resolve().is_relative_to(dst.resolve())):
+            if dst.is_relative_to(source.resolve()) or source.resolve().is_relative_to(dst):
                 raise ValueError("Restore destination overlaps the backup.")
-            real = dst.resolve()            # write through a picked link, keep the link
-            for item in _files(src):
-                target = real / item.relative_to(src)
-                if not target.resolve().is_relative_to(real):
-                    raise ValueError(f"Save path escapes the selected folder: {target}")
-                copies.append((item, target))
+        try:
+            _raw_backup(game, paths, "before", keep=source)
+        except (OSError, ValueError) as exc:
+            raise ValueError("Nothing was restored. Your current saves couldn't be "
+                             f"backed up first:\n{exc}") from exc
+        copies = plan["copies"]
         with rollback_files([target for _, target in copies]):
             for item, target in copies:
                 atomic_copy(item, target)
@@ -1428,6 +1570,20 @@ class SaveListView(QTreeWidget):
             self.refresh_requested.emit()
 
 
+def _windows_user_dir(game: dict) -> "Path | None":
+    """The Windows user folder in the game's prefix, where most games save."""
+    from .saves import resolve_steam_prefix, wine_save_root
+    try:
+        base = (resolve_steam_prefix((game.get("exe_path") or "").strip())
+                if game.get("game_type") == "steam" else wine_save_root(game))
+        users = [p for p in (base / "drive_c/users").iterdir()
+                 if p.is_dir() and not p.is_symlink() and p.name != "Public"] if base else []
+    except OSError:
+        return None
+    # Proton's own user first; a plain Wine prefix has the Linux user's name.
+    return min(users, key=lambda p: (p.name != "steamuser", p.name), default=None)
+
+
 class ManualPathsDialog(_ResizableDialog):
     """Select files/folders to back up manually for games ludusavi can't find."""
 
@@ -1520,6 +1676,9 @@ class ManualPathsDialog(_ResizableDialog):
     def _browse_start(self) -> str:
         if self._start:
             return self._start
+        user = _windows_user_dir(self._game)
+        if user:
+            return str(user)
         inst = (self._game.get("install_dir") or "").strip()
         if inst:
             return inst

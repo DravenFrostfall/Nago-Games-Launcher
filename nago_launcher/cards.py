@@ -1320,13 +1320,15 @@ class GameCard(QFrame):
     def show_backup_pill(self, state: str) -> None:
         """
         Show the auto-backup result pill on the card.
-        state: 'running' | 'success' | 'failed' | 'nosaves' | 'unconfirmed'
+        state: 'running' | 'success' | 'partial' | 'failed' | 'nosaves' | 'unconfirmed'
         Auto-dismisses after 2s (success) or 3s (failed).
         """
         _STYLES = {
             "running": ("Backing up…",   "rgba(10,25,45,0.92)",  "rgba(59,130,246,0.45)",  "#93c5fd"),
             "success": ("Saved ✓",       "rgba(15,35,20,0.92)",  "rgba(34,197,94,0.45)",   "#4ade80"),
             "failed":  ("Backup failed", "rgba(45,10,10,0.92)",  "rgba(239,68,68,0.45)",   "#f87171"),
+            # Custom paths: one of them had no files.
+            "partial": ("Saved, some skipped", "rgba(45,32,8,0.92)", "rgba(245,158,11,0.45)", "#fbbf24"),
             # Nothing to back up is not a failure (new game, no save yet).
             "nosaves": ("Backup found nothing", "rgba(28,30,36,0.92)", "rgba(148,163,184,0.45)", "#cbd5e1"),
             # Ludusavi mode with a match nobody confirmed: skipped, not failed.
@@ -1344,7 +1346,7 @@ class GameCard(QFrame):
         self._backup_pill.move(7, 7)
         self._backup_pill.show()
         self._backup_pill.raise_()
-        delay = {"success": 3000, "failed": 5000, "nosaves": 3000, "unconfirmed": 5000}.get(state, 0)
+        delay = {"success": 3000, "partial": 5000, "failed": 5000, "nosaves": 3000, "unconfirmed": 5000}.get(state, 0)
         if delay:
             QTimer.singleShot(delay, self._dismiss_backup_pill)
 
@@ -1547,7 +1549,8 @@ class GameCard(QFrame):
         _manual_bk = LUDUSAVI_MANUAL_BACKUPS / ludusavi_folder_name(_bk_title) if _bk_title else None
         _auto_bk   = LUDUSAVI_AUTO_BACKUPS   / ludusavi_folder_name(_bk_title) if _bk_title else None
         try:
-            _raw_vs = raw_versions(self.game)
+            # An old copy filed by title alone last: it may be another game's.
+            _raw_vs = sorted(raw_versions(self.game), key=lambda v: bool(v.get("read_only")))
         except (OSError, ValueError):
             _raw_vs = []
         # Custom paths backups: the folder with the game's name on it. An old

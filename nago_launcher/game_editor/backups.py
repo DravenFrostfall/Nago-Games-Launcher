@@ -21,10 +21,9 @@ from ..widgets_base import _HairLine, FixedSlotLabel, NAGOCheckBox, NAGOMessageB
 from ..tools import find_ludusavi
 from ..saves import _find_install_dir
 from ..saves_ui import (
-    raw_approval, raw_matches_live, raw_versions, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
+    raw_approval, raw_plan, raw_versions, _save_path_display, _SAVE_LIST_CACHE, _SaveListDelegate, _WholeRowsBox,
     ManualBackupWorker, ManualPathsDialog, ManualRestoreWorker, RawBackupPicker,
-    RestoreVersionPickerDialog,
-    SaveListView, SaveListWorker, _save_list_group,
+    RestoreVersionPickerDialog, SaveListView, SaveListWorker, _save_list_group,
 )
 from .. import backup_engine as _engine
 from ..backup_ui import ConfirmButton, MatchBox, run_job
@@ -48,6 +47,11 @@ def _record_backup(gid, result: dict, custom: bool) -> None:
             backup_summary=f"{n} file(s) ({mb:.1f} MB)" + (" — manual" if custom else ""))
     except Exception as e:
         _NAGOLog.session(f"[warn] _record_backup: {e}")
+
+
+def _some_of(items: list, sep: str, most: int = 6) -> str:
+    more = len(items) - most
+    return sep.join(items[:most]) + (f"{sep}and {more} more" if more > 0 else "")
 
 
 class GameBackups:
@@ -753,7 +757,7 @@ class GameBackups:
             self._bk_manual_lbl.setText(getattr(self, "_bk_flash_text", ""))
             self._bk_manual_lbl.setStyleSheet(self._bk_detail_ss + (
                 f"color: {getattr(self, '_bk_flash_col', '')}; font-weight: 600;"))
-            self._bk_manual_lbl.setToolTip(getattr(self, "_bk_flash_text", ""))
+            self._bk_manual_lbl.setToolTip(getattr(self, "_bk_flash_tip", ""))
             self._bk_manual_lbl.show()
 
     # ── Match: confirm / pick ─────────────────────────────────────────────────
@@ -861,7 +865,7 @@ class GameBackups:
     # tunable in one place instead of buried in a QTimer.start() call.
     BK_FLASH_MS = 9000
 
-    def _bk_flash(self, text: str, ok: bool = True):
+    def _bk_flash(self, text: str, ok: bool = True, tip: str = ""):
         """Flash the backup-info line green (success) or red (failure) with a
         result summary, replacing it in place for BK_FLASH_MS, then restore the
         real line. Theme-aware."""
@@ -872,8 +876,9 @@ class GameBackups:
         # Preserve the result while the asynchronous backup count refreshes.
         self._bk_flash_text = text
         self._bk_flash_col  = col
+        self._bk_flash_tip  = tip or text
         self._bk_manual_lbl.setText(text)
-        self._bk_manual_lbl.setToolTip(text)
+        self._bk_manual_lbl.setToolTip(tip or text)
         self._bk_manual_lbl.setStyleSheet(self._bk_detail_ss + f"color: {col}; font-weight: 600;")
         self._bk_manual_lbl.show()
         # Restart the revert timer so back-to-back flashes don't fight.
@@ -1049,13 +1054,18 @@ class GameBackups:
             f"  files={fc}  size={mb:.2f} MB  dest='{result.get('dest','')}'"
         )
         self._bk_set_busy(False)
-        links = result.get("links", 0)
+        skipped = [f"{self._save_place(path)}: {why}" for path, why in result.get("skipped") or ()]
+        if not fc:
+            self._bk_flash("Nothing backed up", ok=False)
+            NAGOMessageBox.warning(self, "Nothing Backed Up",
+                                   "No save files were found.\n\n" + _some_of(skipped, "\n"))
+            return
         text = "Already backed up" if result.get("unchanged") else "Backed up"
-        if links:
-            text += f", {links} link{'s' if links != 1 else ''} skipped"
+        if skipped:
+            text += f", {len(skipped)} skipped"
         elif not result.get("unchanged"):
             text += f" — {fc} file(s) ({mb:.1f} MB)"
-        self._bk_flash(text, ok=True)
+        self._bk_flash(text, ok=True, tip="Skipped:\n" + _some_of(skipped, "\n") if skipped else "")
 
     def _on_manual_backup_failed(self, msg: str):
         _NAGOLog.session(
@@ -1092,7 +1102,7 @@ class GameBackups:
         paths = self._load_custom_paths()
         if not paths:
             NAGOMessageBox.warning(self, "No Saved Paths",
-                "No save paths are stored for this game.")
+                "No save paths are set for this game. Add them under Save paths first.")
             return
         title = (self.game.get("name") or "").strip()
         try:
@@ -1109,71 +1119,57 @@ class GameBackups:
                 return
 
         self._bk_set_busy(True, "Checking…")
-        run_job(raw_matches_live, src_root, paths, on_failed=self._on_manual_restore_failed,
-                on_done=lambda same: self._restore_checked(src_root, paths, approved, title, same))
+        run_job(raw_plan, src_root, paths, on_failed=self._on_manual_restore_failed,
+                on_done=lambda plan: self._restore_checked(src_root, paths, approved, title, plan))
 
-    def _restore_checked(self, src_root, paths, approved, title, same: bool):
-        """Prompt on file conflicts with age info, so the user can see which
-        copy is newer, then restore."""
+    def _save_place(self, path) -> str:
+        """A save path as the list on this tab shows it."""
+        exe = (self.game.get("exe_path") or "").strip()
+        install = (self.game.get("install_dir") or "").strip() or (_find_install_dir(exe) if exe else "")
+        return _save_path_display(str(path), install)
+
+    def _restore_checked(self, src_root, paths, approved, title, plan: dict):
+        """Say where each item goes, with dates so the user can see which copy
+        is newer, then restore. Nothing is asked when nothing gets replaced."""
         import datetime as _dt
         self._bk_set_busy(False)
-        if same:
+        _where = self._save_place
+        notes = ""
+        if plan["extra"]:
+            notes += ("\n\nNot in this backup, so left alone:\n"
+                      + _some_of([p.name for p in plan["extra"]], ", "))
+        if plan["skipped"]:
+            notes += ("\n\nNot restored, no longer in Save paths:\n"
+                      + _some_of([_where(p) for p in plan["skipped"]], "\n"))
+        if plan["same"]:
             self._bk_flash("Saves already match", ok=True)
+            if notes:
+                NAGOMessageBox("info", "Saves Already Match",
+                               "Nothing to restore." + notes, self).exec()
             return
 
-        # Build a conflict report: live files that already exist and would be
-        # overwritten, with backup vs live modification times.
-        def _newest_mtime(p: "Path") -> float:
-            if p.is_dir():
-                times = [f.stat().st_mtime for f in p.rglob("*") if f.is_file()]
-                return max(times) if times else 0.0
-            try:
-                return p.stat().st_mtime
-            except Exception:
-                return 0.0
+        def _fmt(ts: float) -> str:
+            return _dt.datetime.fromtimestamp(ts).strftime("%d-%m-%Y %H:%M") if ts > 0 else "none"
 
-        conflicts = []
-        for orig in paths:
-            orig_path   = Path(orig)
-            backup_item = src_root / orig_path.name
-            if not backup_item.exists():
-                continue
-            if orig_path.exists():
-                conflicts.append((
-                    orig_path.name,
-                    _newest_mtime(backup_item),
-                    _newest_mtime(orig_path),
-                ))
-
-        if conflicts:
-            def _fmt(ts: float) -> str:
-                if ts <= 0:
-                    return "unknown"
-                return _dt.datetime.fromtimestamp(ts).strftime("%d-%m-%Y %H:%M")
-            lines = []
-            for name, bk_ts, live_ts in conflicts:
-                if bk_ts > live_ts:
-                    rel = "backup is newer"
-                elif live_ts > bk_ts:
-                    rel = "current is newer"
-                else:
-                    rel = "same age"
-                lines.append(
-                    f"• {name}\n"
-                    f"     backup:  {_fmt(bk_ts)}\n"
-                    f"     current: {_fmt(live_ts)}   ({rel})"
-                )
-            body = (
-                f"These files already exist and will be overwritten when "
-                f"restoring \"{title}\":\n\n"
-                + "\n".join(lines)
-                + "\n\nOverwrite current saves with the backup?"
-            )
+        lines = []
+        for place in plan["places"]:
+            bk_ts, live_ts = place["backup"], place["live"]
+            age = ("" if live_ts <= 0 else "   (backup is newer)" if bk_ts > live_ts else
+                   "   (current is newer)" if live_ts > bk_ts else "   (same age)")
+            lines.append(f"• {_where(place['path'])}\n"
+                         + (f"     made from: {_where(place['was'])}\n" if place["was"] else "")
+                         + f"     backup:  {_fmt(bk_ts)}\n"
+                         f"     current: {_fmt(live_ts)}{age}")
+        replaces = any(place["live"] > 0 for place in plan["places"])
+        if replaces or plan["skipped"] or any(place["was"] for place in plan["places"]):
+            body = f"Restore \"{title}\" to:\n\n" + _some_of(lines, "\n") + notes
+            if any(place["was"] for place in plan["places"]):
+                body += "\n\nThis backup was made from another folder. Check it's the right one."
+            if replaces:
+                body += "\n\nYour current saves are backed up first."
             if NAGOMessageBox.question(self, "Restore Saves", body) \
                     != QMessageBox.StandardButton.Yes:
                 return
-        # No conflicts: nothing would be overwritten, so restore silently
-        # without prompting.
 
         if self._restore_blocked_by_running():
             return

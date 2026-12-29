@@ -100,6 +100,10 @@ class ExitBackups:
             def _on_manual_done(result: dict) -> None:
                 import datetime as _dt
                 fc = result.get("fileCount", 0)
+                if not fc:                  # no save yet, or the saves moved
+                    _set_pill("nosaves")
+                    _cleanup(mbk)
+                    return
                 mb = result.get("totalBytes", 0) / (1024 * 1024)
                 stamp = result.get("stamp", _fmt_stamp_short(_dt.datetime.now()))
                 # Nothing new to save: the backup that has these files stands.
@@ -111,7 +115,7 @@ class ExitBackups:
                         _NAGOLog.session(
                             f"[auto-backup] manual DB write failed for game {gid}: {e}"
                         )
-                _set_pill("success")
+                _set_pill("partial" if result.get("missing") else "success")
                 _NAGOLog.session(
                     f"[auto-backup] manual success  game {gid} '{game.get('name','')}'  "
                     f"files={fc}  size={mb:.2f} MB"

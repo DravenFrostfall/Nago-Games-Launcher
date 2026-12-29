@@ -298,10 +298,10 @@ class SaveSafety(DesktopCase):
         saves_ui.raw_backup(self.game, [self.a, self.b])
         self.b.unlink()
         self.a.write_text("changed")
-        with self.assertRaises(ValueError):
-            saves_ui.raw_backup(self.game, [self.a, self.b])
-        self.assertEqual((saves_ui.raw_source(self.game) / "b").read_text(), "second")
-        saves_ui.raw_backup(self.game, [self.a])
+        result = saves_ui.raw_backup(self.game, [self.a, self.b])
+        self.assertEqual((result["fileCount"], result["missing"]), (1, 1))
+        self.assertEqual(result["skipped"], [(self.b, "not there")])
+        self.assertEqual((saves_ui.raw_source(self.game) / "a").read_text(), "changed")
         older = saves_ui.raw_versions(self.game)[1]
         self.assertEqual((saves_ui._version_path(older) / "b").read_text(), "second")
 
@@ -360,6 +360,17 @@ class SaveSafety(DesktopCase):
         self.a.write_text("recent")
         saves_ui.raw_backup(self.game, [self.a])
         self.assertEqual((old / "a").read_text(), "legacy")
+        found = saves_ui.raw_versions(self.game)
+        self.assertEqual([v["name"] for v in found if v.get("read_only")], ["Demo"])
+        self.assertNotEqual(saves_ui.raw_source(self.game), old)
+        self.replace(saves_ui.RawBackupPicker, "_start_sizing")
+        self.replace(saves_ui.NAGOMessageBox, "confirm_delete", return_value=True)
+        trash = self.replace(saves_ui, "_trash_only", side_effect=lambda p: shutil.rmtree(p) or "")
+        picker = saves_ui.RawBackupPicker(None, self.game, found)
+        self.addCleanup(picker.deleteLater)
+        picker._on_delete_all()             # everything but the old copy
+        self.assertEqual(trash.call_count, len(found) - 1)
+        self.assertEqual([v["name"] for v in saves_ui.raw_versions(self.game)], ["Demo"])
 
     def test_raw_restore_refuses_snapshot_swapped_after_preview(self):
         saves_ui.raw_backup(self.game, [self.a])
@@ -538,15 +549,97 @@ class SaveSafety(DesktopCase):
         self.assertTrue(row["last_auto_backup"])
         self.assertFalse(row["last_backup"])
 
+    def test_exit_pill_with_custom_paths_that_have_no_files(self):
+        from nago_launcher.lifecycle import LaunchController
+        con = self.connect()
+        con.execute("INSERT INTO games(id,name,exe_path,game_type,use_ludusavi,auto_backup) "
+                    "VALUES (1,'Demo','/g','native',0,1)")
+        for paths, expected in (([self.root / "none"], "nosaves"),
+                                ([self.a, self.root / "none"], "partial")):
+            con.execute("UPDATE games SET custom_save_paths=?", (json.dumps(list(map(str, paths))),))
+            con.commit()
+            pills = []
+            host = LaunchController({})
+            host.backup_changed.connect(lambda _gid, state: pills.append(state))
+            host._auto_backup_game(1)
+            QTest.qWait(200)
+            self.assertEqual(pills, ["running", expected])
+        self.assertEqual(len(saves_ui.raw_versions(self.game)), 1)
+
     def test_path_added_later_does_not_block_older_backups(self):
         saves_ui.raw_backup(self.game, [self.a])
         old = saves_ui.raw_source(self.game)
         self.a.write_text("newer")
-        self.assertFalse(saves_ui.raw_matches_live(old, [self.a, self.b]))
+        self.assertFalse(saves_ui.raw_plan(old, [self.a, self.b])["same"])
         self.assertEqual(saves_ui.raw_restore(self.game, [self.a, self.b])["restored"], 1)
         self.assertEqual((self.a.read_text(), self.b.read_text()), ("first", "second"))
         with self.assertRaisesRegex(ValueError, "none of the current"):
             saves_ui.raw_restore(self.game, [self.b])
+
+    def test_replaced_saves_are_backed_up_before_a_restore(self):
+        self.replace(saves_ui, "_RAW_LIMIT_BEFORE", 2)
+        saves_ui.raw_backup(self.game, [self.a])
+        first = saves_ui.raw_source(self.game)
+        for text in ("one", "two", "three"):
+            self.a.write_text(text)
+            saves_ui.raw_restore(self.game, [self.a], source=first)
+            self.assertEqual(self.a.read_text(), "first")
+        before = [v for v in saves_ui.raw_versions(self.game) if v["kind"] == "before"]
+        self.assertEqual([(saves_ui._version_path(v) / "a").read_text() for v in before],
+                         ["three", "two"])
+        # Going back to the oldest must not drop it to make room.
+        self.a.write_text("four")
+        saves_ui.raw_restore(self.game, [self.a], source=saves_ui._version_path(before[1]))
+        self.assertEqual(self.a.read_text(), "two")
+        self.a.write_text("five")
+        with patch.object(saves_ui.shutil, "copy2", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(ValueError, "Nothing was restored(.|\n)*disk full"):
+                saves_ui.raw_restore(self.game, [self.a], source=first)
+        self.assertEqual(self.a.read_text(), "five")
+
+    def test_restore_follows_the_recorded_place_when_save_paths_change(self):
+        saved = self.root / "game" / "Saved"
+        (saved / "deep").mkdir(parents=True)
+        (saved / "deep" / "slot").write_text("one")
+        (saved / "ini").write_text("one")
+        saves_ui.raw_backup(self.game, [saved, self.a])
+        source = saves_ui.raw_source(self.game)
+        def restore(paths):
+            (saved / "deep" / "slot").write_text("two")
+            (saved / "ini").write_text("two")
+            plan = saves_ui.raw_plan(source, paths)
+            saves_ui.raw_restore(self.game, paths, source=source)
+            return ((saved / "deep" / "slot").read_text(), (saved / "ini").read_text(), plan["skipped"])
+        self.assertEqual(restore([saved.parent, self.a]), ("one", "one", []))
+        self.assertEqual(restore([saved / "deep", self.a]),
+                         ("one", "two", [f"{saved} (the rest of it)"]))
+        self.assertEqual(restore([saved]), ("one", "one", [str(self.a)]))
+        # Another folder with the same name: it goes there, but the plan says so.
+        other = self.root / "other" / "Saved"
+        other.mkdir(parents=True)
+        (other / "new").write_text("x")
+        plan = saves_ui.raw_plan(source, [other])
+        self.assertEqual([(p["path"], p["was"]) for p in plan["places"]], [(other, saved)])
+        self.assertEqual(plan["extra"], [other / "new"])
+
+    def test_same_windows_path_in_a_new_prefix_is_the_same_place(self):
+        old, new = (self.root / p / "drive_c/users/steamuser/Saved Games/X" for p in ("p1", "p2/pfx"))
+        for folder, text in ((old, "one"), (new, "two")):
+            folder.mkdir(parents=True)
+            (folder / "slot").write_text(text)
+        saves_ui.raw_backup(self.game, [old])
+        plan = saves_ui.raw_plan(saves_ui.raw_source(self.game), [new])
+        self.assertEqual([(p["path"], p["was"]) for p in plan["places"]], [(new, None)])
+
+    def test_backups_made_before_places_were_recorded_still_restore(self):
+        saves_ui.raw_backup(self.game, [self.a])
+        source = saves_ui.raw_source(self.game)
+        (source / saves_ui._ORIGINS).unlink()
+        self.assertTrue(saves_ui.raw_backup(self.game, [self.a])["unchanged"])
+        self.a.write_text("two")
+        self.assertIsNone(saves_ui.raw_plan(source, [self.a])["places"][0]["was"])
+        saves_ui.raw_restore(self.game, [self.a], source=source)
+        self.assertEqual(self.a.read_text(), "first")
 
     def test_path_inside_another_one_is_copied_once(self):
         folder = self.root / "saves"
@@ -573,11 +666,14 @@ class SaveSafety(DesktopCase):
         linked.mkdir()
         (linked / "big").write_text("x")
         (folder / "z:").symlink_to(linked)
-        with self.assertRaisesRegex(ValueError, "only holds links"):
-            saves_ui.raw_backup(self.game, [folder])
+        os.mkfifo(folder / "pipe")
+        result = saves_ui.raw_backup(self.game, [folder])
+        self.assertEqual((result["fileCount"], result["missing"]), (0, 1))
+        self.assertIn("only holds links", result["skipped"][0][1])
+        self.assertEqual(saves_ui.raw_versions(self.game), [])
         (folder / "slot").write_text("one")
         result = saves_ui.raw_backup(self.game, [folder])
-        self.assertEqual((result["fileCount"], result["links"]), (1, 1))
+        self.assertEqual((result["fileCount"], result["missing"], len(result["skipped"])), (1, 0, 2))
         (folder / "slot").write_text("two")
         saves_ui.raw_restore(self.game, [folder])
         self.assertEqual((folder / "slot").read_text(), "one")
@@ -705,6 +801,47 @@ class SaveSafety(DesktopCase):
         self.assertTrue(row["last_backup"])
         self.assertEqual(row["backup_summary"], "1 file(s) (0.0 MB) — manual")
 
+    def test_restore_prompt_names_what_stays_and_where_it_goes(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from nago_launcher.game_editor import backups
+        saves_ui.raw_backup(self.game, [self.b, self.a])
+        self.a.write_text("played")
+        self.replace(saves_ui.RawBackupPicker, "_start_sizing")
+        ask = self.replace(backups.NAGOMessageBox, "question",
+                           return_value=QMessageBox.StandardButton.No)
+        self.show_custom_backups(lambda picker: 1)
+        QTest.qWait(200)
+        text = ask.call_args.args[2]
+        self.assertRegex(text, r"• .*/a\n")
+        self.assertRegex(text, r"no longer in Save paths:\n.*/b\n")
+        self.assertIn("backed up first", text)
+        self.assertEqual(self.a.read_text(), "played")
+
+    def test_backup_with_a_missing_path_says_so(self):
+        from nago_launcher.game_editor import backups
+        warn = self.replace(backups.NAGOMessageBox, "warning")
+        dialog = self.show_custom_backups(lambda picker: 0)
+        dialog._run_manual_backup([str(self.a), str(self.root / "ini")])
+        QTest.qWait(200)
+        self.assertEqual(dialog._bk_manual_lbl.text(), "Backed up, 1 skipped")
+        self.assertIn("ini: not there", dialog._bk_manual_lbl.toolTip())
+        warn.assert_not_called()
+        dialog._run_manual_backup([str(self.root / "ini")])
+        QTest.qWait(200)
+        self.assertIn("ini: not there", warn.call_args.args[2])
+
+    def test_save_path_window_starts_where_windows_games_save(self):
+        users = self.root / "pfx" / "drive_c" / "users"
+        for name in ("Public", "ana", "steamuser"):
+            (users / name).mkdir(parents=True)
+        game = dict(id=1, game_type="proton", prefix_path=str(self.root / "pfx"), install_dir="/g")
+        for expected in (users / "steamuser", users / "ana", "/g"):
+            dialog = saves_ui.ManualPathsDialog(game, [])
+            self.addCleanup(dialog.deleteLater)
+            self.assertEqual(dialog._browse_start(), str(expected))
+            if expected != "/g":
+                expected.rmdir()
+
     def test_restoring_the_same_saves_asks_nothing(self):
         from nago_launcher.game_editor import backups
         saves_ui.raw_backup(self.game, [self.a])
@@ -733,8 +870,8 @@ class SaveSafety(DesktopCase):
         saves_ui.raw_backup(self.game, [self.a])
         folder = self.root / "empty"
         folder.mkdir()
-        with self.assertRaises(ValueError):
-            saves_ui.raw_backup(self.game, [self.a, folder])
+        self.assertTrue(saves_ui.raw_backup(self.game, [self.a, folder])["unchanged"])
+        self.assertEqual(saves_ui.raw_backup(self.game, [folder])["fileCount"], 0)
         self.assertEqual((saves_ui.raw_source(self.game) / "a").read_bytes(), b"first")
         self.assertEqual(len(saves_ui.raw_versions(self.game)), 1)
 
